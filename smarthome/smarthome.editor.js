@@ -1170,6 +1170,8 @@ function migrateProjectsToID() {
 
 // Projekt → Editor
 function importToEditor() {
+    RoomDesigner._floorCacheDirty = true;
+    window.hit = null;   // Auswahl gehört zum vorherigen Raum
     try {
         
         // Designer-Modus sichern
@@ -1315,7 +1317,7 @@ function loadCurrentRoom() {
 // ------------------------------------------------------------------------------------------------------------------------
 
 // ======================================================================
-// Platzierbare Raumobjekte: Möbel, Elektrogeräte, Smart-Device-Container, Gartenelemente
+// Platzierbare Raumobjekte: Möbel, Elektrogeräte (inkl. Lampen), Smart-Device-Container, Gartenelemente
 // Sie werden wie Türen/Fenster pro Raum gespeichert (eingebettet in project.rooms[id]).
 //   furniture -> room.furniture | device -> room.devices (Elektrogeräte)
 //   smart -> room.smartContainers | garden -> room.garden
@@ -1341,6 +1343,19 @@ const ROOM_OBJECT_CATALOG = {
     device_herd:            { cat: "device",    type: "herd",          label: "Herd",                  w: 26,  h: 26, icon: "🔥", color: "#e59a7a" },
     device_waschmaschine:   { cat: "device",    type: "waschmaschine", label: "Waschmaschine",         w: 26,  h: 26, icon: "🧺", color: "#b8c4e8" },
     device_fernseher:       { cat: "device",    type: "fernseher",     label: "Fernseher",             w: 48,  h: 12, icon: "📺", color: "#8f9bb3" },
+    // Lampen (Elektrogeräte)
+    device_lampe_decke:         { cat: "device", type: "lampe_decke",         label: "Deckenleuchte",      w: 28,  h: 28, icon: "💡", color: "#ffd76a", shape: "circle" },
+    device_lampe_pendel:        { cat: "device", type: "lampe_pendel",        label: "Pendelleuchte",      w: 24,  h: 24, icon: "🏮", color: "#ffcf7a", shape: "circle" },
+    device_lampe_kronleuchter:  { cat: "device", type: "lampe_kronleuchter",  label: "Kronleuchter",       w: 36,  h: 36, icon: "🕯️", color: "#ffdf91", shape: "circle" },
+    device_lampe_spot:          { cat: "device", type: "lampe_spot",          label: "Einbaustrahler",     w: 12,  h: 12, icon: "◉",  color: "#fff0a8", shape: "circle" },
+    device_lampe_schiene:       { cat: "device", type: "lampe_schiene",       label: "Schienenstrahler",   w: 80,  h: 10, icon: "🔦", color: "#ffe08a" },
+    device_lampe_steh:          { cat: "device", type: "lampe_steh",          label: "Stehlampe",          w: 16,  h: 16, icon: "💡", color: "#ffd76a", shape: "circle" },
+    device_lampe_tisch:         { cat: "device", type: "lampe_tisch",         label: "Tischlampe",         w: 14,  h: 14, icon: "💡", color: "#ffd76a", shape: "circle" },
+    device_lampe_schreibtisch:  { cat: "device", type: "lampe_schreibtisch",  label: "Schreibtischlampe",  w: 14,  h: 14, icon: "🔆", color: "#ffe08a", shape: "circle" },
+    device_lampe_nachttisch:    { cat: "device", type: "lampe_nachttisch",    label: "Nachttischlampe",    w: 12,  h: 12, icon: "💡", color: "#ffcf7a", shape: "circle" },
+    device_lampe_wand:          { cat: "device", type: "lampe_wand",          label: "Wandleuchte",        w: 22,  h: 8,  icon: "🔆", color: "#ffd76a" },
+    device_lampe_led:           { cat: "device", type: "lampe_led",           label: "LED-Streifen",       w: 100, h: 5,  icon: "▰",  color: "#ffe9a0" },
+    device_lampe_roehre:        { cat: "device", type: "lampe_roehre",        label: "Lichtleiste / Röhre", w: 72, h: 8,  icon: "▭",  color: "#fff3b8" },
     smart_container:        { cat: "smart",     type: "smartcontainer", label: "SmartDevice-Container", w: 26,  h: 26, icon: "📦", color: "#f0c66e", shape: "circle" },
     smart_box:              { cat: "smart",     type: "smartbox",      label: "SmartDevice-Box",       w: 26,  h: 26, icon: "🔲", color: "#f0c66e" },
     smart_platzhalter:      { cat: "smart",     type: "platzhalter",   label: "Virtueller Platzhalter", w: 26, h: 26, icon: "💠", color: "#f0c66e", shape: "circle", dashed: true },
@@ -1351,6 +1366,25 @@ const ROOM_OBJECT_CATALOG = {
 };
 const ROOM_OBJECT_BY_TYPE = {};
 Object.values(ROOM_OBJECT_CATALOG).forEach(d => { ROOM_OBJECT_BY_TYPE[d.type] = d; });
+
+// Fenstertypen. "fenster" bleibt der bisherige Typ (Einfach), damit vorhandene Fenster unverändert bleiben.
+const WINDOW_TYPES = {
+    fenster:         { label: "Fenster",        width: 80 },
+    fenster_doppelt: { label: "Doppelfenster",  width: 120 },
+    fenster_kipp:    { label: "Kippfenster",    width: 80 },
+    fenster_schiebe: { label: "Schiebefenster", width: 140 },
+    fenster_rund:    { label: "Rundes Fenster", width: 36 },
+    dachfenster:     { label: "Dachfenster",    width: 100 }
+};
+// Sidebar-Kennung (index.html: data-type) -> Fenstertyp
+const WINDOW_SIDEBAR_KEYS = {
+    window_einfach: "fenster",
+    window_doppelt: "fenster_doppelt",
+    window_kipp: "fenster_kipp",
+    window_schiebe: "fenster_schiebe",
+    window_rund: "fenster_rund",
+    window_dachfenster: "dachfenster"
+};
 
 function roomObjectDef(typeOrKey) {
     return ROOM_OBJECT_CATALOG[typeOrKey] || ROOM_OBJECT_BY_TYPE[typeOrKey] || null;
@@ -1406,6 +1440,75 @@ function cloneRoomObjects(srcRoom, newRoomId) {
     return out;
 }
 
+// ---------------------------------------------------------------------
+// Etagenansicht: Geometrie-Helfer
+// ---------------------------------------------------------------------
+const FLOOR_SWAP_KEYS = ["points", "walls", "doors", "windows", "isClosed", "furniture", "devices", "smartContainers", "garden"];
+
+function pointInPolygonXY(x, y, pts) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+        if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / ((yj - yi) || 1e-9) + xi)) inside = !inside;
+    }
+    return inside;
+}
+
+// Position des Ankers: Schwerpunkt, ansonsten ein Punkt innerhalb des Raumes.
+function roomAnchorPoint(points) {
+    const pts = (points || []).filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y));
+    if (pts.length < 3) return null;
+
+    let a = 0, cx = 0, cy = 0;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const f = pts[j].x * pts[i].y - pts[i].x * pts[j].y;
+        a += f; cx += (pts[j].x + pts[i].x) * f; cy += (pts[j].y + pts[i].y) * f;
+    }
+    a /= 2;
+    if (Math.abs(a) < 1e-6) {
+        return { x: pts.reduce((s, p) => s + p.x, 0) / pts.length, y: pts.reduce((s, p) => s + p.y, 0) / pts.length };
+    }
+    cx /= (6 * a); cy /= (6 * a);
+    if (pointInPolygonXY(cx, cy, pts)) return { x: cx, y: cy };
+
+    // Konkaver Raum: nächster innerer Rasterpunkt zum Schwerpunkt
+    const minX = Math.min(...pts.map(p => p.x)), maxX = Math.max(...pts.map(p => p.x));
+    const minY = Math.min(...pts.map(p => p.y)), maxY = Math.max(...pts.map(p => p.y));
+    let best = null, bestD = Infinity;
+    for (let i = 0; i < 20; i++) {
+        for (let j = 0; j < 20; j++) {
+            const px = minX + (i + 0.5) / 20 * (maxX - minX), py = minY + (j + 0.5) / 20 * (maxY - minY);
+            if (!pointInPolygonXY(px, py, pts)) continue;
+            const d = Math.hypot(px - cx, py - cy);
+            if (d < bestD) { bestD = d; best = { x: px, y: py }; }
+        }
+    }
+    return best || { x: pts[0].x, y: pts[0].y };
+}
+
+// Ankersymbol als Vektorgrafik (unabhängig von Schriftarten). size = Gesamtgröße in Welt-Einheiten.
+function drawAnchorIcon(ctx, x, y, size, color) {
+    ctx.save();
+    ctx.translate(x, y);
+    const u = size / 24;
+    ctx.scale(u, u);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath(); ctx.arc(0, -8.5, 2.6, 0, Math.PI * 2); ctx.stroke();           // Ring
+    ctx.beginPath(); ctx.moveTo(0, -5.9); ctx.lineTo(0, 9.5); ctx.stroke();           // Schaft
+    ctx.beginPath(); ctx.moveTo(-4.5, -3); ctx.lineTo(4.5, -3); ctx.stroke();         // Stock
+    ctx.beginPath();                                                                    // Arme
+    ctx.moveTo(-8.5, 3.5);
+    ctx.quadraticCurveTo(-7.5, 10.5, 0, 10.5);
+    ctx.quadraticCurveTo(7.5, 10.5, 8.5, 3.5);
+    ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-8.5, 3.5); ctx.lineTo(-11, 6.2); ctx.moveTo(-8.5, 3.5); ctx.lineTo(-5.6, 5.4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(8.5, 3.5); ctx.lineTo(11, 6.2); ctx.moveTo(8.5, 3.5); ctx.lineTo(5.6, 5.4); ctx.stroke();
+    ctx.restore();
+}
+
 const RoomDesigner = {
     canvas: null,
     ctx: null,
@@ -1422,6 +1525,20 @@ const RoomDesigner = {
     garden: [],
     currentObjectKey: null,
     draggingObject: null,
+
+    // Fenster-Platzierung (Typ + optional Rolladen)
+    currentWindowType: "fenster",
+    windowRolladen: false,
+
+    // Etagenansicht
+    floorMode: false,
+    draggingRoom: null,
+    _pendingRoomSwitch: null,
+    _keepFloorView: false,
+    _zoomBeforeFloor: null,
+    _floorCache: {},
+    _floorCacheDirty: true,
+    _floorCacheKey: "",
 
 hoverTarget: null,
 
@@ -1682,6 +1799,10 @@ stopDesignerMode() {
     },
 
 centerView() {
+    if (this.floorMode) {
+        if (!this._keepFloorView) this.centerViewOnFloor();
+        return;
+    }
     if (!this.points || this.points.length === 0) return;
 
     const canvas = this.canvas;
@@ -1942,6 +2063,12 @@ updateEditorTitle();
 
         const w = this.windows[index];
 
+        // Rolladen ein/aus
+        this.addContextButton(w.hasRolladen ? "▥" : "▢", () => {
+            w.hasRolladen = !w.hasRolladen;
+            this.render();
+        }, true);
+
         this.addContextButton("＋", () => {
             w.width += 10;
             this.updateWalls();
@@ -2090,6 +2217,12 @@ addContextButton(label, fn, closeMenu = false) {
     const worldX = (mouseX / this.zoom) - this.offsetX;
     const worldY = (mouseY / this.zoom) - this.offsetY;
 
+    // ⭐ Etagenansicht: ganzen Raum am Anker verschieben
+    if (this.draggingRoom) {
+        this.dragRoomTo(worldX, worldY);
+        return;
+    }
+
     // ⭐ Designer-Modus: Pan bewegen
     if (this.isDesignerMode && this.isPanning) {
         const dx = mouseX - this.lastPanX;
@@ -2118,6 +2251,7 @@ addContextButton(label, fn, closeMenu = false) {
                 this.isPanCandidate = false;
                 this._clickedEmpty = false;
                 this._pendingNewPoint = null;
+                this._pendingRoomSwitch = null;
             }
         }
 
@@ -2297,6 +2431,14 @@ if (d.type === "dachluke") {
         // ------------------------------------------------------------
         // ⭐ HOVER-ERKENNUNG + CURSOR-WECHSEL (ohne Leuchten)
         // ------------------------------------------------------------
+        if (this.floorMode && !this.isDesignerMode && this.getAnchorAt(worldX, worldY)) {
+            this.canvas.style.cursor = "move";
+            this.hover.x = mouseX;
+            this.hover.y = mouseY;
+            this.render();
+            return;
+        }
+
         const hit = this.hitTest(mouseX, mouseY);
 
         if (hit.type !== "empty") {
@@ -2352,14 +2494,14 @@ if (d.type === "dachluke") {
 
     getPointAt(x, y) {
         // x, y im Welt-Raum
-        return this.points.find(p => Math.hypot(p.x - x, p.y - y) < 10);
+        return this.points.find(p => Math.hypot(p.x - x, p.y - y) < 10 * this._hitScale());
     },
 
     getDoorIndexAt(x, y) {
         // x, y im Welt-Raum
         for (let i = 0; i < this.doors.length; i++) {
             const d = this.doors[i];
-            if (Math.hypot(d.x - x, d.y - y) < 15) return i;
+            if (Math.hypot(d.x - x, d.y - y) < 15 * this._hitScale()) return i;
         }
         return null;
     },
@@ -2368,7 +2510,7 @@ if (d.type === "dachluke") {
         // x, y im Welt-Raum
         for (let i = 0; i < this.windows.length; i++) {
             const w = this.windows[i];
-            if (Math.hypot(w.x - x, w.y - y) < 15) return i;
+            if (Math.hypot(w.x - x, w.y - y) < 15 * this._hitScale()) return i;
         }
         return null;
     },
@@ -2385,6 +2527,7 @@ saveRoom(roomId) {
     // Projekt persistieren
     saveProject();
 
+    this._floorCacheDirty = true;   // Etagenansicht: Hintergrund-Räume neu aufbauen
     console.log("[RoomDesigner] Autosave für Raum:", activeRoomId);
 }
 ,
@@ -2588,6 +2731,11 @@ onDown(e) {
     }
 
     // ------------------------------------------------------------
+    // ⭐ ETAGENANSICHT: Anker (Raum verschieben) / Klick in anderen Raum
+    // ------------------------------------------------------------
+    if (this.floorMode && this.handleFloorModeDown(worldX, worldY, mouseX, mouseY)) return;
+
+    // ------------------------------------------------------------
     // ⭐ SCHARNIER NEU SETZEN
     // ------------------------------------------------------------
     if (this.mode === "setHinge") {
@@ -2779,12 +2927,19 @@ if (this.mode === "dachluke") {
 
         if (hit.type === "wall") {
             const w = hit.data;
+            const wType = WINDOW_TYPES[this.currentWindowType] ? this.currentWindowType : "fenster";
             this.windows.push({
+                id: createId("window"),
+                type: wType,
                 wallIndex: w.index,
                 t: w.t,
                 x: w.x,
                 y: w.y,
-                width: 80
+                width: WINDOW_TYPES[wType].width,
+                height: 100,
+                hasRolladen: !!this.windowRolladen,
+                color: "#ffffff",
+                customName: null
             });
             this.updateWalls();
             this.render();
@@ -2987,6 +3142,12 @@ if (this.mode === "dachluke") {
 
 onUp(e) {
 
+    // ⭐ Etagenansicht: Raum-Verschieben beenden
+    if (this.draggingRoom) {
+        this.endRoomDrag();
+        return;
+    }
+
     if (this.isDesignerMode) {
         this.isPanning = false;
     }
@@ -3003,6 +3164,14 @@ onUp(e) {
     // PAN END
     if (this.isPanning) {
         this.isPanning = false;
+        return;
+    }
+
+    // ⭐ Etagenansicht: einfacher Klick in einen anderen Raum -> dieser Raum wird bearbeitet
+    if (this._pendingRoomSwitch) {
+        const rid = this._pendingRoomSwitch;
+        this._pendingRoomSwitch = null;
+        this.switchRoomInFloor(rid);
         return;
     }
 
@@ -3298,13 +3467,13 @@ onDoubleClickZoom(e) {
     // Hilfsfunktionen
     // --------------------------------------------------
     getPointAt(x, y) {
-        return this.points.find(p => Math.hypot(p.x - x, p.y - y) < 10);
+        return this.points.find(p => Math.hypot(p.x - x, p.y - y) < 10 * this._hitScale());
     },
 
         getDoorIndexAt(x, y) {
             for (let i = 0; i < this.doors.length; i++) {
                 const d = this.doors[i];
-                if (Math.hypot(d.x - x, d.y - y) < 15) return i;
+                if (Math.hypot(d.x - x, d.y - y) < 15 * this._hitScale()) return i;
             }
             return null;
         },
@@ -3313,7 +3482,7 @@ onDoubleClickZoom(e) {
     getWindowIndexAt(x, y) {
         for (let i = 0; i < this.windows.length; i++) {
             const w = this.windows[i];
-            if (Math.hypot(w.x - x, w.y - y) < 15) return i;
+            if (Math.hypot(w.x - x, w.y - y) < 15 * this._hitScale()) return i;
         }
         return null;
     },
@@ -3355,7 +3524,7 @@ onDoubleClickZoom(e) {
             const cx = A.x + t * ABx;
             const cy = A.y + t * ABy;
 
-            if (Math.hypot(x - cx, y - cy) < 10) {
+            if (Math.hypot(x - cx, y - cy) < 10 * this._hitScale()) {
                 return { index: i, t, x: cx, y: cy };
             }
         }
@@ -3611,12 +3780,14 @@ render() {
     this.applyTransform();   // Welt-Transform aktiv
 
     this.drawGrid();         
+    this.drawFloorContext();
     this.drawFloor();
     this.drawPolygon();
     this.drawWalls();
     this.drawWindows();
     this.drawDoors();
     this.drawRoomObjects();
+    this.drawFloorAnchors();
 
     // ------------------------------------------------------------
     // 2) Unterstrich für aktives Objekt (Glow)
@@ -5424,9 +5595,6 @@ drawDoorArc(ctx, d, hx, hy, px, py, elen, side) {
     drawWindows() {
         const ctx = this.ctx;
 
-        ctx.strokeStyle = "#4aa3ff";
-        ctx.lineWidth = 4;
-
         for (const w of this.windows) {
             const wall = this.walls[w.wallIndex];
             if (!wall) continue;
@@ -5436,24 +5604,7 @@ drawDoorArc(ctx, d, hx, hy, px, py, elen, side) {
             const len = Math.sqrt(dx * dx + dy * dy);
             if (len === 0) continue;
 
-            const tx = dx / len;
-            const ty = dy / len;
-
-            const cx = w.x;
-            const cy = w.y;
-
-            const half = w.width / 2;
-
-            const x1 = cx - tx * half;
-            const y1 = cy - ty * half;
-
-            const x2 = cx + tx * half;
-            const y2 = cy + ty * half;
-
-            ctx.beginPath();
-            ctx.moveTo(x1, y1);
-            ctx.lineTo(x2, y2);
-            ctx.stroke();
+            this.drawWindowShape(ctx, w, dx / len, dy / len);
         }
     },
 
@@ -5694,8 +5845,10 @@ setTool(tool, subtype = null) {
         this._placingWindow = false;
         console.log("[RoomDesigner] setTool: WINDOW-MODE aktiviert");
 
+        this.currentWindowType = WINDOW_TYPES[subtype] ? subtype : "fenster";
+
         window.placeMode = "window";
-        window.placeSubtype = subtype || "fenster";
+        window.placeSubtype = this.currentWindowType;
         updateEditorTitle();
 
         return;
@@ -6881,8 +7034,9 @@ function updateEditorTitle() {
         default: "❖"
     };
 
-    // Raumobjekte (Möbel, Elektrogeräte, Smart-Container, Garten)
+    // Raumobjekte (Möbel, Elektrogeräte, Smart-Container, Garten) und Fenstertypen
     Object.values(ROOM_OBJECT_CATALOG).forEach(d => { niceNames[d.type] = d.label; iconMap[d.type] = d.icon; });
+    Object.keys(WINDOW_TYPES).forEach(k => { niceNames[k] = WINDOW_TYPES[k].label; iconMap[k] = "\uD83E\uDE9F"; });
 
     // ⭐ 1) Platziermodus hat Vorrang
     if (window.placeMode) {
@@ -6923,6 +7077,8 @@ function updateEditorTitle() {
 
     // ⭐ 4) Normale Objektanzeige
     const roomData = project.rooms[activeRoomId];
+    // Veraltete Auswahl (z. B. nach Raumwechsel) darf die Titelzeile nicht zum Absturz bringen
+    if (!roomData) { object.textContent = ""; return; }
     let sub = null;
     let objIcon = null;
 
@@ -6935,7 +7091,7 @@ if (h.type === "door") {
 
     // ⭐ Durchgang hat KEIN Schloss
     if (raw !== "durchgang") {
-        const stateIcon = d.isOpen ? "🔓" : "🔒";
+        const stateIcon = d?.isOpen ? "🔓" : "🔒";
         nice = `${nice} ${stateIcon}`;
     }
 
@@ -7420,11 +7576,16 @@ function renderEditorProjectSidebar() {
 
         const arrowEl = document.createElement("span");
         arrowEl.className = "floor-arrow";
+        arrowEl.title = "Etage auf-/zuklappen";
+        arrowEl.style.cursor = "pointer";
+        arrowEl.style.width = "16px";
 
         const nameEl = document.createElement("span");
         nameEl.className = "floor-name";
         nameEl.textContent = floor.name;
         nameEl.dataset.floorId = floor.id;
+        nameEl.title = "Gesamte Etage anzeigen";
+        nameEl.style.cursor = "pointer";
 
         leftWrap.appendChild(arrowEl);
         leftWrap.appendChild(nameEl);
@@ -7446,27 +7607,16 @@ function renderEditorProjectSidebar() {
         leftWrap.addEventListener("click", (ev) => {
             ev.stopPropagation();
 
-            const isActive = (floor.id === activeFloorId);
-            const isOpen = !!project.ui.floorOpen[floor.id];
-
-            if (isActive) {
-                project.ui.floorOpen[floor.id] = !isOpen;
+            // Pfeil: Etage auf-/zuklappen (wie bisher)
+            if (ev.target && ev.target.closest && ev.target.closest(".floor-arrow")) {
+                project.ui.floorOpen[floor.id] = !project.ui.floorOpen[floor.id];
                 renderEditorProjectSidebar();
                 return;
             }
 
-            // Floor wechseln
-            activeFloorId = floor.id;
-
-            // Falls Floor Räume hat → ersten Raum aktivieren
-            if (floor.rooms.length > 0) {
-                activeRoomId = floor.rooms[0];
-                importToEditor();
-            }
-
+            // Name: gesamte Etage anzeigen (Etagenansicht)
             project.ui.floorOpen[floor.id] = true;
-            renderEditorProjectSidebar();
-            updateEditorTitle();
+            RoomDesigner.enterFloorView(floor.id);
         });
 
         // Room-Liste
@@ -7493,6 +7643,7 @@ function renderEditorProjectSidebar() {
 
             nameEl.addEventListener("click", (ev) => {
                 ev.stopPropagation();
+                RoomDesigner.exitFloorView({ silent: true });   // Raumname -> Einzelraum-Ansicht
                 activeRoomId = roomId;
                 importToEditor();
                 renderEditorProjectSidebar();
@@ -8397,9 +8548,14 @@ document.querySelectorAll(".tool-button").forEach(btn => {
 
 
 // ============================================================================
-// Raumobjekte: Methoden des RoomDesigner
+// Raumobjekte, Fenster, Etagenansicht: Methoden des RoomDesigner
 // ============================================================================
 Object.assign(RoomDesigner, {
+
+    // Trefferflächen wachsen beim Herauszoomen (unter Zoom 1), darüber bleiben sie unverändert
+    _hitScale() {
+        return Math.max(1, 1 / (this.zoom || 1));
+    },
 
     getRoomObjectList(hitType) {
         const name = ROOM_OBJECT_CATEGORIES[hitType]?.list;
@@ -8508,6 +8664,7 @@ Object.assign(RoomDesigner, {
 
     // --- Auswahl / Bewegen / Größe -----------------------------------------
     getRoomObjectAt(wx, wy) {
+        const scale = this._hitScale();
         for (let k = ROOM_OBJECT_DRAW_ORDER.length - 1; k >= 0; k--) {
             const hit = ROOM_OBJECT_DRAW_ORDER[k];
             const list = this.getRoomObjectList(hit);
@@ -8518,8 +8675,8 @@ Object.assign(RoomDesigner, {
                 const dx = wx - o.x, dy = wy - o.y;
                 const lx = dx * Math.cos(a) - dy * Math.sin(a);
                 const ly = dx * Math.sin(a) + dy * Math.cos(a);
-                const hw = Math.max(o.width || 24, 14) / 2;
-                const hh = Math.max(o.height || 24, 14) / 2;
+                const hw = Math.max(o.width || 24, 14 * scale) / 2;
+                const hh = Math.max(o.height || 24, 14 * scale) / 2;
                 if (Math.abs(lx) <= hw && Math.abs(ly) <= hh) return { type: hit, index: i };
             }
         }
@@ -8550,12 +8707,13 @@ Object.assign(RoomDesigner, {
         this.render();
     },
 
-    // --- Zeichnen -------------------------------------------------------------
-    drawRoomObjects() {
+    // --- Zeichnen: Raumobjekte -------------------------------------------------
+    // noSelection = true: Hintergrund-Räume der Etagenansicht (keine Hervorhebung der Auswahl)
+    drawRoomObjects(noSelection) {
         const ctx = this.ctx;
         if (!ctx) return;
 
-        const sel = (window.hit && ROOM_OBJECT_HIT_TYPES.has(window.hit.type)) ? window.hit : null;
+        const sel = (!noSelection && window.hit && ROOM_OBJECT_HIT_TYPES.has(window.hit.type)) ? window.hit : null;
         const findById = id => {
             for (const hit of ROOM_OBJECT_DRAW_ORDER) {
                 const f = this.getRoomObjectList(hit).find(o => o.id === id);
@@ -8635,12 +8793,470 @@ Object.assign(RoomDesigner, {
                 ctx.restore();
             });
         });
+    },
+
+    // --- Zeichnen: Fenster je Typ ----------------------------------------------
+    // tx/ty = Richtung der Wand. Die Innenseite wird bestimmt, damit Kipp-Symbol, Dachfenster und Rolladen richtig liegen.
+    drawWindowShape(ctx, w, tx, ty) {
+        const cx = w.x, cy = w.y;
+        const half = (w.width || 80) / 2;
+        const x1 = cx - tx * half, y1 = cy - ty * half;
+        const x2 = cx + tx * half, y2 = cy + ty * half;
+
+        let nx = -ty, ny = tx;                                   // Normale
+        if (this.isClosed && this.points.length >= 3 && !this.isPointInsideRoom(cx + nx * 8, cy + ny * 8)) {
+            nx = -nx; ny = -ny;                                  // zeigt nun in den Raum
+        }
+
+        const BLUE = "#4aa3ff";
+        const seg = (ax, ay, bx, by, lw, color, alpha) => {
+            ctx.save();
+            ctx.strokeStyle = color || BLUE;
+            ctx.lineWidth = lw;
+            ctx.globalAlpha = alpha === undefined ? 1 : alpha;
+            ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+            ctx.restore();
+        };
+
+        ctx.save();
+        ctx.lineCap = "butt";
+
+        switch (w.type) {
+            case "fenster_doppelt": {
+                seg(x1 + nx * 2.5, y1 + ny * 2.5, x2 + nx * 2.5, y2 + ny * 2.5, 2.4);
+                seg(x1 - nx * 2.5, y1 - ny * 2.5, x2 - nx * 2.5, y2 - ny * 2.5, 2.4);
+                seg(cx + nx * 5, cy + ny * 5, cx - nx * 5, cy - ny * 5, 2);       // Mittelsteg
+                break;
+            }
+            case "fenster_kipp": {
+                seg(x1, y1, x2, y2, 4);
+                const ax = cx + nx * 12, ay = cy + ny * 12;                      // Kipp-Dreieck nach innen
+                seg(x1, y1, ax, ay, 1.4, BLUE, 0.9);
+                seg(x2, y2, ax, ay, 1.4, BLUE, 0.9);
+                break;
+            }
+            case "fenster_schiebe": {
+                const mx = (f) => [x1 + (x2 - x1) * f, y1 + (y2 - y1) * f];
+                const a0 = mx(0), a1 = mx(0.6), b0 = mx(0.4), b1 = mx(1);
+                seg(a0[0] - nx * 3, a0[1] - ny * 3, a1[0] - nx * 3, a1[1] - ny * 3, 3);
+                seg(b0[0] + nx * 3, b0[1] + ny * 3, b1[0] + nx * 3, b1[1] + ny * 3, 3);
+                break;
+            }
+            case "fenster_rund": {
+                ctx.strokeStyle = BLUE;
+                ctx.lineWidth = 3;
+                ctx.beginPath(); ctx.arc(cx, cy, half, 0, Math.PI * 2); ctx.stroke();
+                ctx.lineWidth = 1;
+                ctx.globalAlpha = 0.6;
+                ctx.beginPath(); ctx.arc(cx, cy, Math.max(2, half - 5), 0, Math.PI * 2); ctx.stroke();
+                break;
+            }
+            case "dachfenster": {
+                const dep = 14;
+                const p3x = x2 + nx * dep, p3y = y2 + ny * dep, p4x = x1 + nx * dep, p4y = y1 + ny * dep;
+                ctx.strokeStyle = BLUE;
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(p3x, p3y); ctx.lineTo(p4x, p4y); ctx.closePath();
+                ctx.stroke();
+                ctx.lineWidth = 1;
+                ctx.globalAlpha = 0.7;
+                ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(p3x, p3y); ctx.moveTo(x2, y2); ctx.lineTo(p4x, p4y); ctx.stroke();
+                break;
+            }
+            default:
+                seg(x1, y1, x2, y2, 4);
+        }
+
+        // Rolladen: gestrichelte Linie an der Außenseite
+        if (w.hasRolladen) {
+            ctx.setLineDash([5, 3]);
+            seg(x1 - nx * 8, y1 - ny * 8, x2 - nx * 8, y2 - ny * 8, 2.5, "#d9a066");
+            ctx.setLineDash([]);
+        }
+
+        ctx.restore();
+    },
+
+    // ============================================================================
+    // Etagenansicht
+    // ============================================================================
+    _floorRoomIds() {
+        const f = project.floors?.[activeFloorId];
+        return Array.isArray(f?.rooms) ? f.rooms.filter(id => project.rooms?.[id]) : [];
+    },
+
+    _swapIn(snap) {
+        const saved = {};
+        FLOOR_SWAP_KEYS.forEach(k => { saved[k] = this[k]; this[k] = snap[k]; });
+        return saved;
+    },
+
+    _swapOut(saved) {
+        FLOOR_SWAP_KEYS.forEach(k => { this[k] = saved[k]; });
+    },
+
+    // Kopie eines Raumes samt berechneter Wände (nur zum Zeichnen/Treffen im Hintergrund)
+    _buildRoomSnapshot(rid) {
+        const room = project.rooms?.[rid];
+        if (!room) return null;
+        const clone = list => (Array.isArray(list) ? list : []).filter(o => o && typeof o === "object").map(o => JSON.parse(JSON.stringify(o)));
+        const snap = {
+            id: rid,
+            name: room.name || "Raum",
+            points: (room.points || []).map(p => ({ x: +p.x, y: +p.y })).filter(p => Number.isFinite(p.x) && Number.isFinite(p.y)),
+            isClosed: !!room.isClosed,
+            walls: [],
+            doors: clone(resolveRoomEntries(room.doors, project.doors)),
+            windows: clone(resolveRoomEntries(room.windows, project.windows)),
+            furniture: clone(room.furniture),
+            devices: clone(room.devices),
+            smartContainers: clone(room.smartContainers),
+            garden: clone(room.garden)
+        };
+        const keepCenter = this._roomCenterBeforeMove;
+        const saved = this._swapIn(snap);
+        try {
+            this.updateWalls();
+            snap.walls = this.walls;
+        } catch (err) {
+            console.warn("[Etagenansicht] Raum konnte nicht aufgebaut werden:", rid, err);
+            snap.walls = [];
+        } finally {
+            this._swapOut(saved);
+            this._roomCenterBeforeMove = keepCenter;
+        }
+        return snap;
+    },
+
+    _ensureFloorCache() {
+        const key = String(activeFloorId) + "|" + String(activeRoomId);
+        if (!this._floorCacheDirty && this._floorCacheKey === key) return;
+        this._floorCache = {};
+        this._floorRoomIds().forEach(rid => {
+            if (String(rid) === String(activeRoomId)) return;
+            const snap = this._buildRoomSnapshot(rid);
+            if (snap) this._floorCache[rid] = snap;
+        });
+        this._floorCacheKey = key;
+        this._floorCacheDirty = false;
+    },
+
+    // Hintergrund-Räume (alle anderen Räume der Etage) mit den normalen Zeichenfunktionen zeichnen
+    drawFloorContext() {
+        if (!this.floorMode || !this.ctx) return;
+        this._ensureFloorCache();
+        const ctx = this.ctx;
+        for (const rid of this._floorRoomIds()) {
+            const snap = this._floorCache[rid];
+            if (!snap) continue;
+            const saved = this._swapIn(snap);
+            ctx.save();
+            ctx.globalAlpha = 0.55;
+            try {
+                this.drawFloor();
+                this.drawWalls();
+                this.drawWindows();
+                this.drawDoors();
+                this.drawRoomObjects(true);
+            } catch (err) {
+                console.warn("[Etagenansicht] Zeichnen fehlgeschlagen:", rid, err);
+            } finally {
+                ctx.restore();
+                this._swapOut(saved);
+            }
+        }
+    },
+
+    _floorAnchorList() {
+        const out = [];
+        this._ensureFloorCache();
+        this._floorRoomIds().forEach(rid => {
+            const active = String(rid) === String(activeRoomId);
+            const pts = active ? this.points : this._floorCache[rid]?.points;
+            const pos = roomAnchorPoint(pts);
+            if (!pos) return;
+            out.push({ id: rid, x: pos.x, y: pos.y, name: project.rooms[rid]?.name || "Raum", active });
+        });
+        return out;
+    },
+
+    // Anker (zum Verschieben ganzer Räume) und Raumnamen
+    drawFloorAnchors() {
+        if (!this.floorMode || !this.ctx) return;
+        const ctx = this.ctx, z = this.zoom || 1;
+        const r = 14 / z;
+        for (const a of this._floorAnchorList()) {
+            const color = a.active ? "#66aaff" : "#ffb86c";
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(a.x, a.y, r, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(15,15,15,0.88)";
+            ctx.fill();
+            ctx.lineWidth = (a.active ? 2.5 : 1.5) / z;
+            ctx.strokeStyle = color;
+            ctx.stroke();
+            drawAnchorIcon(ctx, a.x, a.y, r * 1.3, color);
+
+            ctx.font = (12 / z) + "px Arial";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "alphabetic";
+            ctx.lineWidth = 3 / z;
+            ctx.strokeStyle = "rgba(0,0,0,0.75)";
+            ctx.fillStyle = "#ffffff";
+            ctx.strokeText(a.name, a.x, a.y + r + 14 / z);
+            ctx.fillText(a.name, a.x, a.y + r + 14 / z);
+            ctx.restore();
+        }
+    },
+
+    getAnchorAt(wx, wy) {
+        const reach = 18 / (this.zoom || 1);
+        const list = this._floorAnchorList();
+        for (let i = list.length - 1; i >= 0; i--) {
+            if (Math.hypot(wx - list[i].x, wy - list[i].y) <= reach) return list[i].id;
+        }
+        return null;
+    },
+
+    // Anderer (nicht aktiver) Raum der Etage unter dem Punkt
+    getOtherRoomAt(wx, wy) {
+        this._ensureFloorCache();
+        const ids = this._floorRoomIds();
+        for (let i = ids.length - 1; i >= 0; i--) {
+            const snap = this._floorCache[ids[i]];
+            if (!snap || !snap.isClosed || snap.points.length < 3) continue;
+            if (pointInPolygonXY(wx, wy, snap.points)) return ids[i];
+        }
+        return null;
+    },
+
+    // Liefert true, wenn der Klick in der Etagenansicht behandelt wurde
+    handleFloorModeDown(worldX, worldY, mouseX, mouseY) {
+        if (this.isDesignerMode) return false;
+        if (this.mode === "setHinge" || this._placingDoor || this._placingDachluke) return false;
+
+        // 1) Anker: ganzen Raum verschieben
+        const anchorRoom = this.getAnchorAt(worldX, worldY);
+        if (anchorRoom !== null) {
+            this.hideContextMenu();
+            this._contextJustClosed = false;
+            this._pendingContext = null;
+            this._pendingNewPoint = null;
+            window.hit = null;
+            if (String(anchorRoom) !== String(activeRoomId)) this.switchRoomInFloor(anchorRoom);
+            this.draggingRoom = { roomId: anchorRoom, startX: worldX, startY: worldY, appliedX: 0, appliedY: 0, moved: false };
+            this.canvas.style.cursor = "move";
+            return true;
+        }
+
+        // 2) Klick in einen anderen Raum -> bearbeiten (nur im normalen Modus, nicht während des Zeichnens)
+        if (this.mode !== "points") return false;
+        if (!this.isClosed && this.points.length > 0) return false;
+
+        const other = this.getOtherRoomAt(worldX, worldY);
+        if (other === null) return false;
+
+        // Elemente des aktiven Raums (Punkte, Türen, Fenster, Objekte, Wände) haben Vorrang
+        if (this.hitTest(mouseX, mouseY).type !== "empty") return false;
+        if (this.isClosed && this.isPointInsideRoom(worldX, worldY)) return false;
+
+        this.hideContextMenu();
+        this._contextJustClosed = false;
+        this._pendingRoomSwitch = other;
+        this._pendingNewPoint = null;
+        this.isPanCandidate = true;        // Ziehen = Ansicht verschieben, Loslassen = Raum wechseln
+        this.panStartX = mouseX;
+        this.panStartY = mouseY;
+        return true;
+    },
+
+    // Aktiven Raum wechseln, ohne die Ansicht neu zu zentrieren
+    switchRoomInFloor(roomId) {
+        if (!project.rooms?.[roomId] || String(roomId) === String(activeRoomId)) return;
+
+        this.hideContextMenu();
+        this._contextJustClosed = false;
+        this._pendingContext = null;
+        this._pendingNewPoint = null;
+        window.hit = null;
+
+        if (activeRoomId && project.rooms[activeRoomId]) this.saveRoom(activeRoomId);
+
+        activeRoomId = roomId;
+        this._floorCacheDirty = true;
+        this._keepFloorView = true;
+        try {
+            importToEditor();
+        } finally {
+            this._keepFloorView = false;
+        }
+        renderEditorProjectSidebar();
+        updateEditorTitle();
+        this.render();
+    },
+
+    // Ganzen aktiven Raum (Punkte, Türen, Fenster, Objekte) verschieben
+    translateActiveRoom(dx, dy) {
+        const move = o => {
+            if (o && Number.isFinite(o.x)) o.x += dx;
+            if (o && Number.isFinite(o.y)) o.y += dy;
+        };
+        this.points.forEach(move);
+        this.doors.forEach(move);
+        this.windows.forEach(move);
+        ROOM_OBJECT_LIST_NAMES.forEach(name => (this[name] || []).forEach(move));
+        this.updateWalls();
+    },
+
+    dragRoomTo(wx, wy) {
+        const d = this.draggingRoom;
+        if (!d) return;
+        let dx = wx - d.startX, dy = wy - d.startY;
+        if (this.snapEnabled) { dx = this.snap(dx); dy = this.snap(dy); }
+        const stepX = dx - d.appliedX, stepY = dy - d.appliedY;
+        if (!stepX && !stepY) return;
+        this.translateActiveRoom(stepX, stepY);
+        d.appliedX = dx;
+        d.appliedY = dy;
+        d.moved = true;
+        this.render();
+    },
+
+    endRoomDrag() {
+        const d = this.draggingRoom;
+        if (!d) return;
+        this.draggingRoom = null;
+        if (this.canvas) this.canvas.style.cursor = "default";
+        if (d.moved && activeRoomId) this.saveRoom(activeRoomId);
+        this.render();
+    },
+
+    centerViewOnFloor() {
+        const canvas = this.canvas;
+        if (!canvas) return;
+
+        const pts = [];
+        this._floorRoomIds().forEach(rid => {
+            const src = String(rid) === String(activeRoomId) ? this.points : (project.rooms[rid]?.points || []);
+            src.forEach(p => { if (p && Number.isFinite(+p.x) && Number.isFinite(+p.y)) pts.push({ x: +p.x, y: +p.y }); });
+        });
+        if (!pts.length) { this.render(); return; }
+
+        const minX = Math.min(...pts.map(p => p.x)), maxX = Math.max(...pts.map(p => p.x));
+        const minY = Math.min(...pts.map(p => p.y)), maxY = Math.max(...pts.map(p => p.y));
+
+        const leftSidebar = document.getElementById("editor-sidebar-left");
+        const rightSidebar = document.getElementById("editor-sidebar");
+        const leftWidth = leftSidebar ? leftSidebar.offsetWidth : 0;
+        const rightWidth = rightSidebar ? rightSidebar.offsetWidth : 0;
+
+        const availW = Math.max(200, canvas.width - leftWidth - rightWidth - 120);
+        const availH = Math.max(200, canvas.height - 48 - 140);
+        let z = Math.min(availW / Math.max(1, maxX - minX), availH / Math.max(1, maxY - minY));
+        z = Math.max(0.2, Math.min(2, z));
+        this.zoom = z;
+
+        const correctionWorld = (rightWidth - leftWidth) / 2 / z;
+        this.offsetX = (canvas.width / 2 / z) - (minX + maxX) / 2 - correctionWorld;
+        this.offsetY = (canvas.height / 2 / z) - (minY + maxY) / 2;
+        this.render();
+    },
+
+    enterFloorView(floorId) {
+        const floor = project.floors?.[floorId];
+        if (!floor) return;
+
+        this.hideContextMenu();
+        this._contextJustClosed = false;
+        this._pendingContext = null;
+        this._pendingNewPoint = null;
+        this.draggingRoom = null;
+        window.hit = null;
+        if (this.mode === "objects") this.cancelRoomObjectPlacement();
+        this.mode = "points";
+        window.placeMode = null;
+        window.placeSubtype = null;
+
+        if (activeRoomId && project.rooms[activeRoomId]) this.saveRoom(activeRoomId);
+
+        if (!this.floorMode) this._zoomBeforeFloor = this.zoom;
+        this.floorMode = true;
+        activeFloorId = floor.id;
+
+        const activeBelongs = activeRoomId && project.rooms[activeRoomId] && String(project.rooms[activeRoomId].floorId) === String(floor.id);
+        if (!activeBelongs) {
+            activeRoomId = Array.isArray(floor.rooms) && floor.rooms.length ? floor.rooms[0] : null;
+            importToEditor();
+        }
+
+        this._floorCacheDirty = true;
+        this.centerViewOnFloor();
+        renderEditorProjectSidebar();
+        updateEditorTitle();
+        this.updateFloorBadge();
+    },
+
+    exitFloorView(opts) {
+        if (!this.floorMode) return;
+        this.floorMode = false;
+        this.draggingRoom = null;
+        this._pendingRoomSwitch = null;
+        if (this._zoomBeforeFloor) { this.zoom = this._zoomBeforeFloor; this._zoomBeforeFloor = null; }
+        this.updateFloorBadge();
+        if (!opts || !opts.silent) {
+            this.centerView();
+            this.render();
+            renderEditorProjectSidebar();
+        }
+    },
+
+    updateFloorBadge() {
+        const el = ensureFloorBadge();
+        el.style.display = this.floorMode ? "flex" : "none";
     }
 });
 
 function clampRoomObjectSize(v) {
     return Math.max(8, Math.min(600, v));
 }
+
+function ensureFloorBadge() {
+    let el = document.getElementById("floor-view-badge");
+    if (el) return el;
+
+    const style = document.createElement("style");
+    style.textContent =
+        "#floor-view-badge{position:fixed;left:262px;top:58px;z-index:99000;display:none;gap:10px;align-items:center;" +
+        "padding:6px 10px;border-radius:8px;background:rgba(0,0,0,.65);color:#fff;font:12px Arial,sans-serif;max-width:60vw}" +
+        "#floor-view-badge b{font-size:13px}#floor-view-badge small{opacity:.7}" +
+        "#floor-view-badge button{background:#333;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:4px 9px;cursor:pointer;font:inherit}" +
+        "body:not(.editor-mode) #floor-view-badge{display:none!important}";
+    document.head.appendChild(style);
+
+    el = document.createElement("div");
+    el.id = "floor-view-badge";
+    el.innerHTML = "<b>Etagenansicht</b><small>Klick auf einen Raum = bearbeiten · Anker ziehen = ganzen Raum verschieben</small>";
+    const fit = document.createElement("button");
+    fit.type = "button";
+    fit.textContent = "Einpassen";
+    fit.title = "Ganze Etage in den sichtbaren Bereich einpassen";
+    fit.addEventListener("click", () => RoomDesigner.centerViewOnFloor());
+    el.appendChild(fit);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "Nur diesen Raum";
+    btn.addEventListener("click", () => RoomDesigner.exitFloorView());
+    el.appendChild(btn);
+    document.body.appendChild(el);
+    return el;
+}
+
+// Raum-Verschieben auch beenden, wenn die Maus außerhalb des Canvas losgelassen wird
+window.addEventListener("mouseup", () => { if (RoomDesigner.draggingRoom) RoomDesigner.endRoomDrag(); });
+
+// Editor schließen -> Etagenansicht verlassen
+document.getElementById("editor-close-btn")?.addEventListener("click", () => RoomDesigner.exitFloorView({ silent: true }));
 
 // Falls diese Methoden im bisherigen Code fehlten (wurden an mehreren Stellen aufgerufen):
 if (typeof RoomDesigner.clearCanvas !== "function") {
@@ -8662,18 +9278,35 @@ if (typeof RoomDesigner.clear !== "function") {
 }
 
 // ------------------------------------------------------------
-// Sidebar "Elemente & Werkzeuge": Möbel, Elektrogeräte, Smart-Container, Garten
-// (data-type="furniture_sofa" usw. in index.html)
+// Sidebar "Elemente & Werkzeuge": Möbel, Elektrogeräte/Lampen, Smart-Container, Garten, Fenster
+// (data-type="furniture_sofa", "window_doppelt" usw. in index.html)
 // ------------------------------------------------------------
 document.querySelectorAll(".item[data-type]").forEach(item => {
     const key = item.getAttribute("data-type");
-    if (!ROOM_OBJECT_CATALOG[key]) return;
 
-    item.addEventListener("click", () => {
-        document.querySelectorAll(".item").forEach(i => i.classList.remove("active"));
-        item.classList.add("active");
-        RoomDesigner.setTool("object", key);
-    });
+    if (ROOM_OBJECT_CATALOG[key]) {
+        item.addEventListener("click", () => {
+            document.querySelectorAll(".item").forEach(i => i.classList.remove("active"));
+            item.classList.add("active");
+            RoomDesigner.setTool("object", key);
+        });
+    }
+
+    if (WINDOW_SIDEBAR_KEYS[key]) {
+        item.addEventListener("click", () => {
+            document.querySelectorAll(".item").forEach(i => i.classList.remove("active"));
+            item.classList.add("active");
+            RoomDesigner.setTool("window", WINDOW_SIDEBAR_KEYS[key]);
+        });
+    }
+
+    if (key === "window_rolladen") {
+        item.addEventListener("click", () => {
+            RoomDesigner.windowRolladen = !RoomDesigner.windowRolladen;
+            item.textContent = RoomDesigner.windowRolladen ? "Rolladen: an ✓" : "Rolladen (optional)";
+            item.style.borderLeft = RoomDesigner.windowRolladen ? "3px solid #ffb86c" : "";
+        });
+    }
 });
 
 // Escape bricht eine begonnene Platzierung ab
