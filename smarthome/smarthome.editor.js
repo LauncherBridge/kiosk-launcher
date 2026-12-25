@@ -1344,35 +1344,97 @@ const ROOM_OBJECT_LIST_NAMES = ROOM_OBJECT_DRAW_ORDER.map(k => ROOM_OBJECT_CATEG
 
 // Größen in Editor-Pixeln (40 px = 1 m, wie RoomDesigner.PIXELS_PER_METER)
 const ROOM_OBJECT_CATALOG = {
-    furniture_sofa:         { cat: "furniture", type: "sofa",          label: "Sofa",                  w: 80,  h: 36, icon: "🛋️", color: "#8aafc0" },
-    furniture_tisch:        { cat: "furniture", type: "tisch",         label: "Tisch",                 w: 64,  h: 36, icon: "🍽️", color: "#c9a97a" },
-    furniture_bett:         { cat: "furniture", type: "bett",          label: "Bett",                  w: 72,  h: 80, icon: "🛏️", color: "#a99bd0" },
-    furniture_schrank:      { cat: "furniture", type: "schrank",       label: "Schrank",               w: 48,  h: 24, icon: "🗄️", color: "#b08d6a" },
-    furniture_kuechenmodul: { cat: "furniture", type: "kuechenmodul",  label: "Küchenmodul",           w: 48,  h: 26, icon: "🍳", color: "#9ec2a4" },
-    device_kuehlschrank:    { cat: "device",    type: "kuehlschrank",  label: "Kühlschrank",           w: 26,  h: 26, icon: "🧊", color: "#9fd3e6" },
-    device_herd:            { cat: "device",    type: "herd",          label: "Herd",                  w: 26,  h: 26, icon: "🔥", color: "#e59a7a" },
-    device_waschmaschine:   { cat: "device",    type: "waschmaschine", label: "Waschmaschine",         w: 26,  h: 26, icon: "🧺", color: "#b8c4e8" },
-    device_fernseher:       { cat: "device",    type: "fernseher",     label: "Fernseher",             w: 48,  h: 12, icon: "📺", color: "#8f9bb3" },
-    // Lampen (Elektrogeräte)
-    device_lampe_decke:         { cat: "device", type: "lampe_decke",         label: "Deckenleuchte",      w: 28,  h: 28, icon: "💡", color: "#ffd76a", shape: "circle" },
-    device_lampe_pendel:        { cat: "device", type: "lampe_pendel",        label: "Pendelleuchte",      w: 24,  h: 24, icon: "🏮", color: "#ffcf7a", shape: "circle" },
-    device_lampe_kronleuchter:  { cat: "device", type: "lampe_kronleuchter",  label: "Kronleuchter",       w: 36,  h: 36, icon: "🕯️", color: "#ffdf91", shape: "circle" },
-    device_lampe_spot:          { cat: "device", type: "lampe_spot",          label: "Einbaustrahler",     w: 12,  h: 12, icon: "◉",  color: "#fff0a8", shape: "circle" },
-    device_lampe_schiene:       { cat: "device", type: "lampe_schiene",       label: "Schienenstrahler",   w: 80,  h: 10, icon: "🔦", color: "#ffe08a" },
-    device_lampe_steh:          { cat: "device", type: "lampe_steh",          label: "Stehlampe",          w: 16,  h: 16, icon: "💡", color: "#ffd76a", shape: "circle" },
-    device_lampe_tisch:         { cat: "device", type: "lampe_tisch",         label: "Tischlampe",         w: 14,  h: 14, icon: "💡", color: "#ffd76a", shape: "circle" },
-    device_lampe_schreibtisch:  { cat: "device", type: "lampe_schreibtisch",  label: "Schreibtischlampe",  w: 14,  h: 14, icon: "🔆", color: "#ffe08a", shape: "circle" },
-    device_lampe_nachttisch:    { cat: "device", type: "lampe_nachttisch",    label: "Nachttischlampe",    w: 12,  h: 12, icon: "💡", color: "#ffcf7a", shape: "circle" },
-    device_lampe_wand:          { cat: "device", type: "lampe_wand",          label: "Wandleuchte",        w: 22,  h: 8,  icon: "🔆", color: "#ffd76a" },
-    device_lampe_led:           { cat: "device", type: "lampe_led",           label: "LED-Streifen",       w: 100, h: 5,  icon: "▰",  color: "#ffe9a0" },
-    device_lampe_roehre:        { cat: "device", type: "lampe_roehre",        label: "Lichtleiste / Röhre", w: 72, h: 8,  icon: "▭",  color: "#fff3b8" },
-    smart_container:        { cat: "smart",     type: "smartcontainer", label: "SmartDevice-Container", w: 26,  h: 26, icon: "📦", color: "#f0c66e", shape: "circle" },
-    smart_box:              { cat: "smart",     type: "smartbox",      label: "SmartDevice-Box",       w: 26,  h: 26, icon: "🔲", color: "#f0c66e" },
-    smart_platzhalter:      { cat: "smart",     type: "platzhalter",   label: "Virtueller Platzhalter", w: 26, h: 26, icon: "💠", color: "#f0c66e", shape: "circle", dashed: true },
-    garden_pflanze:         { cat: "garden",    type: "pflanze",       label: "Pflanze",               w: 26,  h: 26, icon: "🌿", color: "#83b68a", shape: "circle" },
-    garden_markise:         { cat: "garden",    type: "markise",       label: "Markise",               w: 120, h: 40, icon: "⛱️", color: "#e8b4b4" },
-    garden_gartenmoebel:    { cat: "garden",    type: "gartenmoebel",  label: "Gartenmöbel",           w: 64,  h: 36, icon: "🪑", color: "#c4b48a" },
-    garden_zaun:            { cat: "garden",    type: "zaun",          label: "Zaun",                  w: 120, h: 8,  icon: "▦", color: "#b9a37c" }
+    furniture_sofa: { cat: "furniture", type: "sofa", label: "Sofa", w: 80, h: 36, icon: "🛋️", color: "#8aafc0" },
+    furniture_sessel: { cat: "furniture", type: "sessel", label: "Sessel", w: 32, h: 32, icon: "💺", color: "#8aafc0" },
+    furniture_couchtisch: { cat: "furniture", type: "couchtisch", label: "Couchtisch", w: 40, h: 24, icon: "☕", color: "#c9a97a" },
+    furniture_lowboard: { cat: "furniture", type: "lowboard", label: "TV-Board / Lowboard", w: 56, h: 16, icon: "📺", color: "#b08d6a" },
+    furniture_regal: { cat: "furniture", type: "regal", label: "Regal", w: 40, h: 10, icon: "📚", color: "#b08d6a" },
+    furniture_sideboard: { cat: "furniture", type: "sideboard", label: "Sideboard", w: 56, h: 18, icon: "🗄️", color: "#b08d6a" },
+    furniture_vitrine: { cat: "furniture", type: "vitrine", label: "Vitrine", w: 30, h: 14, icon: "🏺", color: "#b08d6a" },
+    furniture_teppich: { cat: "furniture", type: "teppich", label: "Teppich", w: 80, h: 56, icon: "▭", color: "#a08fb0" },
+    furniture_tisch: { cat: "furniture", type: "tisch", label: "Tisch", w: 64, h: 36, icon: "🍽️", color: "#c9a97a" },
+    furniture_esstisch: { cat: "furniture", type: "esstisch", label: "Esstisch (groß)", w: 80, h: 40, icon: "🍽️", color: "#c9a97a" },
+    furniture_rundtisch: { cat: "furniture", type: "rundtisch", label: "Rundtisch", w: 36, h: 36, icon: "⭕", color: "#c9a97a", shape: "circle" },
+    furniture_stuhl: { cat: "furniture", type: "stuhl", label: "Stuhl", w: 16, h: 16, icon: "🪑", color: "#c9a97a" },
+    furniture_bank: { cat: "furniture", type: "bank", label: "Bank / Eckbank", w: 48, h: 16, icon: "🪑", color: "#c9a97a" },
+    furniture_barhocker: { cat: "furniture", type: "barhocker", label: "Barhocker", w: 12, h: 12, icon: "🪑", color: "#c9a97a", shape: "circle" },
+    furniture_kuechenmodul: { cat: "furniture", type: "kuechenmodul", label: "Küchenmodul", w: 48, h: 26, icon: "🍳", color: "#9ec2a4" },
+    furniture_kuecheninsel: { cat: "furniture", type: "kuecheninsel", label: "Kücheninsel", w: 80, h: 40, icon: "🍳", color: "#9ec2a4" },
+    furniture_spuele: { cat: "furniture", type: "spuele", label: "Spüle", w: 32, h: 24, icon: "🚰", color: "#9ec2a4" },
+    furniture_bett: { cat: "furniture", type: "bett", label: "Bett", w: 72, h: 80, icon: "🛏️", color: "#a99bd0" },
+    furniture_einzelbett: { cat: "furniture", type: "einzelbett", label: "Einzelbett", w: 40, h: 80, icon: "🛏️", color: "#a99bd0" },
+    furniture_kinderbett: { cat: "furniture", type: "kinderbett", label: "Kinderbett", w: 32, h: 64, icon: "🛏️", color: "#a99bd0" },
+    furniture_nachttisch: { cat: "furniture", type: "nachttisch", label: "Nachttisch", w: 14, h: 14, icon: "🔲", color: "#b08d6a" },
+    furniture_schrank: { cat: "furniture", type: "schrank", label: "Schrank", w: 48, h: 24, icon: "🗄️", color: "#b08d6a" },
+    furniture_kleiderschrank: { cat: "furniture", type: "kleiderschrank", label: "Kleiderschrank", w: 60, h: 24, icon: "🚪", color: "#b08d6a" },
+    furniture_kommode: { cat: "furniture", type: "kommode", label: "Kommode", w: 32, h: 20, icon: "🗄️", color: "#b08d6a" },
+    furniture_schreibtisch: { cat: "furniture", type: "schreibtisch", label: "Schreibtisch", w: 56, h: 28, icon: "🖥️", color: "#c9a97a" },
+    furniture_buerostuhl: { cat: "furniture", type: "buerostuhl", label: "Bürostuhl", w: 18, h: 18, icon: "💺", color: "#8f9bb3", shape: "circle" },
+    furniture_aktenschrank: { cat: "furniture", type: "aktenschrank", label: "Aktenschrank", w: 24, h: 16, icon: "🗄️", color: "#8f9bb3" },
+    furniture_garderobe: { cat: "furniture", type: "garderobe", label: "Garderobe", w: 40, h: 12, icon: "🧥", color: "#b08d6a" },
+    furniture_schuhschrank: { cat: "furniture", type: "schuhschrank", label: "Schuhschrank", w: 32, h: 14, icon: "👟", color: "#b08d6a" },
+    furniture_badewanne: { cat: "furniture", type: "badewanne", label: "Badewanne", w: 68, h: 30, icon: "🛁", color: "#9fd3e6" },
+    furniture_dusche: { cat: "furniture", type: "dusche", label: "Dusche", w: 36, h: 36, icon: "🚿", color: "#9fd3e6" },
+    furniture_waschbecken: { cat: "furniture", type: "waschbecken", label: "Waschbecken", w: 24, h: 16, icon: "🚰", color: "#9fd3e6" },
+    furniture_toilette: { cat: "furniture", type: "toilette", label: "Toilette", w: 16, h: 24, icon: "🚽", color: "#9fd3e6" },
+    furniture_treppe: { cat: "furniture", type: "treppe", label: "Treppe", w: 36, h: 96, icon: "🪜", color: "#9a9a9a" },
+    furniture_kamin: { cat: "furniture", type: "kamin", label: "Kamin / Ofen", w: 32, h: 20, icon: "🔥", color: "#e59a7a" },
+    furniture_klavier: { cat: "furniture", type: "klavier", label: "Klavier", w: 56, h: 24, icon: "🎹", color: "#8f9bb3" },
+    device_kuehlschrank: { cat: "device", type: "kuehlschrank", label: "Kühlschrank", w: 26, h: 26, icon: "🧊", color: "#9fd3e6" },
+    device_gefrierschrank: { cat: "device", type: "gefrierschrank", label: "Gefrierschrank", w: 26, h: 26, icon: "❄️", color: "#9fd3e6" },
+    device_herd: { cat: "device", type: "herd", label: "Herd", w: 26, h: 26, icon: "🔥", color: "#e59a7a" },
+    device_backofen: { cat: "device", type: "backofen", label: "Backofen", w: 24, h: 24, icon: "♨️", color: "#e59a7a" },
+    device_mikrowelle: { cat: "device", type: "mikrowelle", label: "Mikrowelle", w: 20, h: 14, icon: "🍲", color: "#e59a7a" },
+    device_geschirrspueler: { cat: "device", type: "geschirrspueler", label: "Geschirrspüler", w: 24, h: 24, icon: "🍽️", color: "#b8c4e8" },
+    device_dunstabzug: { cat: "device", type: "dunstabzug", label: "Dunstabzugshaube", w: 24, h: 16, icon: "💨", color: "#b8c4e8" },
+    device_kaffeemaschine: { cat: "device", type: "kaffeemaschine", label: "Kaffeemaschine", w: 10, h: 10, icon: "☕", color: "#c9a97a", shape: "circle" },
+    device_wasserkocher: { cat: "device", type: "wasserkocher", label: "Wasserkocher", w: 9, h: 9, icon: "♨️", color: "#c9a97a", shape: "circle" },
+    device_waschmaschine: { cat: "device", type: "waschmaschine", label: "Waschmaschine", w: 26, h: 26, icon: "🧺", color: "#b8c4e8" },
+    device_trockner: { cat: "device", type: "trockner", label: "Wäschetrockner", w: 26, h: 26, icon: "🌀", color: "#b8c4e8" },
+    device_saugroboter: { cat: "device", type: "saugroboter", label: "Saugroboter", w: 14, h: 14, icon: "🤖", color: "#8f9bb3", shape: "circle" },
+    device_luftreiniger: { cat: "device", type: "luftreiniger", label: "Luftreiniger", w: 12, h: 12, icon: "🌬️", color: "#9fd3e6", shape: "circle" },
+    device_luftentfeuchter: { cat: "device", type: "luftentfeuchter", label: "Luftentfeuchter", w: 14, h: 10, icon: "💧", color: "#9fd3e6" },
+    device_ventilator: { cat: "device", type: "ventilator", label: "Ventilator", w: 14, h: 14, icon: "🌀", color: "#9fd3e6", shape: "circle" },
+    device_klimaanlage: { cat: "device", type: "klimaanlage", label: "Klimaanlage", w: 36, h: 10, icon: "❄️", color: "#9fd3e6" },
+    device_heizkoerper: { cat: "device", type: "heizkoerper", label: "Heizkörper", w: 60, h: 8, icon: "♨️", color: "#e59a7a" },
+    device_heizluefter: { cat: "device", type: "heizluefter", label: "Heizlüfter", w: 14, h: 10, icon: "🔥", color: "#e59a7a" },
+    device_boiler: { cat: "device", type: "boiler", label: "Warmwasserspeicher", w: 20, h: 20, icon: "🚿", color: "#b8c4e8", shape: "circle" },
+    device_fernseher: { cat: "device", type: "fernseher", label: "Fernseher", w: 48, h: 12, icon: "📺", color: "#8f9bb3" },
+    device_beamer: { cat: "device", type: "beamer", label: "Beamer", w: 14, h: 12, icon: "📽️", color: "#8f9bb3" },
+    device_soundbar: { cat: "device", type: "soundbar", label: "Soundbar", w: 36, h: 6, icon: "🔊", color: "#8f9bb3" },
+    device_lautsprecher: { cat: "device", type: "lautsprecher", label: "Lautsprecher", w: 10, h: 10, icon: "🔈", color: "#8f9bb3", shape: "circle" },
+    device_spielkonsole: { cat: "device", type: "spielkonsole", label: "Spielkonsole", w: 14, h: 10, icon: "🎮", color: "#8f9bb3" },
+    device_pc: { cat: "device", type: "pc", label: "Computer", w: 18, h: 20, icon: "🖥️", color: "#8f9bb3" },
+    device_monitor: { cat: "device", type: "monitor", label: "Monitor", w: 24, h: 8, icon: "🖥️", color: "#8f9bb3" },
+    device_drucker: { cat: "device", type: "drucker", label: "Drucker", w: 20, h: 16, icon: "🖨️", color: "#8f9bb3" },
+    device_router: { cat: "device", type: "router", label: "Router / WLAN", w: 10, h: 8, icon: "📶", color: "#8f9bb3" },
+    device_steckdose: { cat: "device", type: "steckdose", label: "Steckdose", w: 8, h: 8, icon: "🔌", color: "#c8c8c8", shape: "circle" },
+    device_lichtschalter: { cat: "device", type: "lichtschalter", label: "Lichtschalter", w: 8, h: 8, icon: "🔘", color: "#c8c8c8", shape: "circle" },
+    device_thermostat: { cat: "device", type: "thermostat", label: "Thermostat", w: 10, h: 10, icon: "🌡️", color: "#e59a7a", shape: "circle" },
+    device_wallbox: { cat: "device", type: "wallbox", label: "Wallbox", w: 12, h: 8, icon: "🔋", color: "#c8c8c8" },
+    device_kamera: { cat: "device", type: "kamera", label: "Kamera", w: 10, h: 10, icon: "📷", color: "#8f9bb3", shape: "circle" },
+    device_bewegungsmelder: { cat: "device", type: "bewegungsmelder", label: "Bewegungsmelder", w: 10, h: 10, icon: "👁️", color: "#8f9bb3", shape: "circle" },
+    device_rauchmelder: { cat: "device", type: "rauchmelder", label: "Rauchmelder", w: 10, h: 10, icon: "🚨", color: "#8f9bb3", shape: "circle" },
+    device_tuerklingel: { cat: "device", type: "tuerklingel", label: "Türklingel", w: 8, h: 8, icon: "🔔", color: "#8f9bb3", shape: "circle" },
+    device_lampe_decke: { cat: "device", type: "lampe_decke", label: "Deckenleuchte", w: 28, h: 28, icon: "💡", color: "#ffd76a", shape: "circle" },
+    device_lampe_pendel: { cat: "device", type: "lampe_pendel", label: "Pendelleuchte", w: 24, h: 24, icon: "🏮", color: "#ffcf7a", shape: "circle" },
+    device_lampe_kronleuchter: { cat: "device", type: "lampe_kronleuchter", label: "Kronleuchter", w: 36, h: 36, icon: "🕯️", color: "#ffdf91", shape: "circle" },
+    device_lampe_spot: { cat: "device", type: "lampe_spot", label: "Einbaustrahler", w: 12, h: 12, icon: "◉", color: "#fff0a8", shape: "circle" },
+    device_lampe_schiene: { cat: "device", type: "lampe_schiene", label: "Schienenstrahler", w: 80, h: 10, icon: "🔦", color: "#ffe08a" },
+    device_lampe_steh: { cat: "device", type: "lampe_steh", label: "Stehlampe", w: 16, h: 16, icon: "💡", color: "#ffd76a", shape: "circle" },
+    device_lampe_tisch: { cat: "device", type: "lampe_tisch", label: "Tischlampe", w: 14, h: 14, icon: "💡", color: "#ffd76a", shape: "circle" },
+    device_lampe_schreibtisch: { cat: "device", type: "lampe_schreibtisch", label: "Schreibtischlampe", w: 14, h: 14, icon: "🔆", color: "#ffe08a", shape: "circle" },
+    device_lampe_nachttisch: { cat: "device", type: "lampe_nachttisch", label: "Nachttischlampe", w: 12, h: 12, icon: "💡", color: "#ffcf7a", shape: "circle" },
+    device_lampe_wand: { cat: "device", type: "lampe_wand", label: "Wandleuchte", w: 22, h: 8, icon: "🔆", color: "#ffd76a" },
+    device_lampe_led: { cat: "device", type: "lampe_led", label: "LED-Streifen", w: 100, h: 5, icon: "▰", color: "#ffe9a0" },
+    device_lampe_roehre: { cat: "device", type: "lampe_roehre", label: "Lichtleiste / Röhre", w: 72, h: 8, icon: "▭", color: "#fff3b8" },
+    smart_container: { cat: "smart", type: "smartcontainer", label: "SmartDevice‑Container", w: 26, h: 26, icon: "📦", color: "#f0c66e", shape: "circle" },
+    smart_box: { cat: "smart", type: "smartbox", label: "SmartDevice‑Box", w: 26, h: 26, icon: "🔲", color: "#f0c66e" },
+    smart_platzhalter: { cat: "smart", type: "platzhalter", label: "Virtueller Platzhalter", w: 26, h: 26, icon: "💠", color: "#f0c66e", shape: "circle", dashed: true },
+    garden_pflanze: { cat: "garden", type: "pflanze", label: "Pflanze", w: 26, h: 26, icon: "🌿", color: "#83b68a", shape: "circle" },
+    garden_markise: { cat: "garden", type: "markise", label: "Markise", w: 120, h: 40, icon: "⛱️", color: "#e8b4b4" },
+    garden_gartenmoebel: { cat: "garden", type: "gartenmoebel", label: "Gartenmöbel", w: 64, h: 36, icon: "🪑", color: "#c4b48a" },
+    garden_zaun: { cat: "garden", type: "zaun", label: "Zaun", w: 120, h: 8, icon: "▦", color: "#b9a37c" }
 };
 const ROOM_OBJECT_BY_TYPE = {};
 Object.values(ROOM_OBJECT_CATALOG).forEach(d => { ROOM_OBJECT_BY_TYPE[d.type] = d; });
@@ -1395,6 +1457,11 @@ const WINDOW_SIDEBAR_KEYS = {
     window_rund: "fenster_rund",
     window_dachfenster: "dachfenster"
 };
+// Namen der Türtypen (Anzeige am ausgewählten Element)
+const DOOR_LABELS = {
+    zimmertuer: "Zimmertür", haustuer: "Haustür", terrassentuer: "Terrassentür", falttuer: "Falttür", schiebetuer: "Schiebetür",
+    garagentor: "Garagentor", gartentor: "Gartentor", dachluke: "Dachluke", durchgang: "Offener Durchgang"
+};
 
 // ---------------------------------------------------------------------
 // Fenster: Anschlagseite (hinge) und Öffnungsrichtung (side) – gleichartig zu Türen
@@ -1402,7 +1469,7 @@ const WINDOW_SIDEBAR_KEYS = {
 //   side  = 1 | -1           : Seite der Wand, auf die sich das Fenster öffnet (gleiche Rechenregel wie bei Türen)
 // Je nach Typ bedeuten die Werte:
 //   Fenster / Rundes Fenster : Drehflügel, hinge = Anschlag, side = Öffnungsrichtung
-//   Doppelfenster            : beide Flügel schwingen zur Seite side (hinge ohne Wirkung)
+//   Doppelfenster            : beide Flügel (je ein Viertelkreis) schwingen zur Seite side (hinge ohne Wirkung)
 //   Kippfenster              : kippt zur Seite side (hinge ohne Wirkung)
 //   Schiebefenster           : hinge = Ende, zu dem der bewegliche Flügel schiebt; side = Laufschiene des beweglichen Flügels
 //   Dachfenster              : Klappe öffnet zur Seite side (hinge ohne Wirkung)
@@ -1607,7 +1674,8 @@ function drawAnchorIcon(ctx, x, y, size, color) {
 // Eine "Verbindung" (Paar) besteht aus zwei Türen, die gegenseitig aufeinander zeigen. Real ist das EINE Tür,
 // sie wird nur in beiden Räumen gespeichert. Die Werte der Primärseite gelten für beide Einträge.
 // Jeder Raum hat höchstens EINEN Andockraum (Primärraum seiner Tür). So bleibt der Verbund
-// ein Baum ohne Zyklen; weitere Verbindungen (Ringschluss) sind nur logisch.
+// ein Baum ohne Zyklen. Weitere Verbindungen (Ringschluss) verschieben nie Räume; liegen ihre Türen aber
+// deckungsgleich (merged), werden sie wie verbundene Türen behandelt: nur einmal gezeichnet, Werte abgeglichen.
 // ---------------------------------------------------------------------
 const LINK_EPS = 0.75;          // Editor-Pixel: darunter gelten zwei Türmittelpunkte als deckungsgleich
 const LINK_FMT_M = px => (Math.round(px / 40 * 100) / 100).toFixed(2).replace(".", ",") + " m";
@@ -1809,7 +1877,7 @@ function buildDoorConnections(floorId, useEditor) {
                 pairs.push({
                     key: X + "|" + Y + "|" + k, rooms: [X, Y], doors: doors,
                     P: P, S: S, dP: doors[P], dS: doors[S],
-                    explicit: !!ex, k: k, docked: gap < LINK_EPS,
+                    explicit: !!ex, k: k, docked: gap < LINK_EPS, merged: gap < LINK_EPS,
                     at: Math.max(Number(dx.linkedAt) || 0, Number(dy.linkedAt) || 0),   // wann die Verbindung angelegt wurde
                     enforced: false, reason: "", blockedBy: null
                 });
@@ -3419,7 +3487,10 @@ if (this.mode === "dachluke") {
             return;
         }
 
-        this.mode = "points";
+        // Klick neben die Wand: Platzierung bleibt aktiv (Escape bricht ab); Ziehen verschiebt die Ansicht
+        this.isPanCandidate = true;
+        this.panStartX = mouseX;
+        this.panStartY = mouseY;
         return;
     }
 
@@ -3631,11 +3702,13 @@ onUp(e) {
         return;
     }
 
-    // ⭐ Etagenansicht: einfacher Klick in einen anderen Raum -> dieser Raum wird bearbeitet
+    // ⭐ Etagenansicht: einfacher Klick in einen anderen Raum -> dieser Raum wird bearbeitet.
+    // Eine begonnene Platzierung (Möbel, Gerät, Fenster, Tür ...) bleibt dabei aktiv und gilt für den neuen Raum.
     if (this._pendingRoomSwitch) {
         const rid = this._pendingRoomSwitch;
         this._pendingRoomSwitch = null;
         this.switchRoomInFloor(rid);
+        if (window.placeMode) this.showNotice("„" + (project.rooms[rid]?.name || "Raum") + "“ ist jetzt aktiv – Element jetzt platzieren.");
         return;
     }
 
@@ -4253,6 +4326,7 @@ render() {
     this.drawWindows();
     this.drawDoors();
     this.drawRoomObjects();
+    this.drawSelectedElementLabel();
     this.drawFloorLinks();
     this.drawFloorAnchors();
 
@@ -9126,6 +9200,39 @@ Object.assign(RoomDesigner, {
         updateEditorTitle();
     },
 
+    // Escape: begonnene Fenster-/Tür-/Dachluken-Platzierung abbrechen (nicht während des zweiten Schritts "Scharnier setzen")
+    cancelPlacementModes() {
+        if (!["windows", "doors", "dachluke"].includes(this.mode)) return;
+        if (this._placingDoor || this._placingDachluke) return;
+        this.mode = "points";
+        window.placeMode = null;
+        window.placeSubtype = null;
+        document.querySelectorAll(".item.active").forEach(i => i.classList.remove("active"));
+        updateEditorTitle();
+        this.render();
+    },
+
+    // Alles Flüchtige zurücksetzen, wenn der Editor geschlossen wird (Kontextmenü, Auswahl, Platzierung, Hinweise)
+    resetEditorTransient() {
+        this._closingByButton = false;
+        this.hideContextMenu();
+        this._contextJustClosed = false;
+        this._pendingContext = null;
+        this._pendingNewPoint = null;
+        this._pendingRoomSwitch = null;
+        this.draggingObject = null;
+        this.draggingRoom = null;
+        this.isDragging = false;
+        this.isPanning = false;
+        this.isPanCandidate = false;
+        if (typeof closeContextMenu === "function") { try { closeContextMenu(); } catch (err) { /* ignore */ } }
+        if (this.mode === "objects") this.cancelRoomObjectPlacement();
+        this.cancelPlacementModes();
+        window.hit = null;
+        const n = document.getElementById("rd-notice");
+        if (n) n.style.display = "none";
+    },
+
     placeRoomObjectAt(wx, wy) {
         const def = ROOM_OBJECT_CATALOG[this.currentObjectKey];
         if (!def || !activeRoomId) {
@@ -9203,6 +9310,48 @@ Object.assign(RoomDesigner, {
         o.width = Math.round(w * 10) / 10;
         o.height = Math.round(h * 10) / 10;
         this.render();
+    },
+
+    // --- Name des ausgewählten Elements -------------------------------------------
+    // Gemeinsame Darstellung (Möbel, Geräte, Smart-Container, Garten, Türen, Fenster, Dachluken): weißer Text mit dunkler
+    // Kontur, bleibt beim Zoomen lesbar. Wird nur für das ausgewählte Element gezeichnet.
+    drawSelectionName(ctx, text, x, y) {
+        const k = Math.max(0.6, Math.min(1.5, this.zoom || 1));
+        ctx.save();
+        ctx.font = (12 / k) + "px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 3 / k;
+        ctx.strokeStyle = "rgba(0,0,0,0.78)";
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeText(text, x, y);
+        ctx.fillText(text, x, y);
+        ctx.restore();
+    },
+
+    // Türen, Fenster und Dachluken: Name (bzw. Typ) und Zustand auf der Raumseite des Elements
+    drawSelectedElementLabel() {
+        const h = window.hit;
+        if (!h || (h.type !== "door" && h.type !== "window") || !this.ctx) return;
+        const el = h.type === "door" ? this.doors[h.index] : this.windows[h.index];
+        if (!el || !Number.isFinite(el.x) || !Number.isFinite(el.y)) return;
+
+        const base = h.type === "door" ? (DOOR_LABELS[el.type] || el.type || "Tür") : (WINDOW_TYPES[el.type]?.label || "Fenster");
+        let text = el.customName || base;
+        if (el.type !== "durchgang") text += " · " + (elementIsOpen(el) ? "offen" : "geschlossen");
+
+        let nx = 0, ny = 1, off = (Number(el.width) || 60) / 2 + 14;          // Dachluke: unterhalb
+        if (el.type !== "dachluke") {
+            const wl = this.walls[el.wallIndex];
+            if (!wl) return;
+            const len = Math.hypot(wl.x2 - wl.x1, wl.y2 - wl.y1) || 1;
+            nx = -(wl.y2 - wl.y1) / len;
+            ny = (wl.x2 - wl.x1) / len;
+            if (this.isClosed && this.points.length >= 3 && !this.isPointInsideRoom(el.x + nx * 8, el.y + ny * 8)) { nx = -nx; ny = -ny; }
+            off = 26;
+        }
+        this.drawSelectionName(this.ctx, text, el.x + nx * off, el.y + ny * off);
     },
 
     // --- Zeichnen: Raumobjekte -------------------------------------------------
@@ -9320,14 +9469,10 @@ Object.assign(RoomDesigner, {
                 ctx.textBaseline = "middle";
                 ctx.fillStyle = "#ffffff";
                 ctx.fillText(def?.icon || "❖", 0, 1);
+                ctx.restore();
 
                 // Name nur bei Auswahl
-                if (selected) {
-                    ctx.font = "12px sans-serif";
-                    ctx.fillStyle = "#ffffff";
-                    ctx.fillText(o.customName || def?.label || o.type || "", 0, Math.max(w, h) / 2 + 12);
-                }
-                ctx.restore();
+                if (selected) this.drawSelectionName(ctx, o.customName || def?.label || o.type || "", o.x, o.y + Math.max(w, h) / 2 + 14);
             });
         });
     },
@@ -9391,7 +9536,7 @@ Object.assign(RoomDesigner, {
 
     // --- Zeichnen: Fenster je Typ, Zustand, Anschlag und Öffnungsrichtung ---------
     // tx/ty = Richtung der Wand. Geschlossen = blau (Öffnungsrichtung nur blass angedeutet); offen = orange.
-    //   Fenster / Rund: Flügel am Anschlag; Doppelfenster: beide Flügel; Kippfenster: Kippdreieck;
+    //   Fenster / Rund: Flügel am Anschlag; Doppelfenster: zwei Flügel mit je einem Viertelkreis; Kippfenster: Kippdreieck;
     //   Schiebefenster: beweglicher Flügel schiebt über den festen (Richtung = hinge, Laufschiene = side); Dachfenster: Klappe
     drawWindowShape(ctx, w, tx, ty) {
         const open = elementIsOpen(w);
@@ -9437,18 +9582,24 @@ Object.assign(RoomDesigner, {
 
         switch (w.type) {
             case "fenster_doppelt": {
-                // beide Flügel sind an den Enden angeschlagen und schwingen zur Seite o
+                // zwei Flügel, an den Enden angeschlagen, jeder schwingt als Viertelkreis (Radius = halbe Breite) zur Seite o
                 const wing = half;
+                const tA = { x: tx, y: ty }, tB = { x: -tx, y: -ty };           // Richtung vom jeweiligen Anschlag zur Mitte
                 if (open) {
                     seg(A, B, 1.5, COL, 0.6);
                     seg(A, at(A, o, wing), 2.6);
                     seg(B, at(B, o, wing), 2.6);
+                    arc(A, wing, tA, o, 0.5);
+                    arc(B, wing, tB, o, 0.5);
                 } else {
                     seg(at(A, g.p, 2.5), at(B, g.p, 2.5), 2.4);
                     seg(at(A, g.p, -2.5), at(B, g.p, -2.5), 2.4);
                     seg(at(C, g.p, 5), at(C, g.p, -5), 2);                              // Mittelsteg
                     seg(A, at(A, o, wing), 1.2, COL, FAINT, DASH);
                     seg(B, at(B, o, wing), 1.2, COL, FAINT, DASH);
+                    arc(A, wing, tA, o, FAINT);
+                    arc(B, wing, tB, o, FAINT);
+                    dot(A); dot(B);
                 }
                 break;
             }
@@ -9526,10 +9677,18 @@ Object.assign(RoomDesigner, {
             }
         }
 
-        // Rolladen: gestrichelte Linie an der Außenseite
+        // Rolladen: gestrichelte Linie an der Außenseite. Beim geöffneten Schiebefenster nur über den Bereich der
+        // übereinander geschobenen (geschlossenen) Flügel, nicht über die freie Öffnung.
         if (w.hasRolladen) {
+            let r0 = 0, r1 = 1;
+            if (w.type === "fenster_schiebe" && open) {
+                const fr = 0.5 + 0.08;
+                if (g.hinge === "end") r0 = 1 - fr; else r1 = fr;
+            }
+            const RA = { x: A.x + (B.x - A.x) * r0, y: A.y + (B.y - A.y) * r0 };
+            const RB = { x: A.x + (B.x - A.x) * r1, y: A.y + (B.y - A.y) * r1 };
             ctx.setLineDash([5, 3]);
-            seg({ x: A.x - nx * 8, y: A.y - ny * 8 }, { x: B.x - nx * 8, y: B.y - ny * 8 }, 2.5, "#d9a066");
+            seg({ x: RA.x - nx * 8, y: RA.y - ny * 8 }, { x: RB.x - nx * 8, y: RB.y - ny * 8 }, 2.5, "#d9a066");
             ctx.setLineDash([]);
         }
 
@@ -9613,12 +9772,12 @@ Object.assign(RoomDesigner, {
         }
     },
 
-    // Sichtbar bleibt die Tür des aktiven Raums; sind beide Räume im Hintergrund, die Tür des Primärraums.
+    // Deckungsgleiche Türen (auch bei Ringschluss) werden nur einmal gezeichnet: sichtbar bleibt die Tür des aktiven
+    // Raums, sind beide Räume im Hintergrund, die Tür des Primärraums.
     computeMergedHidden(conn) {
         const set = new Set();
         const act = String(activeRoomId);
         conn.pairs.forEach(p => {
-            if (!p.enforced) return;
             if (Math.hypot(p.dP.x - p.dS.x, p.dP.y - p.dS.y) >= LINK_EPS) return;
             const show = p.rooms.includes(act) ? act : p.P;
             const hide = p.rooms.find(r => r !== show);
@@ -9737,7 +9896,7 @@ Object.assign(RoomDesigner, {
         const act = String(activeRoomId);
         const reach = 15 * this._hitScale();
         for (const p of conn.pairs) {
-            if (!p.enforced || p.rooms.includes(act)) continue;
+            if (p.rooms.includes(act)) continue;
             if (Math.hypot(p.dP.x - p.dS.x, p.dP.y - p.dS.y) >= LINK_EPS) continue;
             if (Math.hypot(wx - p.dP.x, wy - p.dP.y) <= reach) return { room: p.P, doorId: p.dP.id };
         }
@@ -9749,9 +9908,23 @@ Object.assign(RoomDesigner, {
         if (this.isDesignerMode) return false;
         if (this.mode === "setHinge" || this.mode === "setWindowHinge" || this._placingDoor || this._placingDachluke) return false;
 
-        // 1) Anker: Raum verschieben (samt den Räumen, die an ihm angedockt sind)
+        // 1) Anker: Raum verschieben (samt den Räumen, die an ihm angedockt sind).
+        //    Während einer Platzierung verschieben Anker nichts: der Anker des aktiven Raums wird ignoriert (sonst ließe sich
+        //    in der Raummitte nichts platzieren), der Anker eines anderen Raums wechselt nur den Raum.
         const anchorRoom = this.getAnchorAt(worldX, worldY);
-        if (anchorRoom !== null) {
+        const placingNow = ["objects", "windows", "doors", "dachluke"].includes(this.mode);
+        if (anchorRoom !== null && placingNow) {
+            if (String(anchorRoom) !== String(activeRoomId)) {
+                this.hideContextMenu();
+                this._contextJustClosed = false;
+                this._pendingRoomSwitch = anchorRoom;
+                this._pendingNewPoint = null;
+                this.isPanCandidate = true;
+                this.panStartX = mouseX;
+                this.panStartY = mouseY;
+                return true;
+            }
+        } else if (anchorRoom !== null) {
             this.hideContextMenu();
             this._contextJustClosed = false;
             this._pendingContext = null;
@@ -9773,12 +9946,13 @@ Object.assign(RoomDesigner, {
             return true;
         }
 
-        // 2) Klick in einen anderen Raum -> bearbeiten (nur im normalen Modus, nicht während des Zeichnens)
-        if (this.mode !== "points") return false;
-        if (!this.isClosed && this.points.length > 0) return false;
+        // 2) Klick in einen anderen Raum -> dieser Raum wird bearbeitet. Das gilt auch während einer begonnenen Platzierung
+        //    (Möbel, Gerät, Fenster, Tür, Dachluke): sie bleibt aktiv und gilt anschließend für den neuen Raum.
+        if (!["points", "objects", "windows", "doors", "dachluke"].includes(this.mode)) return false;
+        if (this.mode === "points" && !this.isClosed && this.points.length > 0) return false;
 
         // 2a) verschmolzene Tür zwischen zwei Hintergrundräumen: Raum der sichtbaren Tür öffnen und Tür auswählen
-        const merged = this.findMergedDoorAt(worldX, worldY);
+        const merged = this.mode === "points" ? this.findMergedDoorAt(worldX, worldY) : null;
         if (merged) {
             this.hideContextMenu();
             this._contextJustClosed = false;
@@ -9909,6 +10083,7 @@ Object.assign(RoomDesigner, {
         this.draggingRoom = null;
         if (this.canvas) this.canvas.style.cursor = "default";
         if (d.moved && activeRoomId) {
+            this.captureDoorBaseline();       // Raum-Verschieben ist keine Türänderung: nichts an Gegenseiten weitergeben
             this.saveRoom(activeRoomId);      // speichert auch die mitverschobenen Räume (saveProject)
             if (d.cluster && d.cluster.length) {
                 this.showNotice("Mit verschoben: " + d.cluster.map(id => project.rooms[id]?.name || "Raum").join(", ") + ".");
@@ -10037,7 +10212,7 @@ Object.assign(RoomDesigner, {
         this.translateRooms(rooms, dx, dy);
         // Einzelraum-Ansicht: Bildschirmposition des aktiven Raums beibehalten
         if (activeMoves && !this.floorMode) { this.offsetX -= dx; this.offsetY -= dy; }
-        if (activeRoomId) this.saveRoom(activeRoomId);
+        if (activeRoomId) { this.captureDoorBaseline(); this.saveRoom(activeRoomId); }   // Andocken ist keine Türänderung
         this._floorCacheDirty = true;
         return { moved: true, dx, dy, rooms };
     },
@@ -10079,6 +10254,8 @@ Object.assign(RoomDesigner, {
     },
 
     // --- Abgleich verschmolzener Türen ------------------------------------------
+    // Eine Tür gilt als "verbunden" (Werte und Position werden mit der Gegenseite abgeglichen), wenn ihr Paar angedockt ist
+    // (enforced) ODER die Türen deckungsgleich liegen (merged, z. B. Ringschluss). Ringschlüsse ohne Deckung bleiben rein logisch.
     // Merkt sich je Tür des aktiven Raums den Fingerabdruck und die Gegenseite (für Änderungen und Löschen).
     captureDoorBaseline() {
         const base = { roomId: String(activeRoomId), doors: {} };
@@ -10089,7 +10266,7 @@ Object.assign(RoomDesigner, {
                 if (!d.id) return;
                 const pair = conn.pairOfDoor(d, base.roomId);
                 let partnerRoom = null, partnerDoorId = null;
-                if (pair && pair.enforced) {
+                if (pair && (pair.enforced || pair.merged)) {
                     partnerRoom = pair.rooms.find(r => r !== base.roomId);
                     partnerDoorId = pair.doors[partnerRoom].id;
                 }
@@ -10128,15 +10305,20 @@ Object.assign(RoomDesigner, {
             const pair = conn.pairOfDoor(d, act);
             const psig = doorPropSig(d), xsig = doorPosSig(d);
             const prev = base.doors[d.id];
-            let partnerRoom = null, partnerDoorId = null;
-            if (pair && pair.enforced) {
-                partnerRoom = pair.rooms.find(r => r !== act);
-                const pd = pair.doors[partnerRoom];
-                partnerDoorId = pd.id;
-                if (prev && (prev.psig !== psig || prev.xsig !== xsig)) {
-                    this.propagateDoor(conn, pair, d, pd, partnerRoom, prev.psig !== psig, prev.xsig !== xsig);
-                    touched = true;
+            let partnerRoom = null, partnerDoorId = null, pd = null;
+            if (pair) {
+                const other = pair.rooms.find(r => r !== act);
+                const gap = Math.hypot(pair.dP.x - pair.dS.x, pair.dP.y - pair.dS.y);
+                // angedockt, deckungsgleich - oder es war beim Erfassen so (die Tür wurde inzwischen verschoben)
+                if (pair.enforced || gap < LINK_EPS || (prev && prev.partnerRoom === other)) {
+                    partnerRoom = other;
+                    pd = pair.doors[other];
+                    partnerDoorId = pd.id;
                 }
+            }
+            if (pd && prev && (prev.psig !== psig || prev.xsig !== xsig)) {
+                this.propagateDoor(conn, pair, d, pd, partnerRoom, prev.psig !== psig, prev.xsig !== xsig);
+                touched = true;
             }
             base.doors[d.id] = { psig: psig, xsig: xsig, partnerRoom: partnerRoom, partnerDoorId: partnerDoorId };
         });
@@ -10153,12 +10335,13 @@ Object.assign(RoomDesigner, {
         if (pr && pr.dist < 2) { dst.x = pr.x; dst.y = pr.y; dst.wallIndex = pr.index; dst.t = pr.t; }
     },
 
-    // Sind beide Türen einer Verbindung unterschiedlich definiert, gelten die Werte der Primärseite.
+    // Sind beide Türen einer verbundenen (angedockten oder deckungsgleichen) Verbindung unterschiedlich definiert,
+    // gelten die Werte der Primärseite.
     reconcileLinkedDoors(floorId, opts) {
         const conn = buildDoorConnections(floorId, !(opts && opts.useEditor === false));
         const changes = [];
         conn.pairs.forEach(p => {
-            if (!p.enforced) return;
+            if (!(p.enforced || p.merged)) return;
             const same = pairSameDir(conn, p);
             const labels = doorDiffLabels(p.dP, p.dS, same);
             if (!labels.length) return;
@@ -10177,7 +10360,10 @@ Object.assign(RoomDesigner, {
             if (fid === undefined) return;
             const conn = buildDoorConnections(fid, true);
             const pair = conn.pairOfDoor(d, act);
-            if (!pair || !pair.enforced) return;
+            if (!pair) return;
+            const partnerRoom = pair.rooms.find(r => r !== act);
+            const b = this._doorBase && this._doorBase.roomId === act ? this._doorBase.doors[d.id] : null;
+            if (!(pair.enforced || pair.merged || (b && b.partnerRoom === partnerRoom))) return;
 
             const sgO = wallSegments(this.points, this.isClosed)[d.wallIndex];
             if (!sgO || !sgO.len) return;
@@ -10186,7 +10372,6 @@ Object.assign(RoomDesigner, {
             const mO = doorMargin(d.width, sgO.len);
             let lo = mO - tauO, hi = sgO.len - mO - tauO;          // erlaubte Verschiebung entlang u
 
-            const partnerRoom = pair.rooms.find(r => r !== act);
             const data = conn.data[partnerRoom];
             const projP = projectOnSegments(wallSegments(data.points, data.closed), d.x, d.y);
             if (projP && projP.dist < 2) {
@@ -10195,9 +10380,9 @@ Object.assign(RoomDesigner, {
                 if (Math.abs(Math.abs(sigma) - 1) < 0.01) {
                     const tauP = (d.x - sgP.a.x) * sgP.ux + (d.y - sgP.a.y) * sgP.uy;
                     const mP = doorMargin(d.width, sgP.len);
-                    const a = mP - tauP, b = sgP.len - mP - tauP;
-                    if (sigma > 0) { lo = Math.max(lo, a); hi = Math.min(hi, b); }
-                    else { lo = Math.max(lo, -b); hi = Math.min(hi, -a); }
+                    const a = mP - tauP, bb = sgP.len - mP - tauP;
+                    if (sigma > 0) { lo = Math.max(lo, a); hi = Math.min(hi, bb); }
+                    else { lo = Math.max(lo, -bb); hi = Math.min(hi, -a); }
                 }
             }
             if (lo > hi) return;
@@ -10263,15 +10448,18 @@ Object.assign(RoomDesigner, {
             const moving = conn.descendants(pair.S);
             if (moving.length) add("Wandert mit „" + nm(pair.S) + "“: " + moving.map(nm).join(", ") + ".");
         } else if (pair.reason === "cycle") {
-            add("Ringschluss: Diese Verbindung ist nur logisch, die Räume bleiben, wo sie sind.", "dlp-warn");
+            add("Ringschluss: Diese Verbindung verschiebt keine Räume.", "dlp-warn");
         } else {
             const by = pair.blockedBy;
-            add("„" + nm(pair.S) + "“ ist bereits an „" + (by ? nm(by.P) : "einen anderen Raum") + "“ angedockt. Diese Verbindung ist nur logisch (ein Raum hat höchstens einen Andockraum).", "dlp-warn");
+            add("„" + nm(pair.S) + "“ ist bereits an „" + (by ? nm(by.P) : "einen anderen Raum") + "“ angedockt. Diese Verbindung verschiebt keine Räume (ein Raum hat höchstens einen Andockraum).", "dlp-warn");
         }
 
         const q = pairDockQuality(conn, pair);
+        if (!pair.enforced && q.gap < LINK_EPS) {
+            add("Die Türen liegen deckungsgleich und sind verschmolzen: Typ, Breite, Scharnier und Design kommen von „" + nm(pair.P) + "“ und gelten für beide Seiten.", "dlp-ok");
+        }
         if (q.gap < LINK_EPS) add("Die Türen liegen deckungsgleich ✓", "dlp-ok");
-        else add("Die Türmittelpunkte weichen um " + LINK_FMT_M(q.gap) + " voneinander ab.", pair.enforced ? "" : "dlp-warn");
+        else add("Die Türmittelpunkte weichen um " + LINK_FMT_M(q.gap) + " voneinander ab." + (pair.enforced ? "" : " Die Türen sind nicht verschmolzen."), pair.enforced ? "" : "dlp-warn");
         if (!q.parallel) add("Achtung: Die Wände sind nicht parallel (" + q.deviation.toFixed(1).replace(".", ",") + "°). Räume werden nur am Türmittelpunkt angedockt.", "dlp-warn");
         else if (q.sameSide) add("Achtung: Beide Räume liegen auf derselben Seite der Tür und würden sich überlappen. Tür oder Verbindung prüfen.", "dlp-warn");
         return out;
@@ -10384,7 +10572,8 @@ Object.assign(RoomDesigner, {
         if (d) this.afterLinkChange(d, true);
     },
 
-    // Nach jeder Änderung: Verbindung prüfen, ggf. andocken und die Türwerte der Primärseite übernehmen
+    // Nach jeder Änderung: Verbindung prüfen, ggf. andocken (nur wenn angedockt wird) und die Türwerte der Primärseite
+    // übernehmen (bei angedockten und bei deckungsgleichen Türen, auch im Ringschluss)
     afterLinkChange(d, explicit) {
         const nm = id => project.rooms?.[id]?.name || "Raum";
         const act = String(activeRoomId);
@@ -10392,28 +10581,33 @@ Object.assign(RoomDesigner, {
         const pair = conn.pairOfDoor(d, act);
         let note = null, level = "";
 
-        if (pair && pair.enforced) {
-            const r = this.dockPair(conn, pair);
-            const after = this.getConnections();
-            const q = pairDockQuality(after, after.pairOfDoor(d, act) || pair);
-            if (r.moved) {
-                const extra = r.rooms.slice(1).map(nm);
-                note = "„" + nm(pair.S) + "“" + (extra.length ? " (mit " + extra.join(", ") + ")" : "") +
-                    " wurde an „" + nm(pair.P) + "“ angedockt und um " + LINK_FMT_M(Math.hypot(r.dx, r.dy)) + " verschoben.";
-            } else if (explicit) {
-                note = "Die Räume sind bereits deckungsgleich angedockt.";
+        if (pair) {
+            if (pair.enforced) {
+                const r = this.dockPair(conn, pair);
+                const after = this.getConnections();
+                const q = pairDockQuality(after, after.pairOfDoor(d, act) || pair);
+                if (r.moved) {
+                    const extra = r.rooms.slice(1).map(nm);
+                    note = "„" + nm(pair.S) + "“" + (extra.length ? " (mit " + extra.join(", ") + ")" : "") +
+                        " wurde an „" + nm(pair.P) + "“ angedockt und um " + LINK_FMT_M(Math.hypot(r.dx, r.dy)) + " verschoben.";
+                } else if (explicit) {
+                    note = "Die Räume sind bereits deckungsgleich angedockt.";
+                }
+                if (note && !q.parallel) { note += " Achtung: Die Wände sind nicht parallel."; level = "warn"; }
+                else if (note && q.sameSide) { note += " Achtung: Die Räume überlappen sich."; level = "warn"; }
             }
-            if (note && !q.parallel) { note += " Achtung: Die Wände sind nicht parallel."; level = "warn"; }
-            else if (note && q.sameSide) { note += " Achtung: Die Räume überlappen sich."; level = "warn"; }
 
-            // Unterschiedliche Türwerte: die Primärseite gewinnt
-            const changes = this.reconcileLinkedDoors(project.rooms[act].floorId, { useEditor: true });
-            if (changes.length) {
-                const txt = changes.map(c => "Tür in „" + nm(c.room) + "“ an „" + nm(c.primary) + "“ angeglichen (" + c.labels.join(", ") + ")").join("; ") + ".";
-                note = (note ? note + " " : "") + txt;
+            const cur = this.getConnections().pairOfDoor(d, act) || pair;
+            const gapNow = Math.hypot(cur.dP.x - cur.dS.x, cur.dP.y - cur.dS.y);
+            if (cur.enforced || gapNow < LINK_EPS) {
+                const changes = this.reconcileLinkedDoors(project.rooms[act].floorId, { useEditor: true });
+                if (changes.length) {
+                    const txt = changes.map(c => "Tür in „" + nm(c.room) + "“ an „" + nm(c.primary) + "“ angeglichen (" + c.labels.join(", ") + ")").join("; ") + ".";
+                    note = (note ? note + " " : "") + txt;
+                }
+                this.captureDoorBaseline();
+                this.saveRoom(activeRoomId);
             }
-            this.captureDoorBaseline();
-            this.saveRoom(activeRoomId);
         }
 
         this._floorCacheDirty = true;
@@ -10422,7 +10616,8 @@ Object.assign(RoomDesigner, {
         if (note) this.showNotice(note, level);
     },
 
-    // Lücken zwischen verbundenen Türen in der Etagenansicht (deckungsgleiche Türen sind verschmolzen und brauchen keine Markierung)
+    // Lücken zwischen verbundenen Türen in der Etagenansicht (deckungsgleiche Türen sind verschmolzen und brauchen keine
+    // Markierung). Angedockte Paare orange, Ringschlüsse grau.
     drawFloorLinks() {
         if (!this.floorMode || !this.ctx) return;
         const conn = this._renderConn || this.getConnections();
@@ -10431,9 +10626,10 @@ Object.assign(RoomDesigner, {
         conn.pairs.forEach(p => {
             const a = p.dP, b = p.dS;
             if (Math.hypot(a.x - b.x, a.y - b.y) < LINK_EPS) return;
+            const color = p.enforced ? "#ffb86c" : "#9aa0a6";
             ctx.save();
             ctx.setLineDash([6 / z, 4 / z]);
-            ctx.strokeStyle = "#ffb86c";
+            ctx.strokeStyle = color;
             ctx.lineWidth = 2 / z;
             ctx.beginPath();
             ctx.moveTo(a.x, a.y);
@@ -10443,7 +10639,7 @@ Object.assign(RoomDesigner, {
             [a, b].forEach(q => {
                 ctx.beginPath();
                 ctx.arc(q.x, q.y, 4 / z, 0, Math.PI * 2);
-                ctx.fillStyle = "#ffb86c";
+                ctx.fillStyle = color;
                 ctx.fill();
             });
             ctx.restore();
@@ -10477,6 +10673,13 @@ function clampRoomObjectSize(v) {
             try { RoomDesigner.render(); } catch (err) { console.warn("[Live-Zustand] Neuzeichnen fehlgeschlagen", err); }
         });
     }
+})();
+
+// Das Kontextmenü des Editors darf außerhalb des Editors nie sichtbar sein (auch nicht, wenn der Editor mit offenem Menü geschlossen wird)
+(function () {
+    const st = document.createElement("style");
+    st.textContent = "body:not(.editor-mode) #rd-context-menu{display:none!important}";
+    document.head.appendChild(st);
 })();
 
 // Gemeinsame Oberfläche: Verbindungs-Dialog + Hinweiszeile (werden bei Bedarf einmalig angelegt)
@@ -10557,11 +10760,12 @@ function ensureFloorBadge() {
 // Raum-Verschieben auch beenden, wenn die Maus außerhalb des Canvas losgelassen wird
 window.addEventListener("mouseup", () => { if (RoomDesigner.draggingRoom) RoomDesigner.endRoomDrag(); });
 
-// Editor schließen -> Etagenansicht verlassen
+// Editor schließen -> Etagenansicht verlassen und alles Flüchtige zurücksetzen (insbesondere das Kontextmenü)
 document.getElementById("editor-close-btn")?.addEventListener("click", () => {
     RoomDesigner.exitFloorView({ silent: true });
     RoomDesigner.closeDoorLinkPanel();
     RoomDesigner.cancelWindowHingeSetting();
+    RoomDesigner.resetEditorTransient();
 });
 
 // Falls diese Methoden im bisherigen Code fehlten (wurden an mehreren Stellen aufgerufen):
@@ -10623,4 +10827,5 @@ document.addEventListener("keydown", e => {
         RoomDesigner.render();
     }
     if (RoomDesigner.mode === "setWindowHinge") RoomDesigner.cancelWindowHingeSetting();
+    RoomDesigner.cancelPlacementModes();
 });
