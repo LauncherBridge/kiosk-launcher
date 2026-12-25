@@ -1406,6 +1406,49 @@ function resolveRoomEntries(entries, table) {
         .filter(e => e && typeof e === "object");
 }
 
+// ---------------------------------------------------------------------
+// Zustände: Türen und Fenster = isOpen (fehlt der Wert: geschlossen), Elektrogeräte = state.on
+// (optional state.brightness 0-100). Diese Werte sind der von Hand eingestellte Zustand und stehen im Projekt-JSON.
+// Live-Werte (window.SmartHomeLiveState, definiert in smarthome.view.js; später z. B. von Shelly-Sensoren)
+// überlagern die gespeicherten Werte nur bei der Anzeige und werden nicht ins Projekt geschrieben.
+// ---------------------------------------------------------------------
+function liveStates() { return (typeof window !== "undefined" && window.SmartHomeLiveState) || null; }
+
+function elementIsOpen(o) {
+    const l = liveStates();
+    if (l && typeof l.isOpen === "function") return !!l.isOpen(o);
+    return !!(o && o.isOpen);
+}
+
+function deviceIsOn(o) {
+    const l = liveStates();
+    if (l && typeof l.isOn === "function") return !!l.isOn(o);
+    return !!(o && o.state && o.state.on);
+}
+
+function deviceBrightness(o) {
+    const l = liveStates();
+    if (l && typeof l.brightness === "function") return l.brightness(o);
+    const b = Number(o && o.state && o.state.brightness);
+    return Number.isFinite(b) ? Math.max(0, Math.min(100, b)) : null;
+}
+
+function clearLiveState(id) {
+    const l = liveStates();
+    if (l && id && typeof l.clear === "function") l.clear(id);
+}
+
+// Kopie einer Tür mit dem aktuell wirksamen Offen-Zustand (nur wenn ein Live-Wert abweicht)
+function withLiveOpen(d) {
+    if (!d || !d.id) return d;
+    const open = elementIsOpen(d);
+    return open === !!d.isOpen ? d : Object.assign({}, d, { isOpen: open });
+}
+
+// Einschalt-Symbol (SVG, unabhängig von Schriftarten); grün = eingeschaltet
+const POWER_SVG = on => '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="' + (on ? "#6fe3a0" : "#ffffff") +
+    '" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.4 6.8a8 8 0 1 0 11.2 0"/></svg>';
+
 function createRoomObject(key, x, y, roomId) {
     const def = ROOM_OBJECT_CATALOG[key];
     if (!def) return null;
@@ -1625,7 +1668,7 @@ function pairSameDir(conn, pair) {
 
 // --- Abgleich der beiden Türeinträge -------------------------------------------------
 // Raumbezogen (gehören zum jeweiligen Eintrag): Id, Position/Wand, Verbindung, Scharnier/Öffnungsrichtung (gespiegelt).
-// Alles andere (Typ, Breite, Zustand, Design, Name ...) ist gemeinsam.
+// Alles andere (Typ, Breite, Zustand isOpen, Design, Name ...) ist gemeinsam.
 const DOOR_LOCAL_KEYS = new Set(["id", "x", "y", "wallIndex", "t", "connectsToRoom", "primaryRoomId", "linkedAt", "hinge", "side"]);
 const DOOR_PROP_LABELS = { type: "Typ", subtype: "Typ", width: "Breite", height: "Höhe", isOpen: "Zustand", design: "Design", customName: "Name", hingeAngle: "Scharnier" };
 
@@ -1819,6 +1862,7 @@ const RoomDesigner = {
     _floorCacheKey: "",
     _hoverAnchorId: null,
     _hoverCluster: null,
+    _hoverCursor: "move",
     _hiddenDoors: null,
     _renderConn: null,
     _drawRoomId: "",
@@ -2290,8 +2334,9 @@ updateEditorTitle();
         else {
 
             if (d.type !== "durchgang") {
-                this.addContextButton(d.isOpen ? "🔒" : "🔓", () => {
-                    d.isOpen = !d.isOpen;
+                this.addContextButton(elementIsOpen(d) ? "🔒" : "🔓", () => {
+                    d.isOpen = !elementIsOpen(d);
+                    clearLiveState(d.id);
                     this.render();
                     this.saveRoom(activeRoomId);   // ⭐ Autosave
                     updateEditorTitle(); 
@@ -2359,6 +2404,21 @@ updateEditorTitle();
 
         const w = this.windows[index];
 
+        // Offen / geschlossen (wie bei Türen; später auch per Fenstersensor)
+        const stLabel = () => elementIsOpen(w) ? "🔒" : "🔓";
+        const stTitle = () => elementIsOpen(w) ? "Fenster schließen" : "Fenster öffnen";
+        this.addContextButton(stLabel(), () => {
+            w.isOpen = !elementIsOpen(w);
+            clearLiveState(w.id);                    // von Hand gesetzt: ein früherer Live-Wert gilt nicht mehr
+            stBtn.textContent = stLabel();
+            stBtn.title = stTitle();
+            this.render();
+            this.saveRoom(activeRoomId);
+            updateEditorTitle();
+        }, false);
+        const stBtn = this.contextMenuEl.lastElementChild;
+        stBtn.title = stTitle();
+
         // Rolladen ein/aus
         this.addContextButton(w.hasRolladen ? "▥" : "▢", () => {
             w.hasRolladen = !w.hasRolladen;
@@ -2398,6 +2458,24 @@ updateEditorTitle();
         const obj = objList[index];
 
         if (obj) {
+            // Elektrogeräte (inkl. Lampen): ein-/ausschalten
+            if (type === "device") {
+                const pwrTitle = () => deviceIsOn(obj) ? "Ausschalten" : "Einschalten";
+                this.addContextButton("⏻", () => {
+                    if (!obj.state || typeof obj.state !== "object") obj.state = {};
+                    obj.state.on = !deviceIsOn(obj);
+                    clearLiveState(obj.id);              // von Hand gesetzt: ein früherer Live-Wert gilt nicht mehr
+                    pwr.innerHTML = POWER_SVG(obj.state.on);
+                    pwr.title = pwrTitle();
+                    this.render();
+                    this.saveRoom(activeRoomId);
+                    updateEditorTitle();
+                }, false);
+                const pwr = this.contextMenuEl.lastElementChild;
+                pwr.innerHTML = POWER_SVG(deviceIsOn(obj));
+                pwr.title = pwrTitle();
+            }
+
             // Um 90° drehen
             this.addContextButton("⟳", () => {
                 obj.rotation = (((obj.rotation || 0) + 90) % 360);
@@ -2732,7 +2810,6 @@ if (d.type === "dachluke") {
         if (this.floorMode && !this.isDesignerMode) {
             const hoverAnchor = this.getAnchorAt(worldX, worldY);
             if (hoverAnchor !== null) {
-                let cursor = "move";
                 if (this._hoverAnchorId !== hoverAnchor) {
                     this._hoverAnchorId = hoverAnchor;
                     const hc = this.getConnections();
@@ -2740,8 +2817,7 @@ if (d.type === "dachluke") {
                     const sl = this.getSlideConstraint(hoverAnchor, hc);
                     this._hoverCursor = !sl ? "move" : (Math.abs(sl.ux) > 0.99 ? "ew-resize" : (Math.abs(sl.uy) > 0.99 ? "ns-resize" : "move"));
                 }
-                cursor = this._hoverCursor || "move";
-                this.canvas.style.cursor = cursor;
+                this.canvas.style.cursor = this._hoverCursor || "move";
                 this.hover.x = mouseX;
                 this.hover.y = mouseY;
                 this.render();
@@ -3253,6 +3329,7 @@ if (this.mode === "dachluke") {
                 width: WINDOW_TYPES[wType].width,
                 height: 100,
                 hasRolladen: !!this.windowRolladen,
+                isOpen: false,
                 color: "#ffffff",
                 customName: null
             });
@@ -4626,7 +4703,8 @@ drawAngleAtPoint(P, A, B) {
         ]);
 
         const ctx = this.ctx;
-        for (const d of this.doors) {
+        for (const d0 of this.doors) {
+            const d = withLiveOpen(d0);   // Live-Zustand überlagert den gespeicherten Zustand (nur Anzeige)
             if (this._hiddenDoors && d.id && this._hiddenDoors.has(this._drawRoomId + "|" + d.id)) continue;   // verschmolzene Tür: nur einmal zeichnen
         
             // ⭐ Dachluke: frei im Raum, braucht keine Wandgeometrie
@@ -7410,7 +7488,7 @@ if (h.type === "door") {
 
     // ⭐ Durchgang hat KEIN Schloss
     if (raw !== "durchgang") {
-        const stateIcon = d?.isOpen ? "🔓" : "🔒";
+        const stateIcon = elementIsOpen(d) ? "🔓" : "🔒";
         nice = `${nice} ${stateIcon}`;
     }
 
@@ -7422,6 +7500,7 @@ if (h.type === "window") {
     const w = roomData.windows[h.index];
     let raw = w?.type || "window";
     sub = niceNames[raw] || raw;
+    if (w && typeof w === "object") sub += " " + (elementIsOpen(w) ? "\uD83D\uDD13" : "\uD83D\uDD12");   // Zustand wie bei Türen
 }
 
 if (h.type === "point") {
@@ -7433,6 +7512,7 @@ if (ROOM_OBJECT_HIT_TYPES.has(h.type)) {
     if (ro) {
         const rd = roomObjectDef(ro.type);
         sub = ro.customName || rd?.label || ro.type;
+        if (h.type === "device") sub += deviceIsOn(ro) ? " · an" : " · aus";
         objIcon = rd?.icon || null;
     }
 }
@@ -9056,6 +9136,43 @@ Object.assign(RoomDesigner, {
             return null;
         };
 
+        // Leuchtender Schein um eingeschaltete Geräte (Lampen warmgelb, übrige Geräte grün), auf den Raum begrenzt.
+        // Die Helligkeit (state.brightness bzw. Live-Wert) skaliert die Stärke.
+        const lit = this.getRoomObjectList("device").filter(o => Number.isFinite(o.x) && Number.isFinite(o.y) && deviceIsOn(o));
+        if (lit.length) {
+            ctx.save();
+            if (this.isClosed && this.points.length >= 3) {
+                ctx.beginPath();
+                this.points.forEach((p, i) => { if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); });
+                ctx.closePath();
+                ctx.clip();
+            }
+            lit.forEach(o => {
+                const lamp = String(o.type).indexOf("lampe_") === 0;
+                const def = roomObjectDef(o.type);
+                const w = o.width || def?.w || 24, h = o.height || def?.h || 24;
+                const pad = lamp ? 34 : 24;
+                const rx = w / 2 + pad, ry = h / 2 + pad;
+                const br = deviceBrightness(o);
+                const kk = br === null ? 1 : Math.max(0.2, br / 100);
+                const rgb = lamp ? "255,214,102" : "111,227,160";
+                ctx.save();
+                ctx.translate(o.x, o.y);
+                ctx.rotate((o.rotation || 0) * Math.PI / 180);
+                ctx.scale(1, ry / rx);
+                const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+                g.addColorStop(0, "rgba(" + rgb + "," + (0.6 * kk) + ")");
+                g.addColorStop(0.5, "rgba(" + rgb + "," + (0.28 * kk) + ")");
+                g.addColorStop(1, "rgba(" + rgb + ",0)");
+                ctx.fillStyle = g;
+                ctx.beginPath();
+                ctx.arc(0, 0, rx, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            });
+            ctx.restore();
+        }
+
         ROOM_OBJECT_DRAW_ORDER.forEach(hit => {
             this.getRoomObjectList(hit).forEach((o, index) => {
                 if (!Number.isFinite(o.x) || !Number.isFinite(o.y)) return;
@@ -9065,6 +9182,8 @@ Object.assign(RoomDesigner, {
                 const h = o.height || def?.h || 24;
                 const rot = (o.rotation || 0) * Math.PI / 180;
                 const selected = !!sel && sel.type === hit && sel.index === index;
+                const isLit = hit === "device" && deviceIsOn(o);
+                const isLamp = String(o.type).indexOf("lampe_") === 0;
 
                 // Verknüpfung eines Smart-Containers mit einem Raumobjekt
                 if (hit === "smart" && o.linkedObjectId) {
@@ -9098,8 +9217,8 @@ Object.assign(RoomDesigner, {
                     ctx.arcTo(-w / 2, -h / 2, w / 2, -h / 2, r);
                     ctx.closePath();
                 }
-                ctx.globalAlpha = 0.38;
-                ctx.fillStyle = o.color || def?.color || "#999999";
+                ctx.globalAlpha = isLit ? 0.85 : 0.38;
+                ctx.fillStyle = isLit ? (isLamp ? "#ffe27a" : "#8ff0b8") : (o.color || def?.color || "#999999");
                 ctx.fill();
                 ctx.globalAlpha = 1;
                 ctx.lineWidth = selected ? 2.5 : 1.5;
@@ -9129,23 +9248,25 @@ Object.assign(RoomDesigner, {
         });
     },
 
-    // --- Zeichnen: Fenster je Typ ----------------------------------------------
-    // tx/ty = Richtung der Wand. Die Innenseite wird bestimmt, damit Kipp-Symbol, Dachfenster und Rolladen richtig liegen.
+    // --- Zeichnen: Fenster je Typ und Zustand ------------------------------------
+    // tx/ty = Richtung der Wand. Die Innenseite wird bestimmt, damit Kipp-Symbol, Flügel, Dachfenster und Rolladen richtig liegen.
+    // Geschlossen = blau; offen = orange (Flügel schwingen nach innen, Kippfenster gekippt, Schiebefenster auseinandergeschoben).
     drawWindowShape(ctx, w, tx, ty) {
         const cx = w.x, cy = w.y;
         const half = (w.width || 80) / 2;
         const x1 = cx - tx * half, y1 = cy - ty * half;
         const x2 = cx + tx * half, y2 = cy + ty * half;
+        const open = elementIsOpen(w);
 
         let nx = -ty, ny = tx;                                   // Normale
         if (this.isClosed && this.points.length >= 3 && !this.isPointInsideRoom(cx + nx * 8, cy + ny * 8)) {
             nx = -nx; ny = -ny;                                  // zeigt nun in den Raum
         }
 
-        const BLUE = "#4aa3ff";
+        const COL = open ? "#ffa94d" : "#4aa3ff";
         const seg = (ax, ay, bx, by, lw, color, alpha) => {
             ctx.save();
-            ctx.strokeStyle = color || BLUE;
+            ctx.strokeStyle = color || COL;
             ctx.lineWidth = lw;
             ctx.globalAlpha = alpha === undefined ? 1 : alpha;
             ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
@@ -9157,49 +9278,71 @@ Object.assign(RoomDesigner, {
 
         switch (w.type) {
             case "fenster_doppelt": {
-                seg(x1 + nx * 2.5, y1 + ny * 2.5, x2 + nx * 2.5, y2 + ny * 2.5, 2.4);
-                seg(x1 - nx * 2.5, y1 - ny * 2.5, x2 - nx * 2.5, y2 - ny * 2.5, 2.4);
-                seg(cx + nx * 5, cy + ny * 5, cx - nx * 5, cy - ny * 5, 2);       // Mittelsteg
+                if (open) {
+                    seg(x1, y1, x2, y2, 1.5, COL, 0.6);
+                    seg(x1, y1, x1 + nx * half, y1 + ny * half, 2.6);       // beide Flügel schwingen nach innen
+                    seg(x2, y2, x2 + nx * half, y2 + ny * half, 2.6);
+                } else {
+                    seg(x1 + nx * 2.5, y1 + ny * 2.5, x2 + nx * 2.5, y2 + ny * 2.5, 2.4);
+                    seg(x1 - nx * 2.5, y1 - ny * 2.5, x2 - nx * 2.5, y2 - ny * 2.5, 2.4);
+                    seg(cx + nx * 5, cy + ny * 5, cx - nx * 5, cy - ny * 5, 2);       // Mittelsteg
+                }
                 break;
             }
             case "fenster_kipp": {
                 seg(x1, y1, x2, y2, 4);
-                const ax = cx + nx * 12, ay = cy + ny * 12;                      // Kipp-Dreieck nach innen
-                seg(x1, y1, ax, ay, 1.4, BLUE, 0.9);
-                seg(x2, y2, ax, ay, 1.4, BLUE, 0.9);
+                const reach = open ? 22 : 12;                                    // gekippt: Dreieck deutlich größer
+                const ax = cx + nx * reach, ay = cy + ny * reach;
+                seg(x1, y1, ax, ay, open ? 2 : 1.4, COL, open ? 1 : 0.9);
+                seg(x2, y2, ax, ay, open ? 2 : 1.4, COL, open ? 1 : 0.9);
                 break;
             }
             case "fenster_schiebe": {
                 const mx = (f) => [x1 + (x2 - x1) * f, y1 + (y2 - y1) * f];
-                const a0 = mx(0), a1 = mx(0.6), b0 = mx(0.4), b1 = mx(1);
+                const cutA = open ? 0.45 : 0.6, cutB = open ? 0.55 : 0.4;         // offen: Flügel auseinandergeschoben
+                const a0 = mx(0), a1 = mx(cutA), b0 = mx(cutB), b1 = mx(1);
                 seg(a0[0] - nx * 3, a0[1] - ny * 3, a1[0] - nx * 3, a1[1] - ny * 3, 3);
                 seg(b0[0] + nx * 3, b0[1] + ny * 3, b1[0] + nx * 3, b1[1] + ny * 3, 3);
                 break;
             }
             case "fenster_rund": {
-                ctx.strokeStyle = BLUE;
+                ctx.strokeStyle = COL;
                 ctx.lineWidth = 3;
                 ctx.beginPath(); ctx.arc(cx, cy, half, 0, Math.PI * 2); ctx.stroke();
                 ctx.lineWidth = 1;
                 ctx.globalAlpha = 0.6;
                 ctx.beginPath(); ctx.arc(cx, cy, Math.max(2, half - 5), 0, Math.PI * 2); ctx.stroke();
+                if (open) seg(cx, cy, cx + nx * half * 0.9, cy + ny * half * 0.9, 2.4);   // aufgeschwenkter Flügel
                 break;
             }
             case "dachfenster": {
                 const dep = 14;
                 const p3x = x2 + nx * dep, p3y = y2 + ny * dep, p4x = x1 + nx * dep, p4y = y1 + ny * dep;
-                ctx.strokeStyle = BLUE;
+                ctx.strokeStyle = COL;
                 ctx.lineWidth = 2;
                 ctx.beginPath();
                 ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(p3x, p3y); ctx.lineTo(p4x, p4y); ctx.closePath();
+                if (open) { ctx.save(); ctx.globalAlpha = 0.28; ctx.fillStyle = COL; ctx.fill(); ctx.restore(); }
                 ctx.stroke();
                 ctx.lineWidth = 1;
                 ctx.globalAlpha = 0.7;
                 ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(p3x, p3y); ctx.moveTo(x2, y2); ctx.lineTo(p4x, p4y); ctx.stroke();
                 break;
             }
-            default:
-                seg(x1, y1, x2, y2, 4);
+            default: {
+                if (open) {
+                    seg(x1, y1, x2, y2, 1.5, COL, 0.6);                            // Rahmen
+                    seg(x1, y1, x1 + nx * (half * 2), y1 + ny * (half * 2), 2.8);    // Flügel schwingt nach innen
+                    const a0 = Math.atan2(ty, tx), a1 = Math.atan2(ny, nx);
+                    const dA = Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
+                    ctx.save();
+                    ctx.strokeStyle = COL; ctx.globalAlpha = 0.5; ctx.lineWidth = 1;
+                    ctx.beginPath(); ctx.arc(x1, y1, half * 2, a0, a1, dA < 0); ctx.stroke();
+                    ctx.restore();
+                } else {
+                    seg(x1, y1, x2, y2, 4);
+                }
+            }
         }
 
         // Rolladen: gestrichelte Linie an der Außenseite
@@ -10143,6 +10286,18 @@ function clampRoomObjectSize(v) {
     };
 })();
 
+// Live-Zustände (später z. B. von Shelly-Sensoren, siehe window.SmartHomeLiveState in smarthome.view.js)
+// lösen ein Neuzeichnen des Editors aus. Fehlt das Modul, arbeitet der Editor nur mit den gespeicherten Zuständen.
+(function () {
+    const live = liveStates();
+    if (live && typeof live.subscribe === "function") {
+        live.subscribe(() => {
+            if (!document.body.classList.contains("editor-mode")) return;
+            try { RoomDesigner.render(); } catch (err) { console.warn("[Live-Zustand] Neuzeichnen fehlgeschlagen", err); }
+        });
+    }
+})();
+
 // Gemeinsame Oberfläche: Verbindungs-Dialog + Hinweiszeile (werden bei Bedarf einmalig angelegt)
 function ensureLinkUi() {
     let panel = document.getElementById("door-link-panel");
@@ -10285,3 +10440,4 @@ document.addEventListener("keydown", e => {
         RoomDesigner.render();
     }
 });
+
