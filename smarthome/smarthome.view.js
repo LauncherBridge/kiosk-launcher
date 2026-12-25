@@ -1,1221 +1,1039 @@
-// smarthome.view.js — FINAL VERSION WITH MERGED DOORS (3.2c)
+/* ============================================================================
+ * smarthome.view.js  –  SmartHome-Ansicht V1 (vollständiger 1:1-Ersatz)
+ *
+ * Architektur (so beschlossen):
+ *   Kiosk  →  SmartHome-Ansicht  →  Editor
+ *   - Der Editor ist die einzige Datenquelle. Diese Ansicht liest dieselben
+ *     gespeicherten Projekte (localStorage: "last_project" + "project_<id>")
+ *     und besitzt KEIN eigenes Datenmodell.
+ *   - Die Ansicht ändert keine Projektdaten. Einzige Schreibzugriffe:
+ *       * "last_project"  (nur wenn du in der Ansicht das Projekt wechselst)
+ *       * "smarthome_view_state_v1" (nur Vorschau-Schaltzustände von Geräten)
+ *   - Gerätesteuerung: Vorschau-Modus. Echte Hardware wird erst über einen
+ *     späteren Adapter angebunden:  SmartHomeView.deviceAdapter = { setState(marker, patch) }
+ *
+ * Öffentliche API (kompatibel zu smarthome.module.js / smarthome.ui.js):
+ *   init(), refresh(), setFloor(id), setActiveFloor(id), setRoom(id),
+ *   _goToRoom(id), closePopup(), activeFloor, activeRoom, describe()
+ *   Events: "SmartHomeView:floorChanged", "SmartHomeView:roomChanged"
+ *
+ * Benötigte DOM-Elemente (alle in index.html vorhanden):
+ *   #smarthome-root, #smarthome-canvas, #sh-floor-list,
+ *   #smarthome-popup (+ #sh-popup-title, #sh-popup-body, #sh-popup-close)
+ * ========================================================================== */
+(function (global) {
+    'use strict';
 
-window.SmartHomeView = {
-    canvas: null,
-    ctx: null,
-    overlay: null,
+    // ------------------------------------------------------------------
+    // Konstanten & kleine Helfer
+    // ------------------------------------------------------------------
+    const LS_LAST = 'last_project';
+    const LS_PREFIX = 'project_';
+    const LS_STATE = 'smarthome_view_state_v1';
+    const PPM = 40;                       // Editor: PIXELS_PER_METER
+    const DOOR_ARC_TYPES = new Set(['zimmertuer', 'haustuer', 'terrassentuer', 'gartentor']);
 
-    minimapCanvas: null,
-    minimapCtx: null,
+    const $ = id => document.getElementById(id);
+    const sid = v => (v === null || v === undefined) ? '' : String(v);
+    const num = v => {
+        const n = (typeof v === 'number') ? v : parseFloat(v);
+        return Number.isFinite(n) ? n : NaN;
+    };
+    const list = x => Array.isArray(x)
+        ? x.filter(Boolean)
+        : (x && typeof x === 'object' ? Object.values(x).filter(Boolean) : []);
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
 
-    activeRoom: null,
-    activeGroup: null,
-    rooms: [],
-    minimapRooms: [],
-
-    floorScroll: {
-        lastY: 0,
-        lastTime: 0,
-        velocity: 0,
-        isTouching: false
-    },
-
-    scale: 1,
-    targetScale: 1,
-    offsetX: 0,
-    offsetY: 0,
-    targetOffsetX: 0,
-    targetOffsetY: 0,
-
-    isPanning: false,
-    panStartX: 0,
-    panStartY: 0,
-
-    swipe: {
-        startX: 0,
-        startY: 0,
-        startTime: 0,
-        isTouching: false
-    },
-
-    highlightAlpha: 0,
-    targetHighlightAlpha: 0,
-
-    animationFrame: null,
-
-    nav: {
-        minScale: 0.3,
-        maxScale: 3,
-        focusPadding: 80,
-        zoomLerp: 0.15,
-        panLerp: 0.15
-    },
-
-init() {
-    this.canvas = document.getElementById("smarthome-canvas");
-    this.overlay = document.getElementById("smarthome-overlay");
-
-    if (!this.canvas) {
-        console.error("SmartHomeView: Canvas not found");
-        return;
+    function palette() {
+        const c = (global.SmartHomeTheme && global.SmartHomeTheme.colors) || {};
+        return {
+            bg: c.background || '#12100E',
+            surface: c.surface || '#1A1816',
+            light: c.surfaceLight || '#24211F',
+            text: c.text || '#FFFFFF',
+            dim: c.textDim || '#C8C8C8',
+            accent: c.accent || '#FFB86C'
+        };
     }
 
-    this.ctx = this.canvas.getContext("2d");
-
-    this.minimapCanvas = document.getElementById("smarthome-minimap-canvas");
-    if (this.minimapCanvas) {
-        this.minimapCtx = this.minimapCanvas.getContext("2d");
+    function hexToRgba(hex, alpha) {
+        const m = /^#([0-9a-f]{6})$/i.exec(sid(hex).trim());
+        if (!m) return null;
+        const n = parseInt(m[1], 16);
+        return 'rgba(' + (n >> 16 & 255) + ',' + (n >> 8 & 255) + ',' + (n & 255) + ',' + alpha + ')';
     }
 
-    // ---------------------------------------------------------
-    // INTERNER STATUS (Schritt 7 Fix)
-    // ---------------------------------------------------------
-    this._isDragging = false;
-    this._dragStart = null;
+    function make(tag, cls, text) {
+        const el = document.createElement(tag);
+        if (cls) el.className = cls;
+        if (text !== undefined) el.textContent = text;
+        return el;
+    }
 
-    this.isPanning = false;
-    this.panStartX = 0;
-    this.panStartY = 0;
+    // ------------------------------------------------------------------
+    // Daten lesen (Editor-Projekt aus localStorage)
+    // ------------------------------------------------------------------
+    function storageGet(key) {
+        try { return global.localStorage.getItem(key); } catch (e) { return null; }
+    }
 
-    this.swipe = {
-        isTouching: false,
-        startX: 0,
-        startY: 0,
-        startTime: 0
+    function readProject(id) {
+        const raw = storageGet(LS_PREFIX + id);
+        if (!raw) return null;
+        try {
+            const p = JSON.parse(raw);
+            return isObj(p) ? p : null;
+        } catch (e) {
+            console.warn('[SmartHomeView] Projekt-JSON ungültig:', id, e);
+            return null;
+        }
+    }
+
+    function listProjects() {
+        const out = [];
+        try {
+            for (let i = 0; i < global.localStorage.length; i++) {
+                const key = global.localStorage.key(i);
+                if (!key || key.indexOf(LS_PREFIX) !== 0) continue;
+                const id = key.slice(LS_PREFIX.length);
+                const p = readProject(id);
+                if (!p || !isObj(p.floors) && !Array.isArray(p.floors)) continue;
+                out.push({
+                    id: id,
+                    name: sid(p.meta && p.meta.name) || id,
+                    modified: num(p.meta && p.meta.modified) || 0
+                });
+            }
+        } catch (e) { console.warn('[SmartHomeView] Projektliste nicht lesbar', e); }
+        return out.sort((a, b) => b.modified - a.modified);
+    }
+
+    function pickProject() {
+        const last = storageGet(LS_LAST);
+        if (last) {
+            const p = readProject(last);
+            if (p) return { id: last, data: p };
+        }
+        const all = listProjects();
+        for (const entry of all) {
+            const p = readProject(entry.id);
+            if (p) return { id: entry.id, data: p };
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------
+    // Modell aufbauen (nur Lesen, normalisiert beide Editor-Varianten:
+    // Türen/Fenster als eingebettete Objekte ODER als IDs in project.doors/windows)
+    // ------------------------------------------------------------------
+    function resolveItems(entries, table) {
+        const out = [];
+        list(entries).forEach(e => {
+            if (isObj(e)) { out.push(e); return; }
+            const hit = table && (table[e] || table[sid(e)]);
+            if (isObj(hit)) out.push(hit);
+        });
+        return out;
+    }
+
+    function geometry(room) {
+        const src = (Array.isArray(room.points) && room.points.length) ? room.points : room.polygon;
+        if (!Array.isArray(src)) return [];
+        return src
+            .map(p => ({ x: num(p && p.x), y: num(p && p.y) }))
+            .filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+    }
+
+    function placeOnWall(item, walls) {
+        const x = num(item.x), y = num(item.y);
+        let best = -1, bt = 0, bd = Infinity;
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+            walls.forEach((w, i) => {
+                const dx = w.b.x - w.a.x, dy = w.b.y - w.a.y, l2 = dx * dx + dy * dy;
+                if (!l2) return;
+                const t = clamp(((x - w.a.x) * dx + (y - w.a.y) * dy) / l2, 0, 1);
+                const dist = Math.hypot(x - (w.a.x + dx * t), y - (w.a.y + dy * t));
+                if (dist < bd) { bd = dist; best = i; bt = t; }
+            });
+        } else {
+            const i = parseInt(item.wallIndex, 10), t = num(item.t);
+            if (walls[i] && Number.isFinite(t)) { best = i; bt = clamp(t, 0, 1); }
+        }
+        if (best < 0) return null;
+        const w = walls[best];
+        return {
+            item: item,
+            wall: best,
+            t: bt,
+            cx: w.a.x + (w.b.x - w.a.x) * bt,
+            cy: w.a.y + (w.b.y - w.a.y) * bt,
+            tx: (w.b.x - w.a.x) / w.len,
+            ty: (w.b.y - w.a.y) / w.len,
+            width: num(item.width) > 0 ? num(item.width) : 90
+        };
+    }
+
+    function polygonStats(pts) {
+        let a = 0, cx = 0, cy = 0;
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+            const f = pts[j].x * pts[i].y - pts[i].x * pts[j].y;
+            a += f; cx += (pts[j].x + pts[i].x) * f; cy += (pts[j].y + pts[i].y) * f;
+        }
+        a /= 2;
+        if (Math.abs(a) < 1e-6) {
+            const n = pts.length || 1;
+            return { area: 0, cx: pts.reduce((s, p) => s + p.x, 0) / n, cy: pts.reduce((s, p) => s + p.y, 0) / n };
+        }
+        return { area: Math.abs(a), cx: cx / (6 * a), cy: cy / (6 * a) };
+    }
+
+    function inferMarkerKind(type) {
+        const t = sid(type).toLowerCase();
+        if (/dimmer|licht|light|lampe|lamp|leuchte|bulb/.test(t)) return /dimmer/.test(t) ? 'dimmer' : 'light';
+        if (/steckdose|socket|plug|schalt|switch|relay/.test(t)) return 'switch';
+        if (/heiz|thermo|heating|climate/.test(t)) return 'heating';
+        if (/roll|shutter|jalousie|blind/.test(t)) return 'shutter';
+        if (/sensor/.test(t)) return 'sensor';
+        return 'generic';
+    }
+
+    function buildModel(raw) {
+        const model = { name: sid(raw.meta && raw.meta.name) || 'SmartHome', floors: [], rooms: [], byRoom: {}, markers: [] };
+
+        const floorRaw = list(raw.floors);
+        floorRaw.forEach(f => model.floors.push({
+            id: sid(f.id), name: sid(f.name) || 'Etage', roomIds: list(f.rooms).map(sid)
+        }));
+
+        const roomFloor = {};
+        model.floors.forEach(f => f.roomIds.forEach(rid => { if (!roomFloor[rid]) roomFloor[rid] = f.id; }));
+
+        list(raw.rooms).forEach(r => {
+            const id = sid(r.id);
+            if (!id) return;
+            const floorId = sid(r.floorId !== undefined && r.floorId !== null ? r.floorId : r.floor) || roomFloor[id] || '';
+            const pts = geometry(r);
+            const closed = r.isClosed === true || (r.isClosed === undefined && pts.length >= 3);
+
+            const walls = [];
+            for (let i = 0; i < pts.length - 1; i++) walls.push({ a: pts[i], b: pts[i + 1] });
+            if (closed && pts.length > 2) walls.push({ a: pts[pts.length - 1], b: pts[0] });
+            walls.forEach(w => { w.len = Math.hypot(w.b.x - w.a.x, w.b.y - w.a.y); });
+            const usable = walls.filter(w => w.len > 0);
+
+            const doors = [];
+            resolveItems(r.doors, raw.doors).forEach(d => {
+                if (sid(d.type) === 'dachluke') {
+                    const x = num(d.x), y = num(d.y);
+                    if (Number.isFinite(x) && Number.isFinite(y)) doors.push({ item: d, wall: -1, cx: x, cy: y, width: num(d.width) > 0 ? num(d.width) : 40, roof: true });
+                    return;
+                }
+                const g = placeOnWall(d, usable);
+                if (g) doors.push(g);
+            });
+
+            const windows = [];
+            resolveItems(r.windows, raw.windows).forEach(w => {
+                const g = placeOnWall(w, usable);
+                if (g) windows.push(g);
+            });
+
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            pts.forEach(p => { minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y); });
+            const stats = pts.length >= 3 ? polygonStats(pts) : { area: 0, cx: pts[0] ? pts[0].x : 0, cy: pts[0] ? pts[0].y : 0 };
+
+            const room = {
+                id: id, name: sid(r.name) || 'Raum', floorId: floorId, color: sid(r.color),
+                pts: pts, closed: closed, walls: usable, doors: doors, windows: windows,
+                bounds: pts.length ? { minX: minX, minY: minY, maxX: maxX, maxY: maxY } : null,
+                cx: stats.cx, cy: stats.cy, areaM2: stats.area / (PPM * PPM)
+            };
+            model.rooms.push(room);
+            model.byRoom[id] = room;
+        });
+
+        // Räume, die nur in der Etage referenziert sind, aber keine Etagen-ID tragen, zuordnen.
+        model.rooms.forEach(r => { if (!r.floorId && roomFloor[r.id]) r.floorId = roomFloor[r.id]; });
+
+        // Marker (Geräte / Smart-Device-Container). Der Editor legt diese Daten aktuell noch
+        // nicht selbst ab; sobald er es tut, erscheinen sie hier ohne weitere Änderung.
+        const seen = {};
+        const addMarker = (m, kind, roomHint) => {
+            if (!isObj(m)) return;
+            const id = sid(m.id) || sid(m.deviceId);
+            const roomId = sid(m.roomId) || roomHint;
+            const x = num(m.x), y = num(m.y);
+            if (!id || seen[id] || !model.byRoom[roomId] || !Number.isFinite(x) || !Number.isFinite(y)) return;
+            seen[id] = true;
+            model.markers.push({
+                id: id, roomId: roomId, x: x, y: y, kind: kind,
+                type: sid(m.type), name: sid(m.customName || m.name) || sid(m.type) || 'Gerät',
+                caps: Array.isArray(m.capabilities) ? m.capabilities.map(sid) : [],
+                bindings: Array.isArray(m.deviceBindings) ? m.deviceBindings : [],
+                model: sid(m.model), deviceId: sid(m.deviceId), state: isObj(m.state) ? m.state : {}
+            });
+        };
+        const tables = [['device', raw.devices], ['container', raw.containers], ['container', raw.smartContainers]];
+        tables.forEach(t => list(t[1]).forEach(m => addMarker(m, t[0], '')));
+        model.rooms.forEach(room => {
+            const src = model.byRoom[room.id];
+            const rr = list(raw.rooms).find(x => sid(x.id) === room.id) || {};
+            [['device', rr.devices, raw.devices], ['container', rr.containers, raw.containers], ['container', rr.smartContainers, raw.smartContainers]]
+                .forEach(t => resolveItems(t[1], t[2]).forEach(m => addMarker(m, t[0], src.id)));
+        });
+        model.markers.forEach(m => { m.mk = m.kind === 'container' ? inferMarkerKind(m.type + ' ' + m.caps.join(' ')) : inferMarkerKind(m.type); });
+        return model;
+    }
+
+    // ------------------------------------------------------------------
+    // View
+    // ------------------------------------------------------------------
+    const View = {
+        version: '1.0',
+
+        // öffentlicher Zustand
+        activeFloor: null,
+        activeRoom: null,
+        activeGroup: null,
+        deviceAdapter: null,
+
+        // intern
+        canvas: null, ctx: null, root: null,
+        projectId: null, model: null,
+        cam: { k: 1, x: 0, y: 0 },
+        _anim: null, _bound: false, _ro: null, _raf: 0,
+        _pointers: new Map(), _drag: null, _pinch: null,
+        _popupMarker: null, _popupTab: 'status', _toolbar: null, _bottom: null,
+        _preview: null,
+
+        // ------------------------------------------------------------------
+        init() {
+            this.canvas = $('smarthome-canvas');
+            this.root = $('smarthome-root');
+            if (!this.canvas || !this.root) {
+                console.error('[SmartHomeView] #smarthome-canvas oder #smarthome-root fehlt.');
+                return;
+            }
+            this.ctx = this.canvas.getContext('2d');
+            if (!this.ctx) { console.error('[SmartHomeView] Canvas-Kontext nicht verfügbar.'); return; }
+
+            this._installStyles();
+            this._ensureRootFills();
+            this._buildChrome();
+            if (!this._bound) { this._bound = true; this._bindEvents(); }
+            this.refresh();
+        },
+
+        // Absicherung: In der aktuellen index.html liegt #smarthome-root innerhalb des (nicht
+        // geschlossenen) Containers #editor-main-area mit Höhe 0 – dann wäre die Ansicht unsichtbar.
+        // Ist das der Fall, füllt die Ansicht den ganzen Bildschirm (position: fixed).
+        _ensureRootFills() {
+            const r = this.root;
+            if (!r || r.classList.contains('shv-fixed')) return;
+            if (global.getComputedStyle(r).display === 'none') return;
+            if (r.offsetHeight < 80) r.classList.add('shv-fixed');
+        },
+
+        refresh() {
+            const found = pickProject();
+            this.projectId = found ? found.id : null;
+            this.model = found ? buildModel(found.data) : null;
+            const m = this.model;
+
+            if (!m || !m.floors.some(f => f.id === this.activeFloor)) {
+                this.activeFloor = m && m.floors.length ? m.floors[0].id : null;
+                this.activeRoom = null;
+            }
+            if (this.activeRoom && !(m && m.byRoom[this.activeRoom] && m.byRoom[this.activeRoom].floorId === this.activeFloor)) {
+                this.activeRoom = null;
+            }
+            this._hideLegacyChrome();
+            this._ensureRootFills();
+            this._renderSidebar();
+            this._renderToolbar();
+            this._renderBottom();
+            this._resize();
+            this._fit(false);
+            this.draw();
+        },
+
+        describe() {
+            const m = this.model;
+            if (!m) return { project: null, hinweis: 'Kein gespeichertes Editor-Projekt gefunden.' };
+            return {
+                projectId: this.projectId, name: m.name,
+                etagen: m.floors.length, raeume: m.rooms.length,
+                raeumeMitGeometrie: m.rooms.filter(r => r.pts.length >= 3).length,
+                tueren: m.rooms.reduce((s, r) => s + r.doors.length, 0),
+                fenster: m.rooms.reduce((s, r) => s + r.windows.length, 0),
+                geraete: m.markers.length,
+                aktiveEtage: this.activeFloor, aktiverRaum: this.activeRoom
+            };
+        },
+
+        // ------------------------------------------------------------------
+        // Navigation (kompatibel zur bisherigen API)
+        // ------------------------------------------------------------------
+        setFloor(id) { this.setActiveFloor(id); },
+
+        setActiveFloor(id) {
+            const m = this.model;
+            if (!m || !m.floors.some(f => f.id === sid(id))) return;
+            this.activeFloor = sid(id);
+            this.activeRoom = null;
+            this.closePopup();
+            this._renderSidebar(); this._renderToolbar(); this._renderBottom();
+            this._fit(true);
+            this._emit('floorChanged', { floorId: this.activeFloor });
+        },
+
+        setRoom(id) {
+            const m = this.model;
+            const r = m && m.byRoom[sid(id)];
+            if (!r) return;
+            if (r.floorId !== this.activeFloor) { this.activeFloor = r.floorId; this._emit('floorChanged', { floorId: this.activeFloor }); }
+            this.activeRoom = r.id;
+            this.closePopup();
+            this._renderSidebar(); this._renderToolbar(); this._renderBottom();
+            this._fit(true);
+            this._emit('roomChanged', { roomId: r.id });
+        },
+
+        _goToRoom(id) { this.setRoom(id); },
+
+        showFloor() {
+            this.activeRoom = null;
+            this._renderSidebar(); this._renderToolbar(); this._renderBottom();
+            this._fit(true);
+            this._emit('roomChanged', { roomId: null });
+        },
+
+        _emit(name, detail) {
+            try { document.dispatchEvent(new CustomEvent('SmartHomeView:' + name, { detail: detail })); } catch (e) { /* ignore */ }
+        },
+
+        _floorRooms() {
+            const m = this.model;
+            return m ? m.rooms.filter(r => r.floorId === this.activeFloor) : [];
+        },
+
+        // ------------------------------------------------------------------
+        // Kamera
+        // ------------------------------------------------------------------
+        _viewport() {
+            const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+            const fl = $('sh-floor-list');
+            const left = fl && fl.offsetWidth ? fl.offsetWidth + 16 : 16;
+            const narrow = global.innerWidth <= 700;
+            return { w: w, h: h, l: left, t: narrow ? 164 : 64, r: 16, b: 58 };
+        },
+
+        _boundsOf(rooms) {
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            rooms.forEach(r => {
+                if (!r.bounds) return;
+                minX = Math.min(minX, r.bounds.minX); minY = Math.min(minY, r.bounds.minY);
+                maxX = Math.max(maxX, r.bounds.maxX); maxY = Math.max(maxY, r.bounds.maxY);
+            });
+            return Number.isFinite(minX) ? { minX: minX, minY: minY, maxX: maxX, maxY: maxY } : null;
+        },
+
+        _target() {
+            const vp = this._viewport();
+            const m = this.model;
+            if (!m || !vp.w || !vp.h) return null;
+            const room = this.activeRoom && m.byRoom[this.activeRoom];
+            const b = room && room.bounds ? room.bounds : this._boundsOf(this._floorRooms());
+            if (!b) return null;
+            const bw = Math.max(1, b.maxX - b.minX), bh = Math.max(1, b.maxY - b.minY);
+            const aw = Math.max(50, vp.w - vp.l - vp.r), ah = Math.max(50, vp.h - vp.t - vp.b);
+            const k = clamp(Math.min(aw / (bw * 1.12), ah / (bh * 1.12)), 0.02, 4);
+            return {
+                k: k,
+                x: vp.l + aw / 2 - ((b.minX + b.maxX) / 2) * k,
+                y: vp.t + ah / 2 - ((b.minY + b.maxY) / 2) * k
+            };
+        },
+
+        _fit(animated) {
+            const t = this._target();
+            if (!t) { this.draw(); return; }
+            if (!animated) { this.cam = t; this._anim = null; this.draw(); return; }
+            this._animateTo(t);
+        },
+
+        _animateTo(t) {
+            const from = { k: this.cam.k, x: this.cam.x, y: this.cam.y };
+            const start = performance.now(), dur = 280;
+            this._anim = { from: from, to: t, start: start, dur: dur };
+            const step = now => {
+                const a = this._anim;
+                if (!a) return;
+                const p = clamp((now - a.start) / a.dur, 0, 1), e = 1 - Math.pow(1 - p, 3);
+                this.cam = {
+                    k: a.from.k + (a.to.k - a.from.k) * e,
+                    x: a.from.x + (a.to.x - a.from.x) * e,
+                    y: a.from.y + (a.to.y - a.from.y) * e
+                };
+                this.draw();
+                if (p < 1) this._raf = requestAnimationFrame(step); else this._anim = null;
+            };
+            cancelAnimationFrame(this._raf);
+            this._raf = requestAnimationFrame(step);
+        },
+
+        _zoomAt(factor, sx, sy) {
+            this._anim = null;
+            const k = clamp(this.cam.k * factor, 0.02, 8);
+            const f = k / this.cam.k;
+            this.cam = { k: k, x: sx - (sx - this.cam.x) * f, y: sy - (sy - this.cam.y) * f };
+            this.draw();
+        },
+
+        // ------------------------------------------------------------------
+        // Zeichnen
+        // ------------------------------------------------------------------
+        _resize() {
+            if (!this.canvas) return false;
+            const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+            if (!w || !h) return false;
+            const dpr = Math.min(global.devicePixelRatio || 1, 2);
+            const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+            if (this.canvas.width !== pw || this.canvas.height !== ph) { this.canvas.width = pw; this.canvas.height = ph; }
+            this._dpr = dpr;
+            return true;
+        },
+
+        draw() {
+            if (!this.ctx || !this._resize()) return;
+            const c = this.ctx, P = palette();
+            const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+            c.setTransform(this._dpr, 0, 0, this._dpr, 0, 0);
+            c.fillStyle = P.bg; c.fillRect(0, 0, w, h);
+
+            const m = this.model;
+            if (!m) { this._message(c, w, h, P, 'Kein gespeichertes Projekt gefunden', 'Bitte im Editor ein Projekt anlegen.'); return; }
+            const rooms = this._floorRooms();
+            if (!rooms.length) { this._message(c, w, h, P, 'Auf dieser Etage sind noch keine Räume angelegt', 'Räume lassen sich im Editor zeichnen.'); return; }
+            if (!rooms.some(r => r.pts.length >= 2)) { this._message(c, w, h, P, 'Die Räume dieser Etage sind noch nicht gezeichnet', 'Grundrisse lassen sich im Editor zeichnen.'); return; }
+
+            const cam = this.cam, S = (x, y) => [x * cam.k + cam.x, y * cam.k + cam.y];
+            const wallW = clamp(5 * cam.k, 2, 7);
+            const hasActive = !!this.activeRoom;
+
+            // 1) Raumflächen
+            rooms.forEach(r => {
+                if (r.pts.length < 3 || !r.closed) return;
+                const active = r.id === this.activeRoom;
+                c.beginPath();
+                r.pts.forEach((p, i) => { const s = S(p.x, p.y); if (i) c.lineTo(s[0], s[1]); else c.moveTo(s[0], s[1]); });
+                c.closePath();
+                c.fillStyle = active ? (hexToRgba(r.color, 0.38) || 'rgba(255,184,108,0.22)') : (hexToRgba(r.color, hasActive ? 0.10 : 0.20) || P.light);
+                c.fill();
+            });
+
+            // 2) Wände (mit Lücken für Türen)
+            rooms.forEach(r => {
+                const active = r.id === this.activeRoom;
+                c.globalAlpha = hasActive && !active ? 0.45 : 1;
+                c.strokeStyle = active ? P.accent : P.text;
+                c.lineWidth = wallW; c.lineCap = 'butt'; c.lineJoin = 'round';
+                r.walls.forEach((wl, wi) => {
+                    const gaps = [];
+                    r.doors.forEach(d => {
+                        if (d.wall !== wi || d.roof) return;
+                        const half = (d.width / 2) / wl.len;
+                        gaps.push([Math.max(0, d.t - half), Math.min(1, d.t + half)]);
+                    });
+                    gaps.sort((a, b) => a[0] - b[0]);
+                    let pos = 0;
+                    const seg = (t0, t1) => {
+                        if (t1 - t0 < 1e-4) return;
+                        const a = S(wl.a.x + (wl.b.x - wl.a.x) * t0, wl.a.y + (wl.b.y - wl.a.y) * t0);
+                        const b = S(wl.a.x + (wl.b.x - wl.a.x) * t1, wl.a.y + (wl.b.y - wl.a.y) * t1);
+                        c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke();
+                    };
+                    gaps.forEach(g => { seg(pos, g[0]); pos = Math.max(pos, g[1]); });
+                    seg(pos, 1);
+                });
+                c.globalAlpha = 1;
+            });
+
+            // 3) Fenster
+            rooms.forEach(r => {
+                c.globalAlpha = hasActive && r.id !== this.activeRoom ? 0.45 : 1;
+                r.windows.forEach(wd => {
+                    const hw = wd.width / 2;
+                    const a = S(wd.cx - wd.tx * hw, wd.cy - wd.ty * hw), b = S(wd.cx + wd.tx * hw, wd.cy + wd.ty * hw);
+                    c.strokeStyle = '#4aa3ff'; c.lineWidth = wallW + 1;
+                    c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke();
+                    c.strokeStyle = '#d6ebff'; c.lineWidth = Math.max(1, wallW / 3);
+                    c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke();
+                });
+                c.globalAlpha = 1;
+            });
+
+            // 4) Türen
+            rooms.forEach(r => {
+                c.globalAlpha = hasActive && r.id !== this.activeRoom ? 0.45 : 1;
+                r.doors.forEach(d => this._drawDoor(c, S, d, cam.k, wallW));
+                c.globalAlpha = 1;
+            });
+
+            // 5) Raumnamen
+            rooms.forEach(r => {
+                if (!r.bounds) return;
+                const sw = (r.bounds.maxX - r.bounds.minX) * cam.k;
+                if (sw < 56) return;
+                const s = S(r.cx, r.cy), active = r.id === this.activeRoom;
+                c.font = (active ? '600 ' : '500 ') + clamp(13 * Math.sqrt(cam.k * 2), 12, 20) + 'px "Segoe UI", Roboto, Arial, sans-serif';
+                c.textAlign = 'center'; c.textBaseline = 'middle';
+                c.fillStyle = hasActive && !active ? P.dim : P.text;
+                c.fillText(r.name, s[0], s[1]);
+            });
+
+            // 6) Geräte / Container
+            m.markers.forEach(mk => {
+                const room = m.byRoom[mk.roomId];
+                if (!room || room.floorId !== this.activeFloor) return;
+                const s = S(mk.x, mk.y), on = this._isOn(mk), rad = 11;
+                c.globalAlpha = hasActive && mk.roomId !== this.activeRoom ? 0.5 : 1;
+                c.beginPath(); c.arc(s[0], s[1], rad, 0, Math.PI * 2);
+                c.fillStyle = on ? P.accent : P.light; c.fill();
+                c.lineWidth = 2; c.strokeStyle = on ? '#fff' : P.dim; c.stroke();
+                c.fillStyle = on ? '#1b1b1b' : P.text; c.font = '700 11px "Segoe UI", Arial, sans-serif';
+                c.textAlign = 'center'; c.textBaseline = 'middle';
+                c.fillText(this._glyph(mk), s[0], s[1] + 0.5);
+                c.globalAlpha = 1;
+            });
+        },
+
+        _drawDoor(c, S, d, k, wallW) {
+            const it = d.item, type = sid(it.type);
+            const col = (it.design && it.design.blatt && typeof it.design.blatt.color === 'string' && it.design.blatt.color) || '#ffffff';
+            if (d.roof) {
+                const s = S(d.cx, d.cy), half = Math.max(8, (d.width / 2) * k);
+                c.strokeStyle = col; c.lineWidth = 2;
+                c.strokeRect(s[0] - half, s[1] - half, half * 2, half * 2);
+                c.beginPath(); c.moveTo(s[0] - half, s[1] - half); c.lineTo(s[0] + half, s[1] + half);
+                c.moveTo(s[0] + half, s[1] - half); c.lineTo(s[0] - half, s[1] + half); c.stroke();
+                return;
+            }
+            const hw = d.width / 2;
+            const x1 = d.cx - d.tx * hw, y1 = d.cy - d.ty * hw, x2 = d.cx + d.tx * hw, y2 = d.cy + d.ty * hw;
+            const A = S(x1, y1), B = S(x2, y2);
+            c.strokeStyle = col; c.lineCap = 'round';
+
+            if (DOOR_ARC_TYPES.has(type) && (it.hinge === 'start' || it.hinge === 'end')) {
+                const hingeA = it.hinge === 'start';
+                const H = hingeA ? A : B, O = hingeA ? B : A;
+                const ex = O[0] - H[0], ey = O[1] - H[1], len = Math.hypot(ex, ey);
+                if (len > 0) {
+                    const side = num(it.side) < 0 ? -1 : 1;
+                    const tipX = H[0] + (-ey / len) * len * side, tipY = H[1] + (ex / len) * len * side;
+                    c.lineWidth = Math.max(2, wallW * 0.6);
+                    c.beginPath(); c.moveTo(H[0], H[1]); c.lineTo(tipX, tipY); c.stroke();
+                    const a0 = Math.atan2(ey, ex), a1 = Math.atan2(tipY - H[1], tipX - H[0]);
+                    c.lineWidth = 1; c.globalAlpha *= 0.7;
+                    c.beginPath(); c.arc(H[0], H[1], len, a0, a1, side < 0); c.stroke();
+                    c.globalAlpha /= 0.7;
+                }
+                return;
+            }
+            c.lineWidth = Math.max(2, wallW * 0.6);
+            if (type === 'durchgang') c.setLineDash([6, 5]);
+            c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(B[0], B[1]); c.stroke();
+            c.setLineDash([]);
+            if (type === 'schiebetuer' || type === 'garagentor' || type === 'falttuer') {
+                const nx = -d.ty * wallW * 0.9, ny = d.tx * wallW * 0.9;
+                c.lineWidth = 1.5;
+                c.beginPath(); c.moveTo(A[0] + nx, A[1] + ny); c.lineTo(B[0] + nx, B[1] + ny); c.stroke();
+            }
+        },
+
+        _message(c, w, h, P, title, sub) {
+            c.fillStyle = P.text; c.textAlign = 'center'; c.textBaseline = 'middle';
+            const cx = this._viewport().l + (w - this._viewport().l) / 2;
+            c.font = '600 18px "Segoe UI", Arial, sans-serif'; c.fillText(title, cx, h / 2 - 12);
+            c.fillStyle = P.dim; c.font = '14px "Segoe UI", Arial, sans-serif'; c.fillText(sub, cx, h / 2 + 14);
+        },
+
+        _glyph(mk) {
+            return ({ light: 'L', dimmer: 'D', switch: 'S', heating: 'H', shutter: 'R', sensor: 'T' })[mk.mk] || 'G';
+        },
+
+        // ------------------------------------------------------------------
+        // Eingaben (Maus, Touch, Tastatur)
+        // ------------------------------------------------------------------
+        _bindEvents() {
+            const cv = this.canvas;
+            cv.style.touchAction = 'none';
+
+            cv.addEventListener('wheel', e => {
+                e.preventDefault();
+                const r = cv.getBoundingClientRect();
+                this._zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+            }, { passive: false });
+
+            cv.addEventListener('pointerdown', e => {
+                try { cv.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+                this._pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                this._anim = null;
+                if (this._pointers.size === 1) this._drag = { sx: e.clientX, sy: e.clientY, cx: this.cam.x, cy: this.cam.y, moved: false };
+                if (this._pointers.size === 2) { this._drag = null; this._pinch = this._pinchState(); }
+            });
+
+            cv.addEventListener('pointermove', e => {
+                if (!this._pointers.has(e.pointerId)) return;
+                this._pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                if (this._pointers.size === 2 && this._pinch) {
+                    const now = this._pinchState(), r = cv.getBoundingClientRect();
+                    const k = clamp(this._pinch.k * (now.dist / this._pinch.dist), 0.02, 8), f = k / this.cam.k;
+                    const mx = now.mx - r.left, my = now.my - r.top;
+                    this.cam = { k: k, x: mx - (mx - this.cam.x) * f, y: my - (my - this.cam.y) * f };
+                    this.draw();
+                } else if (this._drag) {
+                    const dx = e.clientX - this._drag.sx, dy = e.clientY - this._drag.sy;
+                    if (Math.hypot(dx, dy) > 5) this._drag.moved = true;
+                    if (this._drag.moved) { this.cam = { k: this.cam.k, x: this._drag.cx + dx, y: this._drag.cy + dy }; this.draw(); }
+                }
+            });
+
+            const end = e => {
+                if (!this._pointers.has(e.pointerId)) return;
+                this._pointers.delete(e.pointerId);
+                const drag = this._drag;
+                if (this._pointers.size < 2) this._pinch = null;
+                if (this._pointers.size === 0) {
+                    this._drag = null;
+                    if (e.type === 'pointerup' && drag && !drag.moved) {
+                        const r = cv.getBoundingClientRect();
+                        this._tap(e.clientX - r.left, e.clientY - r.top);
+                    }
+                } else if (this._pointers.size === 1) {
+                    const p = this._pointers.values().next().value;
+                    this._drag = { sx: p.x, sy: p.y, cx: this.cam.x, cy: this.cam.y, moved: true };
+                }
+            };
+            cv.addEventListener('pointerup', end);
+            cv.addEventListener('pointercancel', end);
+
+            cv.addEventListener('dblclick', () => this._fit(true));
+
+            document.addEventListener('keydown', e => { if (e.key === 'Escape') this.closePopup(); });
+            global.addEventListener('resize', () => { this._resize(); this.draw(); });
+            global.addEventListener('storage', e => {
+                if (e.key === LS_LAST || (e.key && e.key.indexOf(LS_PREFIX) === 0)) this.refresh();
+            });
+
+            if (global.ResizeObserver && this.root) {
+                this._ro = new ResizeObserver(() => { if (this._resize()) { if (!this._anim) this._fit(false); } });
+                this._ro.observe(this.root);
+            }
+
+            const close = $('editor-close-btn');
+            if (close) close.addEventListener('click', () => setTimeout(() => this.refresh(), 60));
+
+            const pc = $('sh-popup-close');
+            if (pc) pc.addEventListener('click', () => this.closePopup());
+            const pop = $('smarthome-popup');
+            if (pop) {
+                pop.addEventListener('click', e => { if (e.target === pop) this.closePopup(); });
+                pop.querySelectorAll('.sh-popup-tabs button[data-tab]').forEach(b => b.addEventListener('click', () => {
+                    this._popupTab = b.getAttribute('data-tab'); this._renderPopup();
+                }));
+            }
+        },
+
+        _pinchState() {
+            const pts = Array.from(this._pointers.values());
+            const a = pts[0], b = pts[1];
+            return { dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, k: this.cam.k };
+        },
+
+        _tap(sx, sy) {
+            const m = this.model;
+            if (!m) return;
+            const cam = this.cam;
+            const wx = (sx - cam.x) / cam.k, wy = (sy - cam.y) / cam.k;
+
+            // 1) Geräte / Container
+            for (let i = m.markers.length - 1; i >= 0; i--) {
+                const mk = m.markers[i], room = m.byRoom[mk.roomId];
+                if (!room || room.floorId !== this.activeFloor) continue;
+                if (Math.hypot(mk.x * cam.k + cam.x - sx, mk.y * cam.k + cam.y - sy) <= 16) { this.openMarkerPopup(mk); return; }
+            }
+            const rooms = this._floorRooms();
+
+            // 2) Türen mit Verbindung zu einem anderen Raum
+            for (const r of rooms) {
+                for (const d of r.doors) {
+                    const target = sid(d.item.connectsToRoom);
+                    if (!target || !m.byRoom[target]) continue;
+                    if (Math.hypot(d.cx * cam.k + cam.x - sx, d.cy * cam.k + cam.y - sy) <= Math.max(14, (d.width / 2) * cam.k)) { this.setRoom(target); return; }
+                }
+            }
+            // 3) Räume
+            for (let i = rooms.length - 1; i >= 0; i--) {
+                const r = rooms[i];
+                if (r.closed && r.pts.length >= 3 && this._inside(wx, wy, r.pts)) { this.setRoom(r.id); return; }
+            }
+            // 4) Hintergrund → Gesamtansicht der Etage
+            if (this.activeRoom) this.showFloor();
+        },
+
+        _inside(x, y, p) {
+            let inside = false;
+            for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+                if (((p[i].y > y) !== (p[j].y > y)) && (x < (p[j].x - p[i].x) * (y - p[i].y) / (p[j].y - p[i].y) + p[i].x)) inside = !inside;
+            }
+            return inside;
+        },
+
+        // ------------------------------------------------------------------
+        // Oberfläche: Seitenleiste, Werkzeugleiste, Info-Leiste
+        // ------------------------------------------------------------------
+        _hideLegacyChrome() {
+            const gh = $('sh-group-header'), mm = $('smarthome-minimap');
+            if (gh) gh.style.display = 'none';
+            if (mm) mm.style.display = 'none';
+        },
+
+        _buildChrome() {
+            if (!this._toolbar || !this._toolbar.isConnected) {
+                this._toolbar = make('div'); this._toolbar.id = 'shv-toolbar'; this.root.appendChild(this._toolbar);
+            }
+            if (!this._bottom || !this._bottom.isConnected) {
+                this._bottom = make('div'); this._bottom.id = 'shv-bottom'; this.root.appendChild(this._bottom);
+            }
+        },
+
+        _renderSidebar() {
+            const box = $('sh-floor-list');
+            if (!box) return;
+            box.replaceChildren();
+            box.classList.add('shv-side');
+            const m = this.model;
+            const projects = listProjects();
+
+            if (projects.length > 1) {
+                const sel = make('select', 'shv-project');
+                sel.setAttribute('aria-label', 'Projekt wählen');
+                projects.forEach(p => {
+                    const o = make('option', '', p.name); o.value = p.id;
+                    if (p.id === this.projectId) o.selected = true;
+                    sel.appendChild(o);
+                });
+                sel.addEventListener('change', () => {
+                    try { global.localStorage.setItem(LS_LAST, sel.value); } catch (e) { /* ignore */ }
+                    this.activeFloor = null; this.activeRoom = null;
+                    this.refresh();
+                });
+                box.appendChild(sel);
+            } else {
+                box.appendChild(make('div', 'shv-title', m ? m.name : 'SmartHome'));
+            }
+
+            if (!m) { box.appendChild(make('p', 'shv-note', 'Noch kein gespeichertes Editor-Projekt. Über „Editor öffnen“ ein Projekt anlegen.')); return; }
+            if (!m.floors.length) { box.appendChild(make('p', 'shv-note', 'Dieses Projekt hat noch keine Etagen.')); return; }
+
+            m.floors.forEach(f => {
+                const b = make('button', 'sh-floor-item' + (f.id === this.activeFloor ? ' active' : ''), f.name);
+                b.type = 'button';
+                b.addEventListener('click', () => this.setActiveFloor(f.id));
+                box.appendChild(b);
+                if (f.id === this.activeFloor) {
+                    this._floorRooms().forEach(r => {
+                        const rb = make('button', 'sh-floor-item shv-room' + (r.id === this.activeRoom ? ' active' : ''), r.name);
+                        rb.type = 'button';
+                        rb.addEventListener('click', () => this.setRoom(r.id));
+                        box.appendChild(rb);
+                    });
+                }
+            });
+        },
+
+        _renderToolbar() {
+            const bar = this._toolbar;
+            if (!bar) return;
+            bar.replaceChildren();
+            const m = this.model;
+            const floor = m && m.floors.find(f => f.id === this.activeFloor);
+            const room = m && this.activeRoom ? m.byRoom[this.activeRoom] : null;
+
+            const crumb = make('div', 'shv-crumb');
+            crumb.appendChild(make('span', '', m ? m.name : 'SmartHome'));
+            if (floor) { crumb.appendChild(make('i', '', '›')); crumb.appendChild(make('span', '', floor.name)); }
+            if (room) { crumb.appendChild(make('i', '', '›')); crumb.appendChild(make('strong', '', room.name)); }
+            bar.appendChild(crumb);
+
+            const btn = (label, title, fn) => {
+                const b = make('button', '', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title);
+                b.addEventListener('click', fn); bar.appendChild(b);
+            };
+            btn('Gesamt', 'Gesamtansicht der Etage', () => this.showFloor());
+            btn('−', 'Verkleinern', () => this._zoomAt(0.8, this.canvas.clientWidth / 2, this.canvas.clientHeight / 2));
+            btn('+', 'Vergrößern', () => this._zoomAt(1.25, this.canvas.clientWidth / 2, this.canvas.clientHeight / 2));
+            btn('Aktualisieren', 'Projektdaten neu laden', () => this.refresh());
+        },
+
+        _renderBottom() {
+            const bar = this._bottom;
+            if (!bar) return;
+            bar.replaceChildren();
+            const m = this.model;
+            const room = m && this.activeRoom ? m.byRoom[this.activeRoom] : null;
+            bar.style.display = room ? 'flex' : 'none';
+            if (!room) return;
+
+            const area = room.areaM2 > 0 ? '≈ ' + room.areaM2.toFixed(1).replace('.', ',') + ' m²' : 'Fläche unbekannt';
+            const devs = m.markers.filter(x => x.roomId === room.id).length;
+            bar.appendChild(make('span', 'shv-info', room.name + ' · ' + area + ' · ' + room.doors.length + ' Tür(en) · ' + room.windows.length + ' Fenster · ' + devs + ' Gerät(e)'));
+
+            const near = {};
+            room.doors.forEach(d => { const t = sid(d.item.connectsToRoom); if (t && m.byRoom[t]) near[t] = true; });
+            m.rooms.forEach(r => { if (r.id !== room.id && r.doors.some(d => sid(d.item.connectsToRoom) === room.id)) near[r.id] = true; });
+            const ids = Object.keys(near);
+            if (ids.length) {
+                bar.appendChild(make('span', 'shv-near', 'Angrenzend:'));
+                ids.forEach(id => {
+                    const b = make('button', '', m.byRoom[id].name); b.type = 'button';
+                    b.addEventListener('click', () => this.setRoom(id));
+                    bar.appendChild(b);
+                });
+            }
+        },
+
+        // ------------------------------------------------------------------
+        // Geräte-Popup (Vorschau-Modus)
+        // ------------------------------------------------------------------
+        _previewState() {
+            if (!this._preview) {
+                try { this._preview = JSON.parse(storageGet(LS_STATE) || '{}') || {}; } catch (e) { this._preview = {}; }
+            }
+            return this._preview;
+        },
+
+        _savePreview() {
+            try { global.localStorage.setItem(LS_STATE, JSON.stringify(this._previewState())); } catch (e) { /* ignore */ }
+        },
+
+        _isOn(mk) {
+            const p = this._previewState()[mk.id];
+            if (p && typeof p.on === 'boolean') return p.on;
+            return !!(mk.state.on || mk.state.isOn || mk.state.ison);
+        },
+
+        _canSwitch(mk) { return ['light', 'dimmer', 'switch'].indexOf(mk.mk) >= 0 || mk.caps.indexOf('switch') >= 0; },
+        _canDim(mk) { return mk.mk === 'dimmer' || mk.caps.indexOf('dimming') >= 0; },
+
+        openMarkerPopup(mk) {
+            this._popupMarker = mk; this._popupTab = 'status';
+            const pop = $('smarthome-popup');
+            if (!pop) return;
+            pop.classList.remove('hidden');
+            this._renderPopup();
+        },
+
+        closePopup() {
+            this._popupMarker = null;
+            const pop = $('smarthome-popup');
+            if (pop) pop.classList.add('hidden');
+        },
+
+        _renderPopup() {
+            const mk = this._popupMarker, body = $('sh-popup-body'), title = $('sh-popup-title');
+            if (!mk || !body) return;
+            if (title) title.textContent = mk.name;
+            const pop = $('smarthome-popup');
+            pop.querySelectorAll('.sh-popup-tabs button[data-tab]').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === this._popupTab));
+            body.replaceChildren();
+            const row = (a, b) => { const r = make('div', 'shv-row'); r.appendChild(make('span', '', a)); r.appendChild(make('strong', '', b)); body.appendChild(r); };
+            const room = this.model && this.model.byRoom[mk.roomId];
+
+            if (this._popupTab === 'status') {
+                row('Name', mk.name);
+                row('Art', mk.kind === 'container' ? 'Smart-Device-Container' : 'Gerät');
+                row('Typ', mk.type || '—');
+                row('Raum', room ? room.name : '—');
+                if (this._canSwitch(mk)) row('Zustand', this._isOn(mk) ? 'An' : 'Aus');
+                body.appendChild(make('p', 'shv-note', 'Vorschau-Modus: Es besteht noch keine Verbindung zur Hardware.'));
+            } else if (this._popupTab === 'actions') {
+                if (!this._canSwitch(mk)) { body.appendChild(make('p', 'shv-note', 'Für diesen Typ sind noch keine Aktionen vorgesehen.')); return; }
+                const on = this._isOn(mk);
+                const b = make('button', 'shv-action', on ? 'Ausschalten' : 'Einschalten'); b.type = 'button';
+                b.addEventListener('click', () => this._setMarkerState(mk, { on: !on }));
+                body.appendChild(b);
+                if (this._canDim(mk)) {
+                    const p = this._previewState()[mk.id] || {};
+                    const lab = make('label', 'shv-slider', 'Helligkeit: ' + (num(p.brightness) >= 0 ? p.brightness : 100) + ' %');
+                    const rg = make('input'); rg.type = 'range'; rg.min = '0'; rg.max = '100'; rg.value = String(num(p.brightness) >= 0 ? p.brightness : 100);
+                    rg.addEventListener('change', () => this._setMarkerState(mk, { brightness: parseInt(rg.value, 10), on: parseInt(rg.value, 10) > 0 }));
+                    lab.appendChild(rg); body.appendChild(lab);
+                }
+                body.appendChild(make('p', 'shv-note', 'Vorschau-Modus: Der Zustand wird nur in dieser Ansicht gespeichert.'));
+            } else if (this._popupTab === 'history') {
+                body.appendChild(make('p', 'shv-note', 'Noch keine Historie vorhanden.'));
+            } else {
+                if (mk.bindings.length) {
+                    mk.bindings.forEach(bd => row('Gerät ' + (bd && bd.role ? '(' + sid(bd.role) + ')' : ''), sid(bd && bd.deviceId) + (bd && bd.channel !== undefined ? ' · Kanal ' + sid(bd.channel) : '')));
+                } else if (mk.deviceId || mk.model) {
+                    row('Gerät', mk.deviceId || '—'); row('Modell', mk.model || '—');
+                } else body.appendChild(make('p', 'shv-note', 'Diesem Eintrag ist noch kein physisches Gerät zugeordnet.'));
+            }
+        },
+
+        _setMarkerState(mk, patch) {
+            const apply = () => {
+                const st = this._previewState();
+                st[mk.id] = Object.assign({}, st[mk.id], patch);
+                this._savePreview(); this.draw(); this._renderPopup();
+            };
+            const ad = this.deviceAdapter;
+            if (ad && typeof ad.setState === 'function') {
+                Promise.resolve(ad.setState(mk, patch)).then(apply).catch(err => {
+                    console.warn('[SmartHomeView] Gerätesteuerung fehlgeschlagen', err);
+                    const body = $('sh-popup-body');
+                    if (body) body.appendChild(make('p', 'shv-note', 'Steuerung fehlgeschlagen.'));
+                });
+            } else apply();
+        },
+
+        // ------------------------------------------------------------------
+        _installStyles() {
+            if ($('shv-style')) return;
+            const s = document.createElement('style');
+            s.id = 'shv-style';
+            s.textContent = [
+                '#smarthome-root.shv-fixed{position:fixed;top:0;left:0;right:0;bottom:0;width:auto;height:auto;z-index:10}',
+                'body:not(.editor-mode) #editor-sidebar-left{display:none!important}',
+                '#sh-floor-list.shv-side{box-sizing:border-box;width:160px;padding:12px 8px;overflow-y:auto}',
+                '#sh-floor-list .shv-title{color:#fff;font-weight:700;font-size:15px;margin:2px 6px 12px;overflow-wrap:anywhere}',
+                '#sh-floor-list .shv-project{width:100%;box-sizing:border-box;margin:0 0 12px;padding:7px;background:#24211F;color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:6px;font:inherit}',
+                '#sh-floor-list .sh-floor-item{width:100%;box-sizing:border-box;border:0;background:transparent;text-align:left;font-family:inherit}',
+                '#sh-floor-list .sh-floor-item.shv-room{padding-left:26px;font-size:13px;font-weight:400;color:#C8C8C8}',
+                '#sh-floor-list .sh-floor-item.shv-room.active{color:#fff}',
+                '#sh-floor-list .shv-note,#sh-popup-body .shv-note{color:#C8C8C8;font-size:13px;line-height:1.4;margin:10px 6px}',
+                '#shv-toolbar{position:absolute;z-index:35;top:10px;left:176px;right:190px;display:flex;gap:8px;align-items:center;min-height:38px;box-sizing:border-box;padding:4px 10px;border-radius:10px;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);color:#fff;font-family:"Segoe UI",Roboto,Arial,sans-serif;font-size:14px}',
+                '#shv-toolbar .shv-crumb{margin-right:auto;display:flex;gap:7px;align-items:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}',
+                '#shv-toolbar .shv-crumb i{font-style:normal;opacity:.6}',
+                '#shv-toolbar button,#shv-bottom button{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.12);color:#fff;border-radius:7px;padding:6px 11px;cursor:pointer;font:inherit;min-height:32px}',
+                '#shv-toolbar button:hover,#shv-bottom button:hover{background:rgba(255,255,255,.25)}',
+                '#shv-bottom{position:absolute;z-index:35;left:176px;right:190px;bottom:12px;display:none;gap:8px;align-items:center;flex-wrap:wrap;box-sizing:border-box;padding:6px 12px;border-radius:10px;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);color:#fff;font-family:"Segoe UI",Roboto,Arial,sans-serif;font-size:13px}',
+                '#shv-bottom .shv-near{opacity:.7;margin-left:10px}',
+                '#smarthome-canvas{cursor:grab;touch-action:none}',
+                '#sh-popup-body .shv-row{display:flex;justify-content:space-between;gap:12px;padding:8px 2px;border-bottom:1px solid rgba(255,255,255,.1)}',
+                '#sh-popup-body .shv-row span{color:#C8C8C8}',
+                '#sh-popup-body .shv-action{margin:14px 0 6px;padding:11px 18px;border:0;border-radius:8px;background:#FFB86C;color:#1b1b1b;font-family:inherit;font-weight:600;font-size:15px;cursor:pointer}',
+                '#sh-popup-body .shv-slider{display:block;margin:14px 2px;color:#fff}',
+                '#sh-popup-body .shv-slider input{display:block;width:100%;margin-top:8px}',
+                '.sh-popup-tabs button.active{background:rgba(255,184,108,.3)}',
+                '@media(max-width:700px){#shv-toolbar,#shv-bottom{left:130px;right:8px}#shv-toolbar{top:118px;flex-wrap:wrap}#sh-floor-list.shv-side{width:120px}}'
+            ].join('\n');
+            document.head.appendChild(s);
+        }
     };
 
-    // ---------------------------------------------------------
-    // CANVAS GRÖSSE
-    // ---------------------------------------------------------
-    this._resize();
-    window.addEventListener("resize", () => this._resize());
-
-    // ---------------------------------------------------------
-    // EVENTS BINDEN (benötigt _isDragging!)
-    // ---------------------------------------------------------
-    this._bindEvents();
-
-    // ---------------------------------------------------------
-    // RENDER LOOP
-    // ---------------------------------------------------------
-    this._startRenderLoop();
-
-    // ---------------------------------------------------------
-    // POPUP CLOSE
-    // ---------------------------------------------------------
-    const closeBtn = document.getElementById("sh-popup-close");
-    if (closeBtn) closeBtn.addEventListener("click", () => this.closePopup());
-
-    // ---------------------------------------------------------
-    // GROUP BACK BUTTON
-    // ---------------------------------------------------------
-    const backBtn = document.getElementById("sh-group-back");
-    if (backBtn) {
-        backBtn.addEventListener("click", () => {
-            if (this.activeGroup) {
-                const firstRoom = this.activeGroup.roomIds[0];
-                this._goToRoom(firstRoom);
-            }
-        });
-    }
-
-    // ---------------------------------------------------------
-    // FLOOR LIST
-    // ---------------------------------------------------------
-    this.renderFloorList();
-    this.bindFloorListEvents();
-
-    if (!this.activeFloor && SmartHomeData.floors.length > 0) {
-        this.activeFloor = SmartHomeData.floors[0].id;
-    }
-
-    this.setActiveFloor(this.activeFloor);
-},
-
-
-    // ---------------------------------------------------------
-    // FLOOR LIST
-    // ---------------------------------------------------------
-    renderFloorList() {
-        const el = document.getElementById("sh-floor-list");
-        if (!el) return;
-
-        const floors = SmartHomeData.floors;
-        if (!floors || floors.length === 0) {
-            el.innerHTML = "";
-            return;
-        }
-
-        let html = "";
-        floors.forEach(floor => {
-            const status = SmartHomeData.getFloorStatus(floor.id);
-            const name = SmartHomeData.getFloorDisplayName(floor.id);
-            const activeClass = (this.activeFloor === floor.id) ? "active" : "";
-
-            html += `
-                <div class="sh-floor-item ${activeClass}" data-floor="${floor.id}">
-                    <div class="sh-floor-status ${status}"></div>
-                    <div class="sh-floor-name">${name}</div>
-                </div>
-            `;
-        });
-
-        el.innerHTML = html;
-    },
-
-    bindFloorListEvents() {
-        const el = document.getElementById("sh-floor-list");
-        if (!el) return;
-
-        el.addEventListener("click", (ev) => {
-            const item = ev.target.closest(".sh-floor-item");
-            if (!item) return;
-            const floorId = Number(item.dataset.floor);
-            this.setActiveFloor(floorId);
-        });
-
-        const list = el;
-
-        const start = (y) => {
-            this.floorScroll.lastY = y;
-            this.floorScroll.lastTime = performance.now();
-            this.floorScroll.velocity = 0;
-            this.floorScroll.isTouching = true;
-        };
-
-        list.addEventListener("touchstart", (ev) => start(ev.touches[0].clientY), { passive: true });
-        list.addEventListener("mousedown", (ev) => start(ev.clientY));
-
-        const move = (y) => {
-            if (!this.floorScroll.isTouching) return;
-            const now = performance.now();
-            const dy = y - this.floorScroll.lastY;
-            const dt = now - this.floorScroll.lastTime;
-            if (dt > 0) this.floorScroll.velocity = dy / dt;
-            this.floorScroll.lastY = y;
-            this.floorScroll.lastTime = now;
-        };
-
-        list.addEventListener("touchmove",  (ev) => move(ev.touches[0].clientY),   { passive: true });
-        window.addEventListener("mousemove", (ev) => move(ev.clientY));
-
-        const end = () => {
-            if (!this.floorScroll.isTouching) return;
-            this.floorScroll.isTouching = false;
-            this.onFloorScrollEnd();
-        };
-
-        list.addEventListener("touchend", end);
-        window.addEventListener("mouseup", end);
-    },
-
-    setActiveFloor(floorId) {
-        if (this.activeFloor === floorId) return;
-
-        this.activeFloor = floorId;
-
-        document.querySelectorAll(".sh-floor-item").forEach(item => {
-            item.classList.toggle("active", Number(item.dataset.floor) === floorId);
-        });
-
-        this._scrollActiveFloorIntoView();
-
-        this.activeRoom = null;
-        this.targetScale = 1;
-        this.targetOffsetX = 0;
-        this.targetOffsetY = 0;
-        this.activeGroup = null;
-        this.targetHighlightAlpha = 0;
-
-        this.scale = 1;
-        this.offsetX = 0;
-        this.offsetY = 0;
-
-        this.minimapRooms = [];
-    },
-
-    _resize() {
-        this.canvas.width = this.canvas.offsetWidth;
-        this.canvas.height = this.canvas.offsetHeight;
-
-        if (this.minimapCanvas) {
-            this.minimapCanvas.width = this.minimapCanvas.offsetWidth;
-            this.minimapCanvas.height = this.minimapCanvas.offsetHeight;
-        }
-    },
-
-    _startRenderLoop() {
-        const loop = () => {
-            this._animate();
-            this._drawMainView();
-            this._drawMiniMap();
-            this.animationFrame = requestAnimationFrame(loop);
-        };
-        loop();
-    },
-
-    _animate() {
-        const { zoomLerp, panLerp } = this.nav;
-
-        this.scale += (this.targetScale - this.scale) * zoomLerp;
-        this.offsetX += (this.targetOffsetX - this.offsetX) * panLerp;
-        this.offsetY += (this.targetOffsetY - this.offsetY) * panLerp;
-        this.highlightAlpha += (this.targetHighlightAlpha - this.highlightAlpha) * 0.15;
-    },
-
-    _getRoomBounds(room) {
-        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-
-        room.polygon.forEach(p => {
-            minX = Math.min(minX, p.x);
-            minY = Math.min(minY, p.y);
-            maxX = Math.max(maxX, p.x);
-            maxY = Math.max(maxY, p.y);
-        });
-
-        return { minX, minY, maxX, maxY };
-    },
-
-    _computeFocusTransform(bounds) {
-        const { minX, minY, maxX, maxY } = bounds;
-        const padding = this.nav.focusPadding;
-
-        const roomWidth = maxX - minX;
-        const roomHeight = maxY - minY;
-
-        const scaleX = this.canvas.width / (roomWidth + padding * 2);
-        const scaleY = this.canvas.height / (roomHeight + padding * 2);
-
-        let targetScale = Math.min(scaleX, scaleY);
-        targetScale = Math.max(this.nav.minScale, Math.min(this.nav.maxScale, targetScale));
-
-        const centerX = (minX + maxX) / 2;
-        const centerY = (minY + maxY) / 2;
-
-        const targetOffsetX = this.canvas.width / 2 - centerX * targetScale;
-        const targetOffsetY = this.canvas.height / 2 - centerY * targetScale;
-
-        return { targetScale, targetOffsetX, targetOffsetY };
-    },
-
-    // ---------------------------------------------------------
-    // SWIPE (unchanged)
-    // ---------------------------------------------------------
-    _handleSwipe(dx, dy) {
-        if (!this.activeRoom) return;
-
-        const minDistance = 30;
-        const distance = Math.hypot(dx, dy);
-        if (distance < minDistance) return;
-
-        const room = SmartHomeData.getRoom(this.activeRoom);
-        if (!room || !room.doors || room.doors.length === 0) return;
-
-        const dirX = dx / distance;
-        const dirY = dy / distance;
-
-        const center = this._getRoomCenter(room);
-
-        let bestDoor = null;
-        let bestDot = -1;
-
-        room.doors.forEach(door => {
-            const vx = door.position.x - center.x;
-            const vy = door.position.y - center.y;
-            const len = Math.hypot(vx, vy);
-            if (len === 0) return;
-
-            const nx = vx / len;
-            const ny = vy / len;
-
-            const dot = nx * dirX + ny * dirY;
-            if (dot > bestDot) {
-                bestDot = dot;
-                bestDoor = door;
-            }
-        });
-
-        if (!bestDoor || bestDot < 0.5) return;
-
-        const targetRoom = this._findAdjacentRoom(room.id, bestDoor);
-        if (!targetRoom) return;
-
-        if (targetRoom.floor !== this.activeFloor) return;
-
-        this._goToRoom(targetRoom.id);
-    },
-
-    _getRoomCenter(room) {
-        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-
-        room.polygon.forEach(p => {
-            minX = Math.min(minX, p.x);
-            minY = Math.min(minY, p.y);
-            maxX = Math.max(maxX, p.x);
-            maxY = Math.max(maxY, p.y);
-        });
-
-        return {
-            x: (minX + maxX) / 2,
-            y: (minY + maxY) / 2
-        };
-    },
-
-    // ---------------------------------------------------------
-    // EVENTS (with merged door click)
-    // ---------------------------------------------------------
-_bindEvents() {
-
-    // ---------------------------------------------------------
-    // CLICK (nur wenn NICHT gepannt wurde)
-    // ---------------------------------------------------------
-    this.canvas.addEventListener("click", (ev) => {
-        if (this._isDragging) return; // <-- WICHTIGER FIX
-
-        const rect = this.canvas.getBoundingClientRect();
-        let x = (ev.clientX - rect.left - this.offsetX) / this.scale;
-        let y = (ev.clientY - rect.top - this.offsetY) / this.scale;
-
-        // Container click
-        for (const container of SmartHomeData.containers) {
-            const dx = container.position.x;
-            const dy = container.position.y;
-            if (Math.hypot(x - dx, y - dy) < 20) {
-                SmartHomeView.openContainerPopup(container);
-                return;
-            }
-        }
-
-        // MERGED DOOR CLICK
-        const mergedDoors = SmartHomeData.getMergedDoorsForFloor(this.activeFloor);
-        for (const d of mergedDoors) {
-            const dx = x - d.mergedPos.x;
-            const dy = y - d.mergedPos.y;
-            if (Math.hypot(dx, dy) < 14) {
-                let targetRoomId = null;
-
-                if (this.activeRoom === d.roomA) targetRoomId = d.roomB;
-                else if (this.activeRoom === d.roomB) targetRoomId = d.roomA;
-                else targetRoomId = d.roomA;
-
-                const targetRoom = SmartHomeData.getRoom(targetRoomId);
-                if (targetRoom && targetRoom.floor === this.activeFloor) {
-                    this._goToRoom(targetRoom.id);
-                    return;
-                }
-            }
-        }
-
-        // Room click
-        for (const room of SmartHomeData.rooms) {
-            if (this._pointInPolygon({ x, y }, room.polygon)) {
-                this._goToRoom(room.id);
-                return;
-            }
-        }
-
-        this.activeRoom = null;
-        this.activeGroup = null;
-        this.targetHighlightAlpha = 0;
-    });
-
-    // ---------------------------------------------------------
-    // MINIMAP CLICK (unverändert)
-    // ---------------------------------------------------------
-    if (this.minimapCanvas) {
-        this.minimapCanvas.addEventListener("click", (ev) => {
-            const rect = this.minimapCanvas.getBoundingClientRect();
-            const x = ev.clientX - rect.left;
-            const y = ev.clientY - rect.top;
-
-            for (const r of this.minimapRooms) {
-                if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
-                    this._goToRoom(r.id);
-                    return;
-                }
-            }
-
-            this.activeRoom = null;
-            this.activeGroup = null;
-            this.targetHighlightAlpha = 0;
-        });
-    }
-
-    // ---------------------------------------------------------
-    // ZOOM (Schritt 11 – stabiler Zoom ohne Springen)
-    // ---------------------------------------------------------
-    this.canvas.addEventListener("wheel", (ev) => {
-        ev.preventDefault();
-    
-        const zoomIntensity = 0.1;
-        const oldScale = this.scale;
-    
-        // Neue Ziel-Skalierung
-        if (ev.deltaY < 0) this.targetScale *= (1 + zoomIntensity);
-        else this.targetScale *= (1 - zoomIntensity);
-    
-        // Begrenzen
-        this.targetScale = Math.max(this.nav.minScale, Math.min(this.nav.maxScale, this.targetScale));
-    
-        // Mausposition relativ zum Canvas
-        const rect = this.canvas.getBoundingClientRect();
-        const mx = ev.clientX - rect.left;
-        const my = ev.clientY - rect.top;
-    
-        // Verhältnis der Skalierung
-        const scaleFactor = this.targetScale / oldScale;
-    
-        // Offset sofort anpassen (kein Springen mehr)
-        this.offsetX = mx - (mx - this.offsetX) * scaleFactor;
-        this.offsetY = my - (my - this.offsetY) * scaleFactor;
-    
-        // targetOffset synchron halten
-        this.targetOffsetX = this.offsetX;
-        this.targetOffsetY = this.offsetY;
-    
-        // scale sofort aktualisieren
-        this.scale = this.targetScale;
-    }, { passive: false });
-
-
-    // ---------------------------------------------------------
-    // PAN (Schritt 12 – sofortiges, stabiles Panning)
-    // ---------------------------------------------------------
-    this.canvas.addEventListener("mousedown", (ev) => {
-        this._isDragging = false;
-        this._dragStart = { x: ev.clientX, y: ev.clientY };
-    
-        this.isPanning = true;
-    
-        // Startposition relativ zu den aktuellen Offsets
-        this.panStartX = ev.clientX - this.offsetX;
-        this.panStartY = ev.clientY - this.offsetY;
-    });
-    
-    window.addEventListener("mousemove", (ev) => {
-        if (!this.isPanning) return;
-    
-        const dx = ev.clientX - this._dragStart.x;
-        const dy = ev.clientY - this._dragStart.y;
-    
-        // Drag-Erkennung
-        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
-            this._isDragging = true;
-        }
-    
-        // Sofortiges Panning (kein Nachziehen)
-        this.offsetX = ev.clientX - this.panStartX;
-        this.offsetY = ev.clientY - this.panStartY;
-    
-        // targetOffset synchron halten
-        this.targetOffsetX = this.offsetX;
-        this.targetOffsetY = this.offsetY;
-    });
-    
-    window.addEventListener("mouseup", () => {
-        this.isPanning = false;
-        this._dragStart = null;
-        this._isDragging = false; // Schritt 10 Fix bleibt bestehen
-    });
-
-    // ---------------------------------------------------------
-    // SWIPE (unverändert)
-    // ---------------------------------------------------------
-    this.canvas.addEventListener("touchstart", (ev) => {
-        if (ev.touches.length !== 1) return;
-        const t = ev.touches[0];
-        this.swipe.isTouching = true;
-        this.swipe.startX = t.clientX;
-        this.swipe.startY = t.clientY;
-        this.swipe.startTime = performance.now();
-    }, { passive: true });
-
-    this.canvas.addEventListener("touchend", (ev) => {
-        if (!this.swipe.isTouching) return;
-        this.swipe.isTouching = false;
-
-        const endTime = performance.now();
-        const dt = endTime - this.swipe.startTime;
-        if (dt > 600) return;
-
-        const t = ev.changedTouches[0];
-        const dx = t.clientX - this.swipe.startX;
-        const dy = t.clientY - this.swipe.startY;
-
-        this._handleSwipe(dx, dy);
-    }, { passive: true });
-},
-
-     // ---------------------------------------------------------
-    // 4.3.D – Gruppenfähige Navigation
-    // ---------------------------------------------------------
-    _goToRoom(roomId) {
-        // Etage automatisch setzen
-        const floor = this.getFloorOfRoom(roomId);
-        if (floor !== null && floor !== this.activeFloor) {
-            this.setActiveFloor(floor);
-        }
-
-        const eff = SmartHomeGroups.getEffectiveGroupForRoom(roomId);
-
-        // Einzelraum
-        if (eff.type === "single") {
-            this.activeRoom = roomId;
-            this.activeGroup = null;
-            this.targetHighlightAlpha = 1;
-
-            document.getElementById("sh-group-header").classList.add("hidden");
-            document.getElementById("sh-group-back").classList.add("hidden");
-
-            // 3.1 – Auto‑Zentrierung für Einzelraum
-            const room = SmartHomeData.getRoom(roomId);
-            if (room) {
-                const bounds = this._getRoomBounds(room);
-                const t = this._computeFocusTransform(bounds);
-
-                this.targetScale = t.targetScale;
-                this.targetOffsetX = t.targetOffsetX;
-                this.targetOffsetY = t.targetOffsetY;
-            }
-            return;
-        }
-
-        // Gruppe
-        this.activeRoom = roomId;
-        this.activeGroup = {
-            type: eff.type,
-            id: eff.group.id,
-            roomIds: [...eff.group.roomIds]
-        };
-        this.targetHighlightAlpha = 1;
-
-        // Header anzeigen
-        document.getElementById("sh-group-header").classList.remove("hidden");
-        document.getElementById("sh-group-back").classList.remove("hidden");
-
-        // Dynamischer Titel
-        let groupTitle = eff.group.name;
-        if (!groupTitle) {
-            const roomNames = eff.group.roomIds
-                .map(rid => SmartHomeData.getRoom(rid)?.name)
-                .filter(Boolean);
-
-            if (roomNames.length === 1) groupTitle = roomNames[0];
-            else if (roomNames.length === 2) groupTitle = `${roomNames[0]} + ${roomNames[1]}`;
-            else groupTitle = `${roomNames[0]} + ${roomNames.length - 1} weitere`;
-        }
-        document.getElementById("sh-group-title").textContent = groupTitle;
-
-        // Räume einfügen (Gruppiert nach Typ, eine Zeile pro Gruppe)
-        const roomsEl = document.getElementById("sh-group-rooms");
-        roomsEl.innerHTML = "";
-
-        const groupsByType = {};
-        eff.group.roomIds.forEach(rid => {
-            const room = SmartHomeData.getRoom(rid);
-            if (!room) return;
-
-            const type = SmartHomeData.roomTypes[room.type]?.group || "Andere";
-
-            if (!groupsByType[type]) groupsByType[type] = [];
-            groupsByType[type].push(room);
-        });
-
-        const sortedTypes = Object.keys(groupsByType).sort();
-
-        sortedTypes.forEach(typeName => {
-            const rooms = groupsByType[typeName].sort((a, b) =>
-                a.name.localeCompare(b.name)
-            );
-
-            const line = document.createElement("div");
-            line.className = "sh-group-line";
-
-            const strong = document.createElement("strong");
-            strong.textContent = typeName + " – ";
-            line.appendChild(strong);
-
-            rooms.forEach((room, index) => {
-                const span = document.createElement("span");
-                span.textContent = room.name;
-                span.classList.add("sh-group-room-inline");
-
-                if (room.id === this.activeRoom) {
-                    span.classList.add("active-room");
-                }
-
-                span.onclick = () => this._goToRoom(room.id);
-
-                line.appendChild(span);
-
-                if (index < rooms.length - 1) {
-                    const comma = document.createElement("span");
-                    comma.textContent = ", ";
-                    line.appendChild(comma);
-                }
-            });
-
-            roomsEl.appendChild(line);
-        });
-
-        this._scrollActiveRoomIntoView();
-
-        // 4.3.F.11 – Leichter Zoom auf aktiven Raum
-        if (this.activeRoom) {
-            const room = SmartHomeData.getRoom(this.activeRoom);
-            if (room) {
-                let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-
-                room.polygon.forEach(p => {
-                    minX = Math.min(minX, p.x);
-                    minY = Math.min(minY, p.y);
-                    maxX = Math.max(maxX, p.x);
-                    maxY = Math.max(maxY, p.y);
-                });
-
-                const centerX = (minX + maxX) / 2;
-                const centerY = (minY + maxY) / 2;
-
-                const zoomFactor = 1.15;
-                this.targetScale *= zoomFactor;
-
-                this.targetOffsetX = this.canvas.width / 2 - centerX * this.targetScale;
-                this.targetOffsetY = this.canvas.height / 2 - centerY * this.targetScale;
-            }
-        }
-
-        // 4.3.F.10 – Automatischer Gruppen-Zoom
-        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-
-        eff.group.roomIds.forEach(rid => {
-            const room = SmartHomeData.getRoom(rid);
-            if (!room) return;
-
-            room.polygon.forEach(p => {
-                minX = Math.min(minX, p.x);
-                minY = Math.min(minY, p.y);
-                maxX = Math.max(maxX, p.x);
-                maxY = Math.max(maxY, p.y);
-            });
-        });
-
-        const centerX = (minX + maxX) / 2;
-        const centerY = (minY + maxY) / 2;
-
-        this.targetOffsetX = this.canvas.width / 2 - centerX * this.scale;
-        this.targetOffsetY = this.canvas.height / 2 - centerY * this.scale;
-
-        const groupWidth = maxX - minX;
-        const groupHeight = maxY - minY;
-
-        const scaleX = this.canvas.width / (groupWidth * 1.4);
-        const scaleY = this.canvas.height / (groupHeight * 1.4);
-
-        this.targetScale = Math.min(scaleX, scaleY);
-    },
-
-    // 4.11 – Auto‑Scroll zum aktiven Raum
-    _scrollActiveRoomIntoView() {
-        const active = document.querySelector("#sh-group-rooms .active-room");
-        if (!active) return;
-
-        active.scrollIntoView({
-            behavior: "smooth",
-            block: "nearest",
-            inline: "center"
-        });
-    },
-
-    _scrollActiveFloorIntoView() {
-        const active = document.querySelector(".sh-floor-item.active");
-        if (!active) return;
-
-        active.scrollIntoView({
-            behavior: "smooth",
-            block: "nearest"
-        });
-    },
-
-    onFloorScrollEnd() {
-        if (Math.abs(this.floorScroll.velocity) > 0.25) {
-            this.applyFloorMomentum();
-            return;
-        }
-
-        if (Math.abs(this.floorScroll.velocity) < 0.02) {
-            return;
-        }
-
-        const list = document.getElementById("sh-floor-list");
-        if (!list) return;
-
-        const items = Array.from(list.querySelectorAll(".sh-floor-item"));
-        if (items.length === 0) return;
-
-        const scrollTop = list.scrollTop;
-        const itemHeight = items[0].offsetHeight;
-
-        let currentIndex = scrollTop / itemHeight;
-
-        if (this.floorScroll.velocity > 0) {
-            currentIndex = Math.floor(currentIndex);
-        } else {
-            currentIndex = Math.ceil(currentIndex);
-        }
-
-        const v = this.floorScroll.velocity;
-
-        let targetIndex = currentIndex;
-
-        if (v > 0.12) {
-            targetIndex = currentIndex + 1;
-        } else if (v < -0.12) {
-            targetIndex = currentIndex - 1;
-        }
-
-        if (targetIndex < 0) targetIndex = 0;
-        if (targetIndex >= items.length) targetIndex = items.length - 1;
-
-        if (Math.abs(this.floorScroll.velocity) < 0.05) {
-            targetIndex = currentIndex;
-        }
-
-        const targetItem = items[targetIndex];
-        if (!targetItem) return;
-
-        setTimeout(() => {
-            targetItem.scrollIntoView({
-                behavior: "smooth",
-                block: "nearest"
-            });
-        }, 20);
-
-        const floorId = Number(targetItem.dataset.floor);
-        this.setActiveFloor(floorId);
-    },
-
-    applyFloorMomentum() {
-        const list = document.getElementById("sh-floor-list");
-        if (!list) return;
-
-        let v = this.floorScroll.velocity;
-        v = Math.max(-0.8, Math.min(0.8, v));
-
-        if (Math.abs(v) < 0.01) {
-            setTimeout(() => this.onFloorScrollEnd(), 10);
-            return;
-        }
-
-        const friction = 0.92;
-        const frame = () => {
-            v *= friction;
-
-            list.scrollTop += v * 20;
-
-            if (Math.abs(v) < 0.01) {
-                setTimeout(() => this.onFloorScrollEnd(), 10);
-                return;
-            }
-
-            requestAnimationFrame(frame);
-        };
-
-        requestAnimationFrame(frame);
-    },
-
-    // ---------------------------------------------------------
-    // Haupt‑Rendering
-    // ---------------------------------------------------------
-_drawMainView() {
-    const ctx = this.ctx;
-    if (!ctx) return;
-
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-
-    ctx.save();
-    ctx.translate(this.offsetX, this.offsetY);
-    ctx.scale(this.scale, this.scale);
-
-    this.rooms = this.activeFloor
-        ? SmartHomeData.rooms.filter(r => r.floor === this.activeFloor)
-        : SmartHomeData.rooms;
-
-    const activeGroup = this.activeGroup ? this.activeGroup.roomIds : null;
-
-this.rooms.forEach(room => {
-
-    // 🛡️ Raum-Objekt prüfen
-    if (!room || !Array.isArray(room.polygon)) return;
-
-    // 🛡️ Raumtyp sicher lesen
-    const type = SmartHomeData.roomTypes?.[room.type] || null;
-    const fillColor = type?.color || "#444";
-
-    const isInGroup = activeGroup && activeGroup.includes(room.id);
-
-    // 🛡️ Polygon muss mindestens 1 Punkt haben
-    if (room.polygon.length >= 1) {
-
-        const p0 = room.polygon[0];
-        if (!p0) return;
-
-        ctx.beginPath();
-        ctx.moveTo(p0.x, p0.y);
-
-        for (let i = 1; i < room.polygon.length; i++) {
-            const p = room.polygon[i];
-            if (!p) continue;
-            ctx.lineTo(p.x, p.y);
-        }
-
-        ctx.closePath();
-
-        // 🛡️ Raumfarbe sicher setzen
-        if (this.activeRoom === room.id) {
-            ctx.fillStyle = `rgba(255, 184, 108, ${0.3 + this.highlightAlpha * 0.4})`;
-        } else {
-            ctx.fillStyle = fillColor;
-        }
-
-        ctx.fill();
-
-        // 🛡️ Gruppierung sicher rendern
-        if (isInGroup) {
-            ctx.save();
-            ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
-            ctx.fill();
-            ctx.restore();
-
-            ctx.save();
-            ctx.lineWidth = 3;
-            ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
-            ctx.stroke();
-            ctx.restore();
-        }
-
-        // 🛡️ Raumname sicher zeichnen
-        ctx.fillStyle = "var(--sh-text)";
-        ctx.font = "20px sans-serif";
-        ctx.textBaseline = "top";
-        ctx.fillText(room.name || "Unbenannt", p0.x + 12, p0.y + 12);
-    }
-
-    // 🛡️ Icon sicher zeichnen (egal wie viele Punkte)
-    if (type?.icon && room.polygon.length >= 1) {
-        ctx.fillStyle = "var(--sh-text)";
-        ctx.font = "28px MaterialIcons";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-
-        let cx = 0, cy = 0, count = 0;
-
-        room.polygon.forEach(p => {
-            if (!p) return;
-            cx += p.x;
-            cy += p.y;
-            count++;
-        });
-
-        if (count > 0) {
-            cx /= count;
-            cy /= count;
-            ctx.fillText(type.icon, cx, cy);
-        }
-    }
-
-    // 🛡️ Container sicher rendern
-    (SmartHomeData.containers || []).forEach(container => {
-        if (!container || container.room !== room.id) return;
-        if (!container.position) return;
-
-        const ctype = SmartHomeData.deviceTypes?.[container.type] || null;
-        const icon = ctype?.icon || "device_unknown";
-        const color = ctype?.color || "#FFFFFF";
-
-        const dx = container.position.x;
-        const dy = container.position.y;
-
-        if (dx == null || dy == null) return;
-
-        ctx.fillStyle = color;
-        ctx.font = "26px MaterialIcons";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(icon, dx, dy);
-
-        ctx.fillStyle = "#FFFFFF";
-        ctx.beginPath();
-        ctx.arc(dx, dy + 18, 3, 0, Math.PI * 2);
-        ctx.fill();
-    });
-});
-
-// 🛡️ Türen sicher rendern
-const mergedDoors = SmartHomeData.getMergedDoorsForFloor?.(this.activeFloor) || [];
-if (mergedDoors.length) {
-    mergedDoors.forEach(d => {
-        if (!d || !d.posA || !d.posB || !d.mergedPos) return;
-
-        const { posA, posB, mergedPos } = d;
-        const dx = posB.x - posA.x;
-        const dy = posB.y - posA.y;
-        const angle = Math.atan2(dy, dx);
-
-        ctx.save();
-        ctx.translate(mergedPos.x, mergedPos.y);
-        ctx.rotate(angle);
-
-        ctx.fillStyle = "#FFD28A";
-        ctx.fillRect(-10, -3, 20, 6);
-
-        ctx.restore();
-    });
-}
-
-ctx.restore();
-
-},
-
-    // ---------------------------------------------------------
-    // Mini‑Map Rendering
-    // ---------------------------------------------------------
-_drawMiniMap() {
-    const ctx = this.minimapCtx;
-    if (!ctx) return;
-
-    const w = this.minimapCanvas.width;
-    const h = this.minimapCanvas.height;
-
-    ctx.clearRect(0, 0, w, h);
-
-    const rooms = this.activeFloor
-        ? SmartHomeData.rooms.filter(r => r.floor === this.activeFloor)
-        : SmartHomeData.rooms;
-
-    this.minimapRooms = rooms.map(r => ({
-        id: r.id,
-        x: r.minimap.x,
-        y: r.minimap.y,
-        w: r.minimap.w,
-        h: r.minimap.h,
-        label: r.minimap.label,
-        polygon: r.polygon,
-        type: r.type
-    }));
-
-    const activeGroup = this.activeGroup ? this.activeGroup.roomIds : null;
-
-    this.minimapRooms.forEach(r => {
-
-        // 🛡️ Räume ohne gültige Geometrie überspringen
-        if (!r || !r.polygon || r.polygon.length < 3) {
-            return;
-        }
-
-        const type = SmartHomeData.roomTypes[r.type];
-        const fillColor = type?.color || "#444";
-
-        const isInGroup = activeGroup && activeGroup.includes(r.id);
-
-        ctx.fillStyle = (this.activeRoom === r.id)
-            ? `rgba(255, 184, 108, ${0.3 + this.highlightAlpha * 0.4})`
-            : fillColor;
-
-        ctx.fillRect(r.x, r.y, r.w, r.h);
-
-        if (isInGroup) {
-            ctx.fillStyle = "rgba(255, 255, 255, 0.15)";
-            ctx.fillRect(r.x, r.y, r.w, r.h);
-
-            ctx.strokeStyle = "rgba(255, 255, 255, 0.4)";
-            ctx.lineWidth = 2;
-            ctx.strokeRect(r.x, r.y, r.w, r.h);
-        }
-
-        ctx.fillStyle = "#FFFFFF";
-        ctx.font = "12px sans-serif";
-        ctx.textBaseline = "top";
-        ctx.fillText(r.label, r.x + 5, r.y + 5);
-
-        if (type?.icon) {
-            ctx.fillStyle = "#FFFFFF";
-            ctx.font = "14px MaterialIcons";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-
-            const cx = r.x + r.w / 2;
-            const cy = r.y + r.h / 2;
-
-            ctx.fillText(type.icon, cx, cy);
-        }
-
-        // Container rendern (Mini‑Map)
-        SmartHomeData.containers.forEach(container => {
-            if (container.room !== r.id) return;
-
-            const ctype = SmartHomeData.deviceTypes[container.type];
-            const icon = ctype?.icon || "device_unknown";
-            const color = ctype?.color || "#FFFFFF";
-
-            const poly = r.polygon;
-            const scaleX = r.w / (poly[1].x - poly[0].x);
-            const scaleY = r.h / (poly[2].y - poly[1].y);
-
-            const mx = r.x + (container.position.x - poly[0].x) * scaleX;
-            const my = r.y + (container.position.y - poly[0].y) * scaleY;
-
-            ctx.fillStyle = color;
-            ctx.font = "12px MaterialIcons";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillText(icon, mx, my);
-        });
-    });
-
-    // 3.2c – gemergte Türen in der Mini‑Map rendern (kleiner Steg)
-    const mergedDoorsMini = SmartHomeData.getMergedDoorsForFloor(this.activeFloor);
-    if (mergedDoorsMini && mergedDoorsMini.length) {
-        mergedDoorsMini.forEach(d => {
-            const { posA, posB, mergedPos, roomA } = d;
-
-            const room = SmartHomeData.getRoom(roomA);
-            if (!room) return;
-
-            const rMini = this.minimapRooms.find(r => r.id === room.id);
-            if (!rMini || !rMini.polygon || rMini.polygon.length < 3) return;
-
-            const poly = rMini.polygon;
-            const scaleX = rMini.w / (poly[1].x - poly[0].x);
-            const scaleY = rMini.h / (poly[2].y - poly[1].y);
-
-            const mx = rMini.x + (mergedPos.x - poly[0].x) * scaleX;
-            const my = rMini.y + (mergedPos.y - poly[0].y) * scaleY;
-
-            const dx = posB.x - posA.x;
-            const dy = posB.y - posA.y;
-            const angle = Math.atan2(dy, dx);
-
-            ctx.save();
-            ctx.translate(mx, my);
-            ctx.rotate(angle);
-
-            ctx.fillStyle = "#FFD28A";
-            ctx.fillRect(-4, -2, 8, 4); // kleiner Steg
-
-            ctx.restore();
-        });
-    }
-
-    ctx.strokeStyle = "#FFFFFF55";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(0, 0, w, h);
-}
-,
-
-    _pointInPolygon(point, vs) {
-        let inside = false;
-        for (let i = 0, j = vs.length - 1; i < vs.length; j = i++) {
-            const xi = vs[i].x, yi = vs[i].y;
-            const xj = vs[j].x, yj = vs[j].y;
-
-            const intersect = ((yi > point.y) !== (yj > point.y)) &&
-                (point.x < (xj - xi) * (point.y - yi) / (yj - yi) + xi);
-
-            if (intersect) inside = !inside;
-        }
-        return inside;
-    },
-
-    getFloorOfRoom(roomId) {
-        const room = SmartHomeData.getRoom(roomId);
-        if (!room) return null;
-        return room.floor ?? null;
-    },
-
-    // 3.2b – Tür-Nachbarraum bestimmen (für Swipe)
-    _findAdjacentRoom(currentRoomId, door) {
-        if (!door) return null;
-
-        const targetId = door.connectsTo;
-        if (!targetId || targetId === currentRoomId) return null;
-
-        return SmartHomeData.getRoom(targetId) || null;
-    },
-
-    // ---------------------------------------------------------
-    // 4.1 + 4.2 – Popup‑System + Status‑System
-    // ---------------------------------------------------------
-    openContainerPopup(container) {
-        const popup = document.getElementById("smarthome-popup");
-        const title = document.getElementById("sh-popup-title");
-        const icon = document.getElementById("sh-popup-icon");
-
-        const type = SmartHomeData.deviceTypes[container.type];
-
-        title.textContent = container.name;
-        icon.textContent = type?.icon || "device_unknown";
-
-        document.querySelectorAll(".sh-popup-tabs button").forEach(btn => {
-            btn.onclick = () => {
-                this._renderPopupTab(container, btn.dataset.tab);
-            };
-        });
-
-        this._renderPopupTab(container, "status");
-
-        popup.classList.remove("hidden");
-    },
-
-    closePopup() {
-        document.getElementById("smarthome-popup").classList.add("hidden");
-    },
-
-    _renderPopupTab(container, tab) {
-        const body = document.getElementById("sh-popup-body");
-
-        if (tab === "status") {
-            const s = container.state;
-
-            body.innerHTML = `
-                <div class="sh-status-block">
-                    <div><strong>Status:</strong> ${s.reachable ? "Online" : "Offline"}</div>
-                    <div><strong>Power:</strong> ${s.on ? "An" : "Aus"}</div>
-                    <div><strong>Helligkeit:</strong> ${s.brightness}%</div>
-                </div>
-
-                <div class="sh-status-block">
-                    <div><strong>Temperatur:</strong> ${s.sensor.temperature ?? "-"} °C</div>
-                    <div><strong>Luftfeuchte:</strong> ${s.sensor.humidity ?? "-"} %</div>
-                    <div><strong>Bewegung:</strong> ${s.sensor.motion ? "Ja" : "Nein"}</div>
-                </div>
-            `;
-        }
-
-        if (tab === "actions") {
-            body.innerHTML = `<div>Aktionen kommen in 4.3</div>`;
-        }
-
-        if (tab === "history") {
-            body.innerHTML = `<div>Historie kommt in 4.4</div>`;
-        }
-
-        if (tab === "devices") {
-            body.innerHTML = `<div>Geräteverwaltung kommt in 5.x</div>`;
-        }
-    },
-
-    // Live‑Update für spätere Geräteintegration
-    updateContainerState(containerId, newState) {
-        const c = SmartHomeData.getContainer(containerId);
-        if (!c) return;
-
-        Object.assign(c.state, newState);
-
-        const popup = document.getElementById("smarthome-popup");
-        if (!popup.classList.contains("hidden")) {
-            this._renderPopupTab(c, "status");
-        }
-    }
-};
-
-window.addEventListener("load", () => SmartHomeView.init());
+    global.SmartHomeView = View;
+})(window);
