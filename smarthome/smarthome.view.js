@@ -16,12 +16,16 @@
  *   - Türen und Fenster: isOpen (fehlt der Wert: geschlossen)
  *   - Fenster: hinge ("start"/"end" = Anschlagseite bzw. Schieberichtung) und side (1/-1 = Öffnungsrichtung),
  *     gleiche Rechenregel wie bei Türen; fehlen die Werte: Anschlag "start", Öffnung zum Rauminneren
+ *   - Fenster mit Rolladen (hasRolladen): rolladenPos = Schließgrad in % (0 = komplett offen, 100 = komplett geschlossen,
+ *     dazwischen = halb offen); fehlt der Wert: komplett offen
  *   - Elektrogeräte (inkl. Lampen): state.on, optional state.brightness (0-100) -> leuchtender Schein
  *   - Diese Werte stellt der Editor von Hand ein und speichert sie im Projekt.
  *   - Live-Zustände (z. B. von Shelly-Sensoren) kommen über window.SmartHomeLiveState und überlagern die gespeicherten
  *     Werte nur bei der Anzeige (werden nicht im Projekt gespeichert):
  *         SmartHomeLiveState.set("<Element-ID>", { isOpen: true })              // Tür/Fenster
+ *         SmartHomeLiveState.set("<Element-ID>", { rolladen: 40 })              // Rolladen: 0 = offen ... 100 = geschlossen
  *         SmartHomeLiveState.set("<Element-ID>", { on: true, brightness: 60 })  // Lampe/Gerät
+ *         SmartHomeLiveState.unset("<Element-ID>", ["rolladen"])                // nur diese Werte entfernen
  *         SmartHomeLiveState.clear("<Element-ID>")  /  .clear()  (alle)
  *   - Editor und Ansicht zeichnen sich bei jeder Änderung automatisch neu.
  *
@@ -47,6 +51,7 @@
     const DOOR_ARC_TYPES = new Set(['zimmertuer', 'haustuer', 'terrassentuer', 'gartentor']);
     const OPEN_COLOR = '#ffa94d';         // Fenster: offen (geschlossen: blau)
     const WINDOW_BLUE = '#4aa3ff';
+    const SHUTTER_COLOR = '#d9a066';
 
     // Symbole/Formen der Raumobjekte (Schlüssel = Objekttyp). Die Tabellen entstehen aus demselben Katalog wie im Editor.
     const OBJ_ICON = { sofa: '🛋️', sessel: '💺', couchtisch: '☕', lowboard: '📺', regal: '📚', sideboard: '🗄️', vitrine: '🏺', teppich: '▭', tisch: '🍽️', esstisch: '🍽️', rundtisch: '⭕', stuhl: '🪑', bank: '🪑', barhocker: '🪑', kuechenmodul: '🍳', kuecheninsel: '🍳', spuele: '🚰', bett: '🛏️', einzelbett: '🛏️', kinderbett: '🛏️', nachttisch: '🔲', schrank: '🗄️', kleiderschrank: '🚪', kommode: '🗄️', schreibtisch: '🖥️', buerostuhl: '💺', aktenschrank: '🗄️', garderobe: '🧥', schuhschrank: '👟', badewanne: '🛁', dusche: '🚿', waschbecken: '🚰', toilette: '🚽', treppe: '🪜', kamin: '🔥', klavier: '🎹', kuehlschrank: '🧊', gefrierschrank: '❄️', herd: '🔥', backofen: '♨️', mikrowelle: '🍲', geschirrspueler: '🍽️', dunstabzug: '💨', kaffeemaschine: '☕', wasserkocher: '♨️', waschmaschine: '🧺', trockner: '🌀', saugroboter: '🤖', luftreiniger: '🌬️', luftentfeuchter: '💧', ventilator: '🌀', klimaanlage: '❄️', heizkoerper: '♨️', heizluefter: '🔥', boiler: '🚿', fernseher: '📺', beamer: '📽️', soundbar: '🔊', lautsprecher: '🔈', spielkonsole: '🎮', pc: '🖥️', monitor: '🖥️', drucker: '🖨️', router: '📶', steckdose: '🔌', lichtschalter: '🔘', thermostat: '🌡️', wallbox: '🔋', kamera: '📷', bewegungsmelder: '👁️', rauchmelder: '🚨', tuerklingel: '🔔', lampe_decke: '💡', lampe_pendel: '🏮', lampe_kronleuchter: '🕯️', lampe_spot: '◉', lampe_schiene: '🔦', lampe_steh: '💡', lampe_tisch: '💡', lampe_schreibtisch: '🔆', lampe_nachttisch: '💡', lampe_wand: '🔆', lampe_led: '▰', lampe_roehre: '▭', smartcontainer: '📦', smartbox: '🔲', platzhalter: '💠', pflanze: '🌿', markise: '⛱️', gartenmoebel: '🪑', zaun: '▦' };
@@ -82,6 +87,10 @@
             if (patch.brightness !== undefined && patch.brightness !== null && Number.isFinite(Number(patch.brightness))) {
                 o.brightness = clamp(Number(patch.brightness), 0, 100);
             }
+            // Rolladen: Schließgrad in % (0 = komplett offen, 100 = komplett geschlossen, dazwischen halb offen)
+            if (patch.rolladen !== undefined && patch.rolladen !== null && patch.rolladen !== '' && Number.isFinite(Number(patch.rolladen))) {
+                o.rolladen = clamp(Number(patch.rolladen), 0, 100);
+            }
             return o;
         };
         return {
@@ -95,6 +104,14 @@
                 return true;
             },
             get(id) { return store[sid(id)] || null; },
+            // nur die angegebenen Werte (z. B. ["rolladen"]) eines Elements entfernen
+            unset(id, keys) {
+                const key = sid(id), cur = store[key];
+                if (!cur) return;
+                (Array.isArray(keys) ? keys : [keys]).forEach(k => { delete cur[k]; });
+                if (!Object.keys(cur).length) delete store[key];
+                notify(key);
+            },
             // ohne Argument: alle Live-Werte entfernen
             clear(id) {
                 if (id === undefined) {
@@ -128,6 +145,13 @@
                 if (l && typeof l.brightness === 'number') return l.brightness;
                 const b = Number(o && o.state && o.state.brightness);
                 return Number.isFinite(b) ? clamp(b, 0, 100) : null;
+            },
+            // Schließgrad des Rolladens in % (Live-Wert, sonst gespeichert, sonst 0 = offen)
+            rolladen(o) {
+                const l = o && o.id ? store[sid(o.id)] : null;
+                if (l && typeof l.rolladen === 'number') return l.rolladen;
+                const v = Number(o && o.rolladenPos);
+                return Number.isFinite(v) ? clamp(v, 0, 100) : 0;
             }
         };
     })();
@@ -442,10 +466,13 @@
     // Zustandszähler eines Raums (für Info-Leiste und describe())
     function roomStates(room) {
         const devices = room.scenery.filter(o => o.kind === 'device');
+        const shutters = room.windows.filter(w => w.item.hasRolladen).map(w => LiveState.rolladen(w.item));
         return {
             devicesOn: devices.filter(o => LiveState.isOn(o)).length,
             windowsOpen: room.windows.filter(w => LiveState.isOpen(w.item)).length,
-            doorsOpen: room.doors.filter(d => sid(d.item.type) !== 'durchgang' && LiveState.isOpen(d.item)).length
+            doorsOpen: room.doors.filter(d => sid(d.item.type) !== 'durchgang' && LiveState.isOpen(d.item)).length,
+            shuttersClosed: shutters.filter(p => p >= 100).length,
+            shuttersHalf: shutters.filter(p => p > 0 && p < 100).length
         };
     }
 
@@ -453,7 +480,7 @@
     // View
     // ------------------------------------------------------------------
     const View = {
-        version: '1.5',
+        version: '1.6',
 
         // öffentlicher Zustand
         activeFloor: null,
@@ -536,6 +563,8 @@
                 geraeteAn: st.reduce((s, x) => s + x.devicesOn, 0),
                 fensterOffen: st.reduce((s, x) => s + x.windowsOpen, 0),
                 tuerenOffen: st.reduce((s, x) => s + x.doorsOpen, 0),
+                rolladenGeschlossen: st.reduce((s, x) => s + x.shuttersClosed, 0),
+                rolladenHalbOffen: st.reduce((s, x) => s + x.shuttersHalf, 0),
                 aktiveEtage: this.activeFloor, aktiverRaum: this.activeRoom
             };
         },
@@ -711,7 +740,7 @@
                 r.scenery.forEach(o => this._drawObject(c, S, cam.k, o, a, false));
             });
 
-            // 2) Wände (mit Lücken für Türen)
+            // 2) Wände (mit Lücken für Türen und Fenster)
             rooms.forEach(r => {
                 const active = r.id === this.activeRoom;
                 c.globalAlpha = hasActive && !active ? 0.45 : 1;
@@ -723,6 +752,12 @@
                         if (d.wall !== wi || d.roof) return;
                         const half = (d.width / 2) / wl.len;
                         gaps.push([Math.max(0, d.t - half), Math.min(1, d.t + half)]);
+                    });
+                    // Fenster (außer Dachfenster) unterbrechen die Wand; der Fensterrahmen schließt die Lücke optisch
+                    r.windows.forEach(wd => {
+                        if (wd.wall !== wi || sid(wd.item.type) === 'dachfenster') return;
+                        const half = (wd.width / 2) / wl.len;
+                        gaps.push([Math.max(0, wd.t - half), Math.min(1, wd.t + half)]);
                     });
                     gaps.sort((a, b) => a[0] - b[0]);
                     let pos = 0;
@@ -738,7 +773,7 @@
                 c.globalAlpha = 1;
             });
 
-            // 3) Fenster (je Typ, Zustand, Anschlag und Öffnungsrichtung)
+            // 3) Fenster (je Typ, Zustand, Anschlag, Öffnungsrichtung und Rolladen)
             rooms.forEach(r => {
                 c.globalAlpha = hasActive && r.id !== this.activeRoom ? 0.45 : 1;
                 r.windows.forEach(wd => this._drawWindow(c, S, cam.k, wd, wallW, r));
@@ -852,11 +887,12 @@
         },
 
         // Fenster je Typ, Zustand, Anschlag und Öffnungsrichtung (gleiche Regeln wie im Editor).
+        // Ein Fenster ist eine Lücke in der Wand: Rahmen (zwei Linien in Wandstärke + Abschlüsse) und Glaslinie ersetzen die Wand.
         // Geschlossen = blau, Öffnungsrichtung nur blass angedeutet; offen = orange.
         //   Fenster / Rund: Drehflügel am Anschlag (hinge), schwingt zur Seite o
         //   Doppelfenster: zwei Flügel mit je einem Viertelkreis, schwingen zur Seite o;  Kippfenster: kippt zur Seite o
         //   Schiebefenster: beweglicher Flügel schiebt zum Ende hinge, Laufschiene = Seite o;  Dachfenster: Klappe zur Seite o
-        // Rolladen als gestrichelte Linie außen; beim geöffneten Schiebefenster nur über den Bereich der geschlossenen Flügel.
+        // Rolladen (außen): offen = blass gestrichelt, geschlossen = durchgehend, halb offen = anteilig durchgehend.
         _drawWindow(c, S, k, wd, wallW, room) {
             const it = wd.item, type = sid(it.type);
             const open = LiveState.isOpen(it);
@@ -887,36 +923,43 @@
                 c.beginPath(); c.arc(P[0], P[1], r, a0, a1, dA < 0); c.stroke(); c.restore();
             };
             const dot = P => { c.save(); c.fillStyle = COL; c.globalAlpha *= 0.9; c.beginPath(); c.arc(P[0], P[1], Math.max(2, wallW * 0.5), 0, Math.PI * 2); c.fill(); c.restore(); };
-            const thin = Math.max(1.2, wallW * 0.3);
             const sash = Math.max(2, wallW * 0.6);
             const FAINT = 0.32, DASH = [4, 3];
+            const fo = Math.max(2.5, wallW * 0.7);                  // Rahmenlinien: Abstand zur Wandmitte
+            const fw = Math.max(1.2, wallW * 0.3);                  // Rahmenstärke
+            const frame = () => {
+                const a1 = at(A, g.p, fo), a2 = at(A, g.p, -fo), b1 = at(B, g.p, fo), b2 = at(B, g.p, -fo);
+                line(a1, b1, fw); line(a2, b2, fw); line(a1, a2, fw); line(b1, b2, fw);
+            };
 
             c.save();
             if (type === 'fenster_doppelt') {
                 const wing = L / 2;
                 const tA = { x: wd.tx, y: wd.ty }, tB = { x: -wd.tx, y: -wd.ty };
+                frame();
                 if (open) {
-                    line(A, B, thin, COL, 0.6);
                     line(A, at(A, o, wing), sash); line(B, at(B, o, wing), sash);
                     arc(A, wing, tA, o, 0.5); arc(B, wing, tB, o, 0.5);
                 } else {
-                    const d = Math.max(1.5, wallW * 0.35);
-                    line(at(A, g.p, d), at(B, g.p, d), Math.max(1.5, wallW * 0.5));
-                    line(at(A, g.p, -d), at(B, g.p, -d), Math.max(1.5, wallW * 0.5));
-                    line(at(C, g.p, d * 1.6), at(C, g.p, -d * 1.6), 1.5);
+                    const d = Math.max(0.9, fo * 0.32);
+                    line(at(A, g.p, d), at(B, g.p, d), Math.max(1, fw * 0.8));      // Doppelverglasung
+                    line(at(A, g.p, -d), at(B, g.p, -d), Math.max(1, fw * 0.8));
+                    line(at(C, g.p, fo), at(C, g.p, -fo), fw);                      // Mittelsteg
                     line(A, at(A, o, wing), 1.2, COL, FAINT, DASH); line(B, at(B, o, wing), 1.2, COL, FAINT, DASH);
                     arc(A, wing, tA, o, FAINT); arc(B, wing, tB, o, FAINT);
                     dot(A); dot(B);
                 }
             } else if (type === 'fenster_kipp') {
-                line(A, B, wallW + 1);
+                frame();
+                line(A, B, Math.max(1, fw * 0.9));                                  // Glas
                 const apex = at(C, o, open ? Math.max(12, 22 * k) : Math.max(6, 12 * k));
                 line(A, apex, open ? 1.8 : 1.3, COL, open ? 1 : 0.9);
                 line(B, apex, open ? 1.8 : 1.3, COL, open ? 1 : 0.9);
             } else if (type === 'fenster_schiebe') {
-                const ov = 0.08 * L, lane = Math.max(1.5, wallW * 0.5);
+                const ov = 0.08 * L, lane = Math.max(1, fo * 0.4);
                 const P = s => at(H, n, s);
-                const lw = Math.max(2, wallW * 0.6);
+                const lw = Math.max(1.6, wallW * 0.45);
+                frame();
                 line(at(P(0), o, -lane), at(P(L / 2 + ov), o, -lane), lw);                 // fester Flügel am Anschlag-Ende
                 if (open) {
                     line(at(P(0), o, lane), at(P(L / 2 + ov), o, lane), lw);               // beweglicher Flügel über dem festen
@@ -932,6 +975,7 @@
                 }
             } else if (type === 'fenster_rund') {
                 const r = Math.max(4, hw * k);
+                line(at(A, g.p, fo), at(A, g.p, -fo), fw); line(at(B, g.p, fo), at(B, g.p, -fo), fw);   // Wandenden am Kreis
                 c.save(); c.strokeStyle = COL; c.lineWidth = Math.max(2, wallW * 0.7);
                 c.beginPath(); c.arc(C[0], C[1], r, 0, Math.PI * 2); c.stroke();
                 c.lineWidth = 1; c.globalAlpha *= 0.6;
@@ -953,26 +997,33 @@
             } else {
                 // Drehflügel (Fenster)
                 const tip = at(H, o, L);
+                frame();
                 if (open) {
-                    line(A, B, thin, COL, 0.6);
                     line(H, tip, sash);
                     arc(H, L, n, o, 0.5);
                 } else {
-                    line(A, B, wallW + 1);
-                    line(A, B, Math.max(1, wallW / 3), '#d6ebff');
+                    line(A, B, Math.max(1, fw * 0.9));                                      // Glas
                     line(H, tip, 1.2, COL, FAINT, DASH);                                     // Öffnungsrichtung nur angedeutet
                     arc(H, L, n, o, FAINT);
                     dot(H);                                                                  // Anschlagseite
                 }
             }
 
+            // Rolladen (außen): Schließgrad 0 = komplett offen, 100 = komplett geschlossen, dazwischen halb offen
             if (it.hasRolladen) {
-                // Geöffnetes Schiebefenster: Rolladen nur über den Bereich der übereinander geschobenen (geschlossenen) Flügel
-                let r0 = 0, r1 = 1;
-                if (type === 'fenster_schiebe' && open) { const fr = 0.5 + 0.08; if (g.endH) r0 = 1 - fr; else r1 = fr; }
-                const RA = [A[0] + (B[0] - A[0]) * r0, A[1] + (B[1] - A[1]) * r0], RB = [A[0] + (B[0] - A[0]) * r1, A[1] + (B[1] - A[1]) * r1];
+                const pos = LiveState.rolladen(it);
                 const d = Math.max(6, 8 * k);
-                line([RA[0] - nxI * d, RA[1] - nyI * d], [RB[0] - nxI * d, RB[1] - nyI * d], 2.5, '#d9a066', undefined, [5, 3]);
+                const R0 = [A[0] - nxI * d, A[1] - nyI * d], R1 = [B[0] - nxI * d, B[1] - nyI * d];
+                const lwS = Math.max(2.4, wallW * 0.65);
+                if (pos >= 100) {
+                    line(R0, R1, lwS, SHUTTER_COLOR);
+                } else if (pos <= 0) {
+                    line(R0, R1, 1.4, SHUTTER_COLOR, 0.4, [5, 3]);
+                } else {
+                    const mid = [R0[0] + (R1[0] - R0[0]) * pos / 100, R0[1] + (R1[1] - R0[1]) * pos / 100];
+                    line(R0, mid, lwS, SHUTTER_COLOR);
+                    line(mid, R1, 1.4, SHUTTER_COLOR, 0.4, [5, 3]);
+                }
             }
             c.restore();
         },
@@ -1313,6 +1364,8 @@
             if (st.devicesOn) parts.push(st.devicesOn + ' ' + (st.devicesOn === 1 ? 'Gerät' : 'Geräte') + ' an');
             if (st.windowsOpen) parts.push(st.windowsOpen + ' Fenster offen');
             if (st.doorsOpen) parts.push(st.doorsOpen + ' ' + (st.doorsOpen === 1 ? 'Tür' : 'Türen') + ' offen');
+            if (st.shuttersClosed) parts.push(st.shuttersClosed + ' Rolladen geschlossen');
+            if (st.shuttersHalf) parts.push(st.shuttersHalf + ' Rolladen halb offen');
             if (parts.length) info += ' · ' + parts.join(', ');
             bar.appendChild(make('span', 'shv-info', info));
 
