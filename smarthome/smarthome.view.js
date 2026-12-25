@@ -48,21 +48,9 @@
     const OPEN_COLOR = '#ffa94d';         // Fenster: offen (geschlossen: blau)
     const WINDOW_BLUE = '#4aa3ff';
 
-    // Symbole/Formen der Raumobjekte (Schlüssel = Objekttyp, entspricht dem Katalog im Editor)
-    const OBJ_ICON = {
-        sofa: '🛋️', tisch: '🍽️', bett: '🛏️', schrank: '🗄️', kuechenmodul: '🍳',
-        kuehlschrank: '🧊', herd: '🔥', waschmaschine: '🧺', fernseher: '📺',
-        lampe_decke: '💡', lampe_pendel: '🏮', lampe_kronleuchter: '🕯️', lampe_spot: '◉', lampe_schiene: '🔦',
-        lampe_steh: '💡', lampe_tisch: '💡', lampe_schreibtisch: '🔆', lampe_nachttisch: '💡',
-        lampe_wand: '🔆', lampe_led: '▰', lampe_roehre: '▭',
-        smartcontainer: '📦', smartbox: '🔲', platzhalter: '💠',
-        pflanze: '🌿', markise: '⛱️', gartenmoebel: '🪑', zaun: '▦'
-    };
-    const OBJ_CIRCLE = {
-        smartcontainer: 1, platzhalter: 1, pflanze: 1,
-        lampe_decke: 1, lampe_pendel: 1, lampe_kronleuchter: 1, lampe_spot: 1,
-        lampe_steh: 1, lampe_tisch: 1, lampe_schreibtisch: 1, lampe_nachttisch: 1
-    };
+    // Symbole/Formen der Raumobjekte (Schlüssel = Objekttyp). Die Tabellen entstehen aus demselben Katalog wie im Editor.
+    const OBJ_ICON = { sofa: '🛋️', sessel: '💺', couchtisch: '☕', lowboard: '📺', regal: '📚', sideboard: '🗄️', vitrine: '🏺', teppich: '▭', tisch: '🍽️', esstisch: '🍽️', rundtisch: '⭕', stuhl: '🪑', bank: '🪑', barhocker: '🪑', kuechenmodul: '🍳', kuecheninsel: '🍳', spuele: '🚰', bett: '🛏️', einzelbett: '🛏️', kinderbett: '🛏️', nachttisch: '🔲', schrank: '🗄️', kleiderschrank: '🚪', kommode: '🗄️', schreibtisch: '🖥️', buerostuhl: '💺', aktenschrank: '🗄️', garderobe: '🧥', schuhschrank: '👟', badewanne: '🛁', dusche: '🚿', waschbecken: '🚰', toilette: '🚽', treppe: '🪜', kamin: '🔥', klavier: '🎹', kuehlschrank: '🧊', gefrierschrank: '❄️', herd: '🔥', backofen: '♨️', mikrowelle: '🍲', geschirrspueler: '🍽️', dunstabzug: '💨', kaffeemaschine: '☕', wasserkocher: '♨️', waschmaschine: '🧺', trockner: '🌀', saugroboter: '🤖', luftreiniger: '🌬️', luftentfeuchter: '💧', ventilator: '🌀', klimaanlage: '❄️', heizkoerper: '♨️', heizluefter: '🔥', boiler: '🚿', fernseher: '📺', beamer: '📽️', soundbar: '🔊', lautsprecher: '🔈', spielkonsole: '🎮', pc: '🖥️', monitor: '🖥️', drucker: '🖨️', router: '📶', steckdose: '🔌', lichtschalter: '🔘', thermostat: '🌡️', wallbox: '🔋', kamera: '📷', bewegungsmelder: '👁️', rauchmelder: '🚨', tuerklingel: '🔔', lampe_decke: '💡', lampe_pendel: '🏮', lampe_kronleuchter: '🕯️', lampe_spot: '◉', lampe_schiene: '🔦', lampe_steh: '💡', lampe_tisch: '💡', lampe_schreibtisch: '🔆', lampe_nachttisch: '💡', lampe_wand: '🔆', lampe_led: '▰', lampe_roehre: '▭', smartcontainer: '📦', smartbox: '🔲', platzhalter: '💠', pflanze: '🌿', markise: '⛱️', gartenmoebel: '🪑', zaun: '▦' };
+    const OBJ_CIRCLE = { rundtisch: 1, barhocker: 1, buerostuhl: 1, kaffeemaschine: 1, wasserkocher: 1, saugroboter: 1, luftreiniger: 1, ventilator: 1, boiler: 1, lautsprecher: 1, steckdose: 1, lichtschalter: 1, thermostat: 1, kamera: 1, bewegungsmelder: 1, rauchmelder: 1, tuerklingel: 1, lampe_decke: 1, lampe_pendel: 1, lampe_kronleuchter: 1, lampe_spot: 1, lampe_steh: 1, lampe_tisch: 1, lampe_schreibtisch: 1, lampe_nachttisch: 1, smartcontainer: 1, platzhalter: 1, pflanze: 1 };
     const OBJ_DASHED = { platzhalter: 1 };
     const OBJ_COLOR = { furniture: '#8aafc0', device: '#c8b28b', garden: '#83b68a', smart: '#f0c66e' };
     const LAMP_COLOR = '#ffd76a';
@@ -465,7 +453,7 @@
     // View
     // ------------------------------------------------------------------
     const View = {
-        version: '1.4',
+        version: '1.5',
 
         // öffentlicher Zustand
         activeFloor: null,
@@ -866,9 +854,9 @@
         // Fenster je Typ, Zustand, Anschlag und Öffnungsrichtung (gleiche Regeln wie im Editor).
         // Geschlossen = blau, Öffnungsrichtung nur blass angedeutet; offen = orange.
         //   Fenster / Rund: Drehflügel am Anschlag (hinge), schwingt zur Seite o
-        //   Doppelfenster: beide Flügel schwingen zur Seite o;  Kippfenster: kippt zur Seite o
+        //   Doppelfenster: zwei Flügel mit je einem Viertelkreis, schwingen zur Seite o;  Kippfenster: kippt zur Seite o
         //   Schiebefenster: beweglicher Flügel schiebt zum Ende hinge, Laufschiene = Seite o;  Dachfenster: Klappe zur Seite o
-        // Rolladen als gestrichelte Linie außen.
+        // Rolladen als gestrichelte Linie außen; beim geöffneten Schiebefenster nur über den Bereich der geschlossenen Flügel.
         _drawWindow(c, S, k, wd, wallW, room) {
             const it = wd.item, type = sid(it.type);
             const open = LiveState.isOpen(it);
@@ -906,15 +894,19 @@
             c.save();
             if (type === 'fenster_doppelt') {
                 const wing = L / 2;
+                const tA = { x: wd.tx, y: wd.ty }, tB = { x: -wd.tx, y: -wd.ty };
                 if (open) {
                     line(A, B, thin, COL, 0.6);
                     line(A, at(A, o, wing), sash); line(B, at(B, o, wing), sash);
+                    arc(A, wing, tA, o, 0.5); arc(B, wing, tB, o, 0.5);
                 } else {
                     const d = Math.max(1.5, wallW * 0.35);
                     line(at(A, g.p, d), at(B, g.p, d), Math.max(1.5, wallW * 0.5));
                     line(at(A, g.p, -d), at(B, g.p, -d), Math.max(1.5, wallW * 0.5));
                     line(at(C, g.p, d * 1.6), at(C, g.p, -d * 1.6), 1.5);
                     line(A, at(A, o, wing), 1.2, COL, FAINT, DASH); line(B, at(B, o, wing), 1.2, COL, FAINT, DASH);
+                    arc(A, wing, tA, o, FAINT); arc(B, wing, tB, o, FAINT);
+                    dot(A); dot(B);
                 }
             } else if (type === 'fenster_kipp') {
                 line(A, B, wallW + 1);
@@ -975,8 +967,12 @@
             }
 
             if (it.hasRolladen) {
+                // Geöffnetes Schiebefenster: Rolladen nur über den Bereich der übereinander geschobenen (geschlossenen) Flügel
+                let r0 = 0, r1 = 1;
+                if (type === 'fenster_schiebe' && open) { const fr = 0.5 + 0.08; if (g.endH) r0 = 1 - fr; else r1 = fr; }
+                const RA = [A[0] + (B[0] - A[0]) * r0, A[1] + (B[1] - A[1]) * r0], RB = [A[0] + (B[0] - A[0]) * r1, A[1] + (B[1] - A[1]) * r1];
                 const d = Math.max(6, 8 * k);
-                line([A[0] - nxI * d, A[1] - nyI * d], [B[0] - nxI * d, B[1] - nyI * d], 2.5, '#d9a066', undefined, [5, 3]);
+                line([RA[0] - nxI * d, RA[1] - nyI * d], [RB[0] - nxI * d, RB[1] - nyI * d], 2.5, '#d9a066', undefined, [5, 3]);
             }
             c.restore();
         },
