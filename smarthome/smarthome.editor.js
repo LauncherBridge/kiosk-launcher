@@ -1034,6 +1034,9 @@ function saveProject() {
 
     const key = "project_" + project.meta.id;
     localStorage.setItem(key, JSON.stringify(project));
+
+    // Undo/Redo: Änderungen gegenüber dem letzten Stand als Schritt merken
+    try { if (window.EditorHistory) window.EditorHistory.capture(); } catch (err) { console.warn("[Verlauf]", err); }
 }
 
 
@@ -1172,6 +1175,16 @@ function migrateProjectsToID() {
 
 // Projekt → Editor
 function importToEditor() {
+    // Undo/Redo: Stand des Projekts vor dem Laden merken (Normalisierungen beim Laden sind keine Benutzeränderung)
+    const __histClean = window.EditorHistory ? window.EditorHistory.isClean() : false;
+    try {
+        return __importToEditorCore();
+    } finally {
+        if (window.EditorHistory) window.EditorHistory.afterImport(__histClean);
+    }
+}
+
+function __importToEditorCore() {
     RoomDesigner._floorCacheDirty = true;
     window.hit = null;   // Auswahl gehört zum vorherigen Raum
     if (RoomDesigner.mode === "setWindowHinge") { RoomDesigner.mode = "points"; RoomDesigner._hingeWindowIndex = null; }   // Fenster-Auswahl gehört zum vorherigen Raum
@@ -1515,6 +1528,8 @@ function resolveRoomEntries(entries, table) {
 // ---------------------------------------------------------------------
 // Zustände: Türen und Fenster = isOpen (fehlt der Wert: geschlossen), Elektrogeräte = state.on
 // (optional state.brightness 0-100). Diese Werte sind der von Hand eingestellte Zustand und stehen im Projekt-JSON.
+// Rolladen (Fenster mit hasRolladen): rolladenPos = Schließgrad in % (0 = komplett offen / hochgezogen,
+// 100 = komplett geschlossen / heruntergelassen, dazwischen = halb offen). Fehlt der Wert: komplett offen.
 // Live-Werte (window.SmartHomeLiveState, definiert in smarthome.view.js; später z. B. von Shelly-Sensoren)
 // überlagern die gespeicherten Werte nur bei der Anzeige und werden nicht ins Projekt geschrieben.
 // ---------------------------------------------------------------------
@@ -1539,9 +1554,27 @@ function deviceBrightness(o) {
     return Number.isFinite(b) ? Math.max(0, Math.min(100, b)) : null;
 }
 
-function clearLiveState(id) {
+// Schließgrad des Rolladens in % (0 = offen, 100 = geschlossen); Live-Wert hat Vorrang vor dem gespeicherten
+function rolladenPos(w) {
     const l = liveStates();
-    if (l && id && typeof l.clear === "function") l.clear(id);
+    if (l && typeof l.rolladen === "function") {
+        const v = Number(l.rolladen(w));
+        if (Number.isFinite(v)) return Math.max(0, Math.min(100, v));
+    }
+    const v = Number(w && w.rolladenPos);
+    return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0;
+}
+
+function rolladenLabel(pos) {
+    return pos <= 0 ? "offen" : (pos >= 100 ? "geschlossen" : "halb offen (" + Math.round(pos) + " %)");
+}
+
+// Von Hand eingestellt: ein früherer Live-Wert gilt dann nicht mehr (keys = nur diese Werte, sonst alle des Elements)
+function clearLiveState(id, keys) {
+    const l = liveStates();
+    if (!l || !id) return;
+    if (keys && typeof l.unset === "function") l.unset(id, keys);
+    else if (typeof l.clear === "function") l.clear(id);
 }
 
 // Kopie einer Tür mit dem aktuell wirksamen Offen-Zustand (nur wenn ein Live-Wert abweicht)
@@ -2444,7 +2477,7 @@ updateEditorTitle();
             if (d.type !== "durchgang") {
                 this.addContextButton(elementIsOpen(d) ? "🔒" : "🔓", () => {
                     d.isOpen = !elementIsOpen(d);
-                    clearLiveState(d.id);
+                    clearLiveState(d.id, ["isOpen"]);
                     this.render();
                     this.saveRoom(activeRoomId);   // ⭐ Autosave
                     updateEditorTitle(); 
@@ -2517,7 +2550,7 @@ updateEditorTitle();
         const stTitle = () => elementIsOpen(w) ? "Fenster schließen" : "Fenster öffnen";
         this.addContextButton(stLabel(), () => {
             w.isOpen = !elementIsOpen(w);
-            clearLiveState(w.id);                    // von Hand gesetzt: ein früherer Live-Wert gilt nicht mehr
+            clearLiveState(w.id, ["isOpen"]);        // von Hand gesetzt: ein früherer Live-Wert gilt nicht mehr
             stBtn.textContent = stLabel();
             stBtn.title = stTitle();
             this.render();
@@ -2533,11 +2566,41 @@ updateEditorTitle();
         }, true);
         this.contextMenuEl.lastElementChild.title = windowHint(w.type) + " festlegen";
 
-        // Rolladen ein/aus
-        this.addContextButton(w.hasRolladen ? "▥" : "▢", () => {
-            w.hasRolladen = !w.hasRolladen;
-            this.render();
-        }, true);
+        // Rolladen: ohne Rolladen hinzufügen; mit Rolladen den Zustand wechseln (offen -> halb offen -> geschlossen) oder entfernen
+        if (!w.hasRolladen) {
+            this.addContextButton("▢", () => {
+                w.hasRolladen = true;
+                w.rolladenPos = 0;
+                this.render();
+                this.saveRoom(activeRoomId);
+                updateEditorTitle();
+            }, true);
+            this.contextMenuEl.lastElementChild.title = "Rolladen hinzufügen";
+        } else {
+            const rGlyph = () => { const p = rolladenPos(w); return p <= 0 ? "▭" : (p >= 100 ? "▦" : "▤"); };
+            const rTitle = () => "Rolladen: " + rolladenLabel(rolladenPos(w)) + " – klicken zum Wechseln (offen → halb offen → geschlossen)";
+            this.addContextButton(rGlyph(), () => {
+                const cur = rolladenPos(w);
+                w.rolladenPos = cur <= 0 ? 50 : (cur >= 100 ? 0 : 100);
+                clearLiveState(w.id, ["rolladen"]);
+                rBtn.textContent = rGlyph();
+                rBtn.title = rTitle();
+                this.render();
+                this.saveRoom(activeRoomId);
+                updateEditorTitle();
+            }, false);
+            const rBtn = this.contextMenuEl.lastElementChild;
+            rBtn.title = rTitle();
+            this.addContextButton("⊘", () => {
+                w.hasRolladen = false;
+                delete w.rolladenPos;
+                clearLiveState(w.id, ["rolladen"]);
+                this.render();
+                this.saveRoom(activeRoomId);
+                updateEditorTitle();
+            }, true);
+            this.contextMenuEl.lastElementChild.title = "Rolladen entfernen";
+        }
 
         this.addContextButton("＋", () => {
             w.width += 10;
@@ -3464,6 +3527,7 @@ if (this.mode === "dachluke") {
                 width: WINDOW_TYPES[wType].width,
                 height: 100,
                 hasRolladen: !!this.windowRolladen,
+                rolladenPos: 0,
                 isOpen: false,
                 hinge: "start",
                 side: this.defaultWindowSide(w.x, w.y, w.index),   // Standard: öffnet zum Rauminneren
@@ -4745,12 +4809,21 @@ generateFloorNoise() {
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 4;
 
-        for (const w of this.walls) {
-            ctx.beginPath();
-            ctx.moveTo(w.x1, w.y1);
-            ctx.lineTo(w.x2, w.y2);
-            ctx.stroke();
-        }
+        this.walls.forEach((w, wi) => {
+            const dx = w.x2 - w.x1, dy = w.y2 - w.y1;
+            const len = Math.hypot(dx, dy);
+            const gaps = len > 0 ? this.windowWallGaps(wi, w, len) : [];
+            let pos = 0;
+            const part = (t0, t1) => {
+                if (t1 - t0 < 1e-4) return;
+                ctx.beginPath();
+                ctx.moveTo(w.x1 + dx * t0, w.y1 + dy * t0);
+                ctx.lineTo(w.x1 + dx * t1, w.y1 + dy * t1);
+                ctx.stroke();
+            };
+            gaps.forEach(g => { part(pos, g[0]); pos = Math.max(pos, g[1]); });
+            part(pos, 1);
+        });
     },
 
     // --------------------------------------------------
@@ -9330,7 +9403,7 @@ Object.assign(RoomDesigner, {
         ctx.restore();
     },
 
-    // Türen, Fenster und Dachluken: Name (bzw. Typ) und Zustand auf der Raumseite des Elements
+    // Türen, Fenster und Dachluken: Name (bzw. Typ), Zustand und beim Fenster der Rolladen auf der Raumseite des Elements
     drawSelectedElementLabel() {
         const h = window.hit;
         if (!h || (h.type !== "door" && h.type !== "window") || !this.ctx) return;
@@ -9340,6 +9413,7 @@ Object.assign(RoomDesigner, {
         const base = h.type === "door" ? (DOOR_LABELS[el.type] || el.type || "Tür") : (WINDOW_TYPES[el.type]?.label || "Fenster");
         let text = el.customName || base;
         if (el.type !== "durchgang") text += " · " + (elementIsOpen(el) ? "offen" : "geschlossen");
+        if (h.type === "window" && el.hasRolladen) text += " · Rolladen " + rolladenLabel(rolladenPos(el));
 
         let nx = 0, ny = 1, off = (Number(el.width) || 60) / 2 + 14;          // Dachluke: unterhalb
         if (el.type !== "dachluke") {
@@ -9534,10 +9608,27 @@ Object.assign(RoomDesigner, {
         this.render();
     },
 
+    // Wandabschnitte (als Anteil 0..1 der Wandlänge), die von Fenstern unterbrochen sind. Dachfenster liegen im Dach
+    // und unterbrechen die Wand nicht.
+    windowWallGaps(wallIndex, wall, len) {
+        const gaps = [];
+        (this.windows || []).forEach(win => {
+            if (win.wallIndex !== wallIndex || win.type === "dachfenster") return;
+            const dx = wall.x2 - wall.x1, dy = wall.y2 - wall.y1;
+            const t = ((win.x - wall.x1) * dx + (win.y - wall.y1) * dy) / (len * len);
+            if (!Number.isFinite(t)) return;
+            const half = (Number(win.width) || 80) / 2 / len;
+            gaps.push([Math.max(0, t - half), Math.min(1, t + half)]);
+        });
+        return gaps.sort((a, b) => a[0] - b[0]);
+    },
+
     // --- Zeichnen: Fenster je Typ, Zustand, Anschlag und Öffnungsrichtung ---------
-    // tx/ty = Richtung der Wand. Geschlossen = blau (Öffnungsrichtung nur blass angedeutet); offen = orange.
+    // Ein Fenster ist eine Lücke in der Wand: Rahmen (zwei Linien in Wandstärke + Abschlüsse) und Glaslinie ersetzen die Wand.
+    // Geschlossen = blau (Öffnungsrichtung nur blass angedeutet); offen = orange.
     //   Fenster / Rund: Flügel am Anschlag; Doppelfenster: zwei Flügel mit je einem Viertelkreis; Kippfenster: Kippdreieck;
     //   Schiebefenster: beweglicher Flügel schiebt über den festen (Richtung = hinge, Laufschiene = side); Dachfenster: Klappe
+    // Rolladen (außen): offen = blass gestrichelt, geschlossen = durchgehend, halb offen = anteilig durchgehend.
     drawWindowShape(ctx, w, tx, ty) {
         const open = elementIsOpen(w);
 
@@ -9576,6 +9667,11 @@ Object.assign(RoomDesigner, {
             ctx.restore();
         };
         const FAINT = 0.32, DASH = [4, 3];
+        const FO = 3.4;                                            // Rahmenlinien: Abstand zur Wandmitte (Wand = 4 px breit)
+        const frame = () => {
+            const a1 = at(A, g.p, FO), a2 = at(A, g.p, -FO), b1 = at(B, g.p, FO), b2 = at(B, g.p, -FO);
+            seg(a1, b1, 1.6); seg(a2, b2, 1.6); seg(a1, a2, 1.6); seg(b1, b2, 1.6);
+        };
 
         ctx.save();
         ctx.lineCap = "butt";
@@ -9585,16 +9681,16 @@ Object.assign(RoomDesigner, {
                 // zwei Flügel, an den Enden angeschlagen, jeder schwingt als Viertelkreis (Radius = halbe Breite) zur Seite o
                 const wing = half;
                 const tA = { x: tx, y: ty }, tB = { x: -tx, y: -ty };           // Richtung vom jeweiligen Anschlag zur Mitte
+                frame();
                 if (open) {
-                    seg(A, B, 1.5, COL, 0.6);
                     seg(A, at(A, o, wing), 2.6);
                     seg(B, at(B, o, wing), 2.6);
                     arc(A, wing, tA, o, 0.5);
                     arc(B, wing, tB, o, 0.5);
                 } else {
-                    seg(at(A, g.p, 2.5), at(B, g.p, 2.5), 2.4);
-                    seg(at(A, g.p, -2.5), at(B, g.p, -2.5), 2.4);
-                    seg(at(C, g.p, 5), at(C, g.p, -5), 2);                              // Mittelsteg
+                    seg(at(A, g.p, 1.1), at(B, g.p, 1.1), 1.2);                    // Doppelverglasung
+                    seg(at(A, g.p, -1.1), at(B, g.p, -1.1), 1.2);
+                    seg(at(C, g.p, FO), at(C, g.p, -FO), 1.6);                      // Mittelsteg
                     seg(A, at(A, o, wing), 1.2, COL, FAINT, DASH);
                     seg(B, at(B, o, wing), 1.2, COL, FAINT, DASH);
                     arc(A, wing, tA, o, FAINT);
@@ -9604,8 +9700,9 @@ Object.assign(RoomDesigner, {
                 break;
             }
             case "fenster_kipp": {
-                seg(A, B, 4);
-                const apex = at(C, o, open ? 22 : 12);                                  // gekippt: Dreieck deutlich größer
+                frame();
+                seg(A, B, 1.4);                                                      // Glas
+                const apex = at(C, o, open ? 22 : 12);                              // gekippt: Dreieck deutlich größer
                 seg(A, apex, open ? 2 : 1.4, COL, open ? 1 : 0.9);
                 seg(B, apex, open ? 2 : 1.4, COL, open ? 1 : 0.9);
                 break;
@@ -9614,12 +9711,13 @@ Object.assign(RoomDesigner, {
                 // Anschlag (hinge) = Ende, zu dem der bewegliche Flügel schiebt; Laufschiene des beweglichen Flügels = Seite o
                 const ov = 0.08 * L;
                 const P = s => at(H, n, s);
-                const lane = 3;
-                seg(at(P(0), o, -lane), at(P(L / 2 + ov), o, -lane), 3);                // fester Flügel (am Anschlag-Ende)
+                const lane = 1.4;
+                frame();
+                seg(at(P(0), o, -lane), at(P(L / 2 + ov), o, -lane), 2.2);              // fester Flügel (am Anschlag-Ende)
                 if (open) {
-                    seg(at(P(0), o, lane), at(P(L / 2 + ov), o, lane), 3);              // beweglicher Flügel über dem festen
+                    seg(at(P(0), o, lane), at(P(L / 2 + ov), o, lane), 2.2);            // beweglicher Flügel über dem festen
                 } else {
-                    seg(at(P(L / 2 - ov), o, lane), at(P(L), o, lane), 3);              // beweglicher Flügel schließt die freie Hälfte
+                    seg(at(P(L / 2 - ov), o, lane), at(P(L), o, lane), 2.2);            // beweglicher Flügel schließt die freie Hälfte
                     // Pfeil: Schieberichtung (blass)
                     const a0 = at(P(L * 0.78), o, lane + 7), a1 = at(P(L * 0.3), o, lane + 7);
                     seg(a0, a1, 1.2, COL, 0.45);
@@ -9632,6 +9730,9 @@ Object.assign(RoomDesigner, {
                 break;
             }
             case "fenster_rund": {
+                // Wandenden am Kreis abschließen
+                seg(at(A, g.p, FO), at(A, g.p, -FO), 1.6);
+                seg(at(B, g.p, FO), at(B, g.p, -FO), 1.6);
                 ctx.save();
                 ctx.strokeStyle = COL;
                 ctx.lineWidth = 3;
@@ -9664,12 +9765,12 @@ Object.assign(RoomDesigner, {
             default: {
                 // Drehflügel (Fenster)
                 const tip = at(H, o, L);
+                frame();
                 if (open) {
-                    seg(A, B, 1.5, COL, 0.6);                                           // Rahmen
                     seg(H, tip, 2.8);                                                    // Flügel am Anschlag
                     arc(H, L, n, o, 0.5);
                 } else {
-                    seg(A, B, 4);
+                    seg(A, B, 1.4);                                                      // Glas
                     seg(H, tip, 1.2, COL, FAINT, DASH);                                  // Öffnungsrichtung nur angedeutet
                     arc(H, L, n, o, FAINT);
                     dot(H);                                                              // Anschlagseite
@@ -9677,19 +9778,21 @@ Object.assign(RoomDesigner, {
             }
         }
 
-        // Rolladen: gestrichelte Linie an der Außenseite. Beim geöffneten Schiebefenster nur über den Bereich der
-        // übereinander geschobenen (geschlossenen) Flügel, nicht über die freie Öffnung.
+        // Rolladen (außen): Schließgrad 0 = komplett offen, 100 = komplett geschlossen, dazwischen halb offen.
+        // Beim Schiebefenster immer über die gesamte Länge eines geschlossenen Fensters.
         if (w.hasRolladen) {
-            let r0 = 0, r1 = 1;
-            if (w.type === "fenster_schiebe" && open) {
-                const fr = 0.5 + 0.08;
-                if (g.hinge === "end") r0 = 1 - fr; else r1 = fr;
+            const pos = rolladenPos(w);
+            const RC = "#d9a066";
+            const R0 = { x: A.x - nx * 8, y: A.y - ny * 8 }, R1 = { x: B.x - nx * 8, y: B.y - ny * 8 };
+            if (pos >= 100) {
+                seg(R0, R1, 3.2, RC);
+            } else if (pos <= 0) {
+                seg(R0, R1, 1.4, RC, 0.4, [5, 3]);
+            } else {
+                const m = { x: R0.x + (R1.x - R0.x) * pos / 100, y: R0.y + (R1.y - R0.y) * pos / 100 };
+                seg(R0, m, 3.2, RC);
+                seg(m, R1, 1.4, RC, 0.4, [5, 3]);
             }
-            const RA = { x: A.x + (B.x - A.x) * r0, y: A.y + (B.y - A.y) * r0 };
-            const RB = { x: A.x + (B.x - A.x) * r1, y: A.y + (B.y - A.y) * r1 };
-            ctx.setLineDash([5, 3]);
-            seg({ x: RA.x - nx * 8, y: RA.y - ny * 8 }, { x: RB.x - nx * 8, y: RB.y - ny * 8 }, 2.5, "#d9a066");
-            ctx.setLineDash([]);
         }
 
         ctx.restore();
@@ -10651,6 +10754,7 @@ function clampRoomObjectSize(v) {
     return Math.max(8, Math.min(600, v));
 }
 
+
 // Design-Änderungen (Farbe, Linienstärke ...) im Designer-Panel speichern den aktiven Raum nicht selbst.
 // Mit dem Speichern gelangen sie auch an die Gegenseite einer verschmolzenen Tür.
 (function () {
@@ -10675,10 +10779,12 @@ function clampRoomObjectSize(v) {
     }
 })();
 
-// Das Kontextmenü des Editors darf außerhalb des Editors nie sichtbar sein (auch nicht, wenn der Editor mit offenem Menü geschlossen wird)
+// Das Kontextmenü des Editors darf außerhalb des Editors nie sichtbar sein (auch nicht, wenn der Editor mit offenem Menü geschlossen wird);
+// deaktivierte Undo/Redo-Knöpfe werden gedämpft dargestellt
 (function () {
     const st = document.createElement("style");
-    st.textContent = "body:not(.editor-mode) #rd-context-menu{display:none!important}";
+    st.textContent = "body:not(.editor-mode) #rd-context-menu{display:none!important}" +
+        "#editor-titlebar-right button:disabled{opacity:.35;cursor:default;pointer-events:none}";
     document.head.appendChild(st);
 })();
 
@@ -10829,3 +10935,278 @@ document.addEventListener("keydown", e => {
     if (RoomDesigner.mode === "setWindowHinge") RoomDesigner.cancelWindowHingeSetting();
     RoomDesigner.cancelPlacementModes();
 });
+
+
+// ============================================================================
+// Undo / Redo
+// ----------------------------------------------------------------------------
+// Der Verlauf merkt sich ganze Projektstände. Er meldet sich bei JEDEM Speichern des Projekts (saveProject) und prüft
+// selbst, ob sich gegenüber dem letzten Stand etwas Sichtbares geändert hat (Zahlen auf 0,01 gerundet, leere Felder
+// und null zählen nicht). So werden alle bisherigen und künftigen Bearbeitungen automatisch erfasst.
+//  - bis zu 50 Schritte (und höchstens ca. 30 MB), ältere fallen weg
+//  - Änderungen, die innerhalb von 250 ms im selben Raum erfolgen, bilden einen Schritt
+//  - Undo/Redo betrifft das gesamte Projekt; jeder Schritt merkt sich den Raum, in dem die Änderung stattfand
+//  - liegt dieser Raum nicht in der Anzeige, wird vorher gefragt; bei Ja wird zum Raum gesprungen
+//  - Ausnahme: In der Etagenansicht wird ohne Rückfrage zu einem Raum derselben (angezeigten) Etage gewechselt
+// ============================================================================
+window.EditorHistory = {
+    MAX_STEPS: 50,
+    MAX_CHARS: 30000000,
+    COALESCE_MS: 250,
+
+    states: [],      // vollständige Projektstände (JSON); states[index] = aktueller Stand
+    keys: [],        // Vergleichsschlüssel je Stand (normalisiert)
+    rooms: [],       // Raum-IDs je Stand
+    metas: [],       // metas[i] beschreibt den Schritt zwischen states[i] und states[i+1]
+    index: -1,
+    pid: null,
+    applying: false,
+
+    _hash(str) {
+        let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+        for (let i = 0; i < str.length; i++) {
+            const ch = str.charCodeAt(i);
+            h1 = Math.imul(h1 ^ ch, 2654435761);
+            h2 = Math.imul(h2 ^ ch, 1597334677);
+        }
+        h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+        h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+        return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+    },
+
+    _norm(k, v) {
+        if (v === null) return undefined;
+        if (Array.isArray(v) && v.length === 0) return undefined;
+        if (typeof v === "number") return Math.round(v * 100) / 100;
+        return v;
+    },
+
+    // Projekt ohne reine Anzeigedaten (ui) und ohne Änderungszeit
+    _copy() {
+        const c = {};
+        Object.keys(project).forEach(k => { if (k !== "ui") c[k] = project[k]; });
+        if (project.meta) c.meta = Object.assign({}, project.meta, { modified: 0 });
+        return c;
+    },
+
+    snapshot() { return JSON.stringify(this._copy()); },
+
+    keyOf() {
+        const str = JSON.stringify(this._copy(), (k, v) => this._norm(k, v));
+        return this._hash(str) + ":" + str.length;
+    },
+
+    roomIds() { return Object.keys(project.rooms || {}).map(String); },
+
+    ensure() {
+        if (!project?.meta?.id) return false;
+        if (this.pid !== project.meta.id || this.index < 0) this.reset();
+        return true;
+    },
+
+    reset() {
+        const s = this.snapshot();
+        this.states = [s];
+        this.keys = [this.keyOf()];
+        this.rooms = [this.roomIds()];
+        this.metas = [];
+        this.index = 0;
+        this.pid = project?.meta?.id ?? null;
+        this.updateButtons();
+    },
+
+    isClean() {
+        return !!project?.meta?.id && this.pid === project.meta.id && this.index >= 0 && this.keyOf() === this.keys[this.index];
+    },
+
+    // Aktuellen Stand als neuen Ausgangspunkt übernehmen (ohne Schritt)
+    rebase() {
+        if (this.index < 0) return;
+        this.states[this.index] = this.snapshot();
+        this.keys[this.index] = this.keyOf();
+        this.rooms[this.index] = this.roomIds();
+    },
+
+    // Wird bei jedem saveProject() aufgerufen
+    capture() {
+        if (this.applying) return;
+        if (!project?.meta?.id) return;
+        if (this.pid !== project.meta.id || this.index < 0) { this.reset(); return; }
+
+        const key = this.keyOf();
+        if (key === this.keys[this.index]) return;           // nichts Sichtbares geändert (z. B. nur Normalisierung)
+
+        const now = this.snapshot();
+        const t = Date.now();
+        const prevRooms = this.rooms[this.index], nowRooms = this.roomIds();
+        const deleted = prevRooms.find(r => !nowRooms.includes(r));
+        const created = nowRooms.find(r => !prevRooms.includes(r));
+        const act = activeRoomId ? String(activeRoomId) : null;
+        const meta = { roomBefore: deleted || act, roomAfter: created || act, time: t, simple: !deleted && !created };
+
+        // gleiche Aktion in kurzer Folge im selben Raum (z. B. Fenster setzen + Anschlag): ein Schritt
+        const last = this.metas[this.index - 1];
+        if (this.index > 0 && this.index === this.states.length - 1 && last && last.simple && meta.simple &&
+            last.roomAfter === act && (t - last.time) < this.COALESCE_MS) {
+            this.states[this.index] = now;
+            this.keys[this.index] = key;
+            this.rooms[this.index] = nowRooms;
+            last.time = t;
+            this.updateButtons();
+            return;
+        }
+
+        this.states.length = this.index + 1;
+        this.keys.length = this.index + 1;
+        this.rooms.length = this.index + 1;
+        this.metas.length = this.index;
+        this.states.push(now);
+        this.keys.push(key);
+        this.rooms.push(nowRooms);
+        this.metas.push(meta);
+        this.index++;
+        this._trim();
+        this.updateButtons();
+    },
+
+    _trim() {
+        const total = () => this.states.reduce((s, x) => s + x.length, 0);
+        while (this.states.length > 2 && (this.states.length - 1 > this.MAX_STEPS || total() > this.MAX_CHARS)) {
+            this.states.shift(); this.keys.shift(); this.rooms.shift(); this.metas.shift();
+            this.index--;
+        }
+    },
+
+    // Nach jedem Laden eines Raums in den Editor (importToEditor). clean = Projekt war vorher unverändert gegenüber dem
+    // letzten Stand: Änderungen durch das Laden (z. B. Abgleich verbundener Türen) sind dann keine Benutzeränderung.
+    afterImport(clean) {
+        if (this.applying) return;
+        if (!project?.meta?.id) return;
+        if (this.pid !== project.meta.id || this.index < 0) { this.reset(); return; }
+        if (clean) this.rebase();
+        this.updateButtons();
+    },
+
+    undoSteps() { return this.index > 0 ? this.index : 0; },
+    redoSteps() { return this.index >= 0 ? this.states.length - 1 - this.index : 0; },
+
+    updateButtons() {
+        const u = document.getElementById("editor-undo-btn"), r = document.getElementById("editor-redo-btn");
+        const nu = this.undoSteps(), nr = this.redoSteps();
+        const txt = n => n + (n === 1 ? " Schritt" : " Schritte");
+        if (u) { u.disabled = nu === 0; u.title = nu ? "Rückgängig (Strg+Z) – " + txt(nu) + " möglich" : "Nichts zum Rückgängigmachen"; }
+        if (r) { r.disabled = nr === 0; r.title = nr ? "Wiederholen (Strg+Y) – " + txt(nr) + " möglich" : "Nichts zum Wiederholen"; }
+    },
+
+    undo() { this._step(-1); },
+    redo() { this._step(1); },
+
+    _step(dir) {
+        if (!this.ensure()) return;
+
+        // Noch nicht gespeicherte Änderungen des angezeigten Raums zuerst sichern; sie bilden dann den obersten Schritt
+        if (activeRoomId && project.rooms?.[activeRoomId]) {
+            try { RoomDesigner.saveRoom(activeRoomId); } catch (err) { console.warn("[Verlauf] Sichern fehlgeschlagen", err); }
+        }
+
+        const target = this.index + dir;
+        if (target < 0 || target >= this.states.length) {
+            RoomDesigner.showNotice(dir < 0 ? "Nichts zum Rückgängigmachen." : "Nichts zum Wiederholen.");
+            this.updateButtons();
+            return;
+        }
+
+        const meta = this.metas[dir < 0 ? this.index - 1 : this.index];
+        let data;
+        try { data = JSON.parse(this.states[target]); } catch (err) { console.warn("[Verlauf] Stand nicht lesbar", err); return; }
+
+        const roomId = String((dir < 0 ? meta.roomBefore : meta.roomAfter) ?? "");
+        const tRoom = roomId && data.rooms ? data.rooms[roomId] : null;
+
+        // Liegt die Änderung in einem Raum, der gerade nicht angezeigt wird: vorher fragen
+        if (tRoom && String(activeRoomId) !== roomId) {
+            const visible = RoomDesigner.floorMode && String(tRoom.floorId) === String(activeFloorId);
+            if (!visible) {
+                const floorName = data.floors?.[tRoom.floorId]?.name;
+                const cur = project.rooms?.[activeRoomId]?.name;
+                const verb = dir < 0 ? "rückgängig gemacht" : "wiederholt";
+                const verbInf = dir < 0 ? "rückgängig machen" : "wiederholen";
+                const msg = "Die Änderung, die " + verb + " werden soll, wurde im Raum „" + (tRoom.name || "Raum") + "“" +
+                    (floorName ? " (" + floorName + ")" : "") + " vorgenommen" +
+                    (cur ? ", angezeigt wird aber „" + cur + "“" : "") + ".\n\nZu „" + (tRoom.name || "Raum") +
+                    "“ wechseln und die Änderung dort " + verbInf + "?";
+                if (!confirm(msg)) return;
+            }
+        }
+
+        this._apply(target, tRoom ? roomId : null, dir);
+    },
+
+    _apply(target, roomId, dir) {
+        this.applying = true;
+        let shown = null;
+        try {
+            RoomDesigner.resetEditorTransient();                      // Menü, Auswahl und begonnene Platzierungen verwerfen
+
+            // Projektdaten an Ort und Stelle zurücksetzen (die Anzeige-Einstellungen "ui" bleiben)
+            const data = JSON.parse(this.states[target]);
+            const keepUi = project.ui;
+            Object.keys(project).forEach(k => { if (k !== "ui") delete project[k]; });
+            Object.assign(project, data);
+            if (keepUi) project.ui = keepUi;
+            if (project.meta) project.meta.modified = Date.now();
+
+            // Anzuzeigender Raum: der der Änderung, sonst der aktuelle, sonst irgendein Raum der Etage
+            let rid = roomId && project.rooms?.[roomId] ? roomId : null;
+            if (!rid && activeRoomId && project.rooms?.[activeRoomId]) rid = String(activeRoomId);
+            if (!rid) {
+                const fl = project.floors?.[activeFloorId] || Object.values(project.floors || {})[0];
+                rid = (fl?.rooms || []).map(String).find(r => project.rooms?.[r]) || Object.keys(project.rooms || {})[0] || null;
+            }
+            shown = rid ? project.rooms[rid] : null;
+
+            RoomDesigner._floorCacheDirty = true;
+            if (shown) {
+                const floorChanged = String(shown.floorId) !== String(activeFloorId);
+                activeFloorId = shown.floorId;
+                activeRoomId = rid;
+                if (RoomDesigner.floorMode) RoomDesigner._keepFloorView = !floorChanged;
+                try { importToEditor(); } finally { RoomDesigner._keepFloorView = false; }
+                if (RoomDesigner.floorMode && floorChanged) RoomDesigner.centerViewOnFloor();
+            } else {
+                activeRoomId = null;
+                importToEditor();
+            }
+
+            renderEditorProjectSidebar();
+            updateEditorTitle();
+            RoomDesigner.render();
+            saveProject();                                            // persistieren (ohne neuen Schritt)
+
+            this.index = target;
+            this.rebase();                                            // Normalisierungen beim Laden gehören zum Stand
+        } finally {
+            this.applying = false;
+        }
+        this.updateButtons();
+        RoomDesigner.showNotice((dir < 0 ? "Rückgängig gemacht" : "Wiederholt") + (shown ? " – Raum „" + (shown.name || "Raum") + "“" : "") + ".");
+    }
+};
+
+// Undo-/Redo-Knöpfe in der Titelleiste + Tastenkürzel (Strg+Z / Strg+Y bzw. Strg+Umschalt+Z)
+(function () {
+    const u = document.getElementById("editor-undo-btn"), r = document.getElementById("editor-redo-btn");
+    if (u) u.addEventListener("click", () => window.EditorHistory.undo());
+    if (r) r.addEventListener("click", () => window.EditorHistory.redo());
+    window.EditorHistory.updateButtons();
+
+    document.addEventListener("keydown", e => {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+        if (!document.body.classList.contains("editor-mode")) return;
+        const el = document.activeElement;
+        if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
+        const k = String(e.key).toLowerCase();
+        if (k === "z" && !e.shiftKey) { e.preventDefault(); window.EditorHistory.undo(); }
+        else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); window.EditorHistory.redo(); }
+    });
+})();
