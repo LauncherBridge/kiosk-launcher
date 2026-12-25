@@ -1174,6 +1174,7 @@ function migrateProjectsToID() {
 function importToEditor() {
     RoomDesigner._floorCacheDirty = true;
     window.hit = null;   // Auswahl gehört zum vorherigen Raum
+    if (RoomDesigner.mode === "setWindowHinge") { RoomDesigner.mode = "points"; RoomDesigner._hingeWindowIndex = null; }   // Fenster-Auswahl gehört zum vorherigen Raum
     if (RoomDesigner.closeDoorLinkPanel) RoomDesigner.closeDoorLinkPanel();
     // Verbundene Türen: unterschiedliche Werte -> die Werte der Primärseite gelten (nur Projektdaten, still)
     try {
@@ -1394,6 +1395,44 @@ const WINDOW_SIDEBAR_KEYS = {
     window_rund: "fenster_rund",
     window_dachfenster: "dachfenster"
 };
+
+// ---------------------------------------------------------------------
+// Fenster: Anschlagseite (hinge) und Öffnungsrichtung (side) – gleichartig zu Türen
+//   hinge = "start" | "end"  : Ende der Fensteröffnung (in Richtung der Wand), an dem der Flügel angeschlagen ist
+//   side  = 1 | -1           : Seite der Wand, auf die sich das Fenster öffnet (gleiche Rechenregel wie bei Türen)
+// Je nach Typ bedeuten die Werte:
+//   Fenster / Rundes Fenster : Drehflügel, hinge = Anschlag, side = Öffnungsrichtung
+//   Doppelfenster            : beide Flügel schwingen zur Seite side (hinge ohne Wirkung)
+//   Kippfenster              : kippt zur Seite side (hinge ohne Wirkung)
+//   Schiebefenster           : hinge = Ende, zu dem der bewegliche Flügel schiebt; side = Laufschiene des beweglichen Flügels
+//   Dachfenster              : Klappe öffnet zur Seite side (hinge ohne Wirkung)
+// Fehlen die Werte (ältere Fenster): Anschlag "start", Öffnung zum Rauminneren.
+// ---------------------------------------------------------------------
+const WINDOW_CAPS = {
+    fenster:         { hinge: true,  hint: "Anschlagseite" },
+    fenster_doppelt: { hinge: false, hint: "Öffnungsseite der Flügel" },
+    fenster_kipp:    { hinge: false, hint: "Kipprichtung" },
+    fenster_schiebe: { hinge: true,  hint: "Schieberichtung" },
+    fenster_rund:    { hinge: true,  hint: "Anschlagseite" },
+    dachfenster:     { hinge: false, hint: "Öffnungsseite" }
+};
+
+function windowHint(type) { return (WINDOW_CAPS[type] || WINDOW_CAPS.fenster).hint; }
+
+// tx/ty = Richtung der Wand, nI = Normale zum Rauminneren (optional)
+function windowOpening(w, tx, ty, nI) {
+    const half = (Number(w.width) || 80) / 2;
+    const A = { x: w.x - tx * half, y: w.y - ty * half };
+    const B = { x: w.x + tx * half, y: w.y + ty * half };
+    const endH = w.hinge === "end";
+    const H = endH ? B : A, O = endH ? A : B;
+    const n = endH ? { x: -tx, y: -ty } : { x: tx, y: ty };          // von der Anschlagseite zur freien Seite
+    const p = { x: -n.y, y: n.x };
+    let s = 1;
+    if (w.side === 1 || w.side === -1) s = w.side;
+    else if (nI && (nI.x * p.x + nI.y * p.y) < 0) s = -1;           // Standard: zum Rauminneren
+    return { A, B, H, O, n, p, s, half, L: half * 2, o: { x: p.x * s, y: p.y * s }, hinge: endH ? "end" : "start" };
+}
 
 function roomObjectDef(typeOrKey) {
     return ROOM_OBJECT_CATALOG[typeOrKey] || ROOM_OBJECT_BY_TYPE[typeOrKey] || null;
@@ -1847,9 +1886,10 @@ const RoomDesigner = {
     currentObjectKey: null,
     draggingObject: null,
 
-    // Fenster-Platzierung (Typ + optional Rolladen)
+    // Fenster-Platzierung (Typ + optional Rolladen) und Festlegen von Anschlag / Öffnungsrichtung
     currentWindowType: "fenster",
     windowRolladen: false,
+    _hingeWindowIndex: null,
 
     // Etagenansicht
     floorMode: false,
@@ -2418,6 +2458,12 @@ updateEditorTitle();
         }, false);
         const stBtn = this.contextMenuEl.lastElementChild;
         stBtn.title = stTitle();
+
+        // Anschlagseite / Öffnungsrichtung neu festlegen (wie das Scharnier bei Türen)
+        this.addContextButton("⟲", () => {
+            this.beginWindowHingeSetting(index, false);
+        }, true);
+        this.contextMenuEl.lastElementChild.title = windowHint(w.type) + " festlegen";
 
         // Rolladen ein/aus
         this.addContextButton(w.hasRolladen ? "▥" : "▢", () => {
@@ -3127,6 +3173,27 @@ onDown(e) {
     if (this.floorMode && this.handleFloorModeDown(worldX, worldY, mouseX, mouseY)) return;
 
     // ------------------------------------------------------------
+    // ⭐ FENSTER: ANSCHLAGSEITE / ÖFFNUNGSRICHTUNG FESTLEGEN
+    // Klick neben das Fenster: nächstes Ende = Anschlag (bzw. Schieberichtung), angeklickte Wandseite = Öffnungsrichtung
+    // ------------------------------------------------------------
+    if (this.mode === "setWindowHinge") {
+        const wi = this._hingeWindowIndex;
+        const wObj = this.windows[wi];
+        this.mode = "points";
+        this._hingeWindowIndex = null;
+        if (!wObj) { window.hit = null; updateEditorTitle(); return; }
+
+        const wWall = this.walls[wObj.wallIndex];
+        if (wWall) this.setWindowHingeFromTap(wObj, worldX, worldY, wWall);
+
+        window.hit = { type: "window", index: wi };
+        updateEditorTitle();
+        this.render();
+        this.saveRoom(activeRoomId);
+        return;
+    }
+
+    // ------------------------------------------------------------
     // ⭐ SCHARNIER NEU SETZEN
     // ------------------------------------------------------------
     if (this.mode === "setHinge") {
@@ -3330,6 +3397,8 @@ if (this.mode === "dachluke") {
                 height: 100,
                 hasRolladen: !!this.windowRolladen,
                 isOpen: false,
+                hinge: "start",
+                side: this.defaultWindowSide(w.x, w.y, w.index),   // Standard: öffnet zum Rauminneren
                 color: "#ffffff",
                 customName: null
             });
@@ -3345,6 +3414,9 @@ if (this.mode === "dachluke") {
             window.placeSubtype = null;
             updateEditorTitle();
 
+            // zweiter Schritt (wie bei Türen): Anschlagseite / Öffnungsrichtung per Klick festlegen (Escape = Standard behalten)
+            this.beginWindowHingeSetting(this.windows.length - 1, true);
+            return;
         }
 
         this.mode = "points";
@@ -7458,6 +7530,18 @@ function updateEditorTitle() {
         return;
     }
 
+    // ⭐ 3b) Fenster: Anschlagseite / Öffnungsrichtung festlegen
+    if (h.state === "placingWindowHinge" || h.state === "redefiningWindowHinge") {
+        const we = project.rooms[activeRoomId]?.windows?.[h.index];
+        const wtype = (we && typeof we === "object" ? we.type : null) || "fenster";
+        const nice = niceNames[wtype] || "Fenster";
+        const icon = iconMap[wtype] || iconMap.default;
+        object.textContent = h.state === "placingWindowHinge"
+            ? `${icon} ${nice} hinzugefügt – bitte ${windowHint(wtype)} definieren`
+            : `${icon} ${nice}: ${windowHint(wtype)} neu festlegen – bitte neben das Fenster klicken`;
+        return;
+    }
+
     // ⭐ 3) Scharnier-Platzierung
     if (h.state === "placingHinge") {
 
@@ -9248,99 +9332,196 @@ Object.assign(RoomDesigner, {
         });
     },
 
-    // --- Zeichnen: Fenster je Typ und Zustand ------------------------------------
-    // tx/ty = Richtung der Wand. Die Innenseite wird bestimmt, damit Kipp-Symbol, Flügel, Dachfenster und Rolladen richtig liegen.
-    // Geschlossen = blau; offen = orange (Flügel schwingen nach innen, Kippfenster gekippt, Schiebefenster auseinandergeschoben).
+    // --- Fenster: Anschlagseite / Öffnungsrichtung -------------------------------
+    // Standard-Öffnungsrichtung eines neuen Fensters: zum Rauminneren (relativ zum Anschlag "start")
+    defaultWindowSide(x, y, wallIndex) {
+        const wl = this.walls[wallIndex];
+        if (!wl) return 1;
+        const len = Math.hypot(wl.x2 - wl.x1, wl.y2 - wl.y1) || 1;
+        const px = -(wl.y2 - wl.y1) / len, py = (wl.x2 - wl.x1) / len;
+        if (this.isClosed && this.points.length >= 3) {
+            if (this.isPointInsideRoom(x + px * 8, y + py * 8)) return 1;
+            if (this.isPointInsideRoom(x - px * 8, y - py * 8)) return -1;
+        }
+        return 1;
+    },
+
+    // Wie bei Türen: Klick neben das Fenster. Das nähere Ende wird zum Anschlag (bei Schiebefenstern: Schieberichtung),
+    // die angeklickte Wandseite zur Öffnungsrichtung.
+    setWindowHingeFromTap(wObj, tapX, tapY, wall) {
+        const dx = wall.x2 - wall.x1, dy = wall.y2 - wall.y1;
+        const len = Math.hypot(dx, dy);
+        if (!len) return;
+        const tx = dx / len, ty = dy / len;
+        const half = (Number(wObj.width) || 80) / 2;
+        const A = { x: wObj.x - tx * half, y: wObj.y - ty * half };
+        const B = { x: wObj.x + tx * half, y: wObj.y + ty * half };
+        const startNear = Math.hypot(tapX - A.x, tapY - A.y) <= Math.hypot(tapX - B.x, tapY - B.y);
+        wObj.hinge = startNear ? "start" : "end";
+        const H = startNear ? A : B, O = startNear ? B : A;
+        const ex = O.x - H.x, ey = O.y - H.y;
+        wObj.side = (ex * (tapY - H.y) - ey * (tapX - H.x)) >= 0 ? 1 : -1;
+    },
+
+    // placing = true: direkt nach dem Setzen (Titelzeile: "hinzugefügt – bitte ... definieren"), sonst über das Menü
+    beginWindowHingeSetting(index, placing) {
+        if (!this.windows[index]) return;
+        this.hideContextMenu();
+        this.mode = "setWindowHinge";
+        this._hingeWindowIndex = index;
+        this._pendingContext = null;
+        this._pendingNewPoint = null;
+        window.placeMode = null;
+        window.placeSubtype = null;
+        window.hit = { type: "window", index: index, state: placing ? "placingWindowHinge" : "redefiningWindowHinge" };
+        updateEditorTitle();
+        this.render();
+    },
+
+    // Escape: Standard bzw. bisherige Werte behalten
+    cancelWindowHingeSetting() {
+        if (this.mode !== "setWindowHinge") return;
+        const wi = this._hingeWindowIndex;
+        this.mode = "points";
+        this._hingeWindowIndex = null;
+        window.hit = this.windows[wi] ? { type: "window", index: wi } : null;
+        updateEditorTitle();
+        this.render();
+    },
+
+    // --- Zeichnen: Fenster je Typ, Zustand, Anschlag und Öffnungsrichtung ---------
+    // tx/ty = Richtung der Wand. Geschlossen = blau (Öffnungsrichtung nur blass angedeutet); offen = orange.
+    //   Fenster / Rund: Flügel am Anschlag; Doppelfenster: beide Flügel; Kippfenster: Kippdreieck;
+    //   Schiebefenster: beweglicher Flügel schiebt über den festen (Richtung = hinge, Laufschiene = side); Dachfenster: Klappe
     drawWindowShape(ctx, w, tx, ty) {
-        const cx = w.x, cy = w.y;
-        const half = (w.width || 80) / 2;
-        const x1 = cx - tx * half, y1 = cy - ty * half;
-        const x2 = cx + tx * half, y2 = cy + ty * half;
         const open = elementIsOpen(w);
 
-        let nx = -ty, ny = tx;                                   // Normale
-        if (this.isClosed && this.points.length >= 3 && !this.isPointInsideRoom(cx + nx * 8, cy + ny * 8)) {
-            nx = -nx; ny = -ny;                                  // zeigt nun in den Raum
+        // Normale zum Rauminneren (nur für Standardwerte und Rolladen)
+        let nx = -ty, ny = tx;
+        if (this.isClosed && this.points.length >= 3 && !this.isPointInsideRoom(w.x + nx * 8, w.y + ny * 8)) {
+            nx = -nx; ny = -ny;
         }
+        const g = windowOpening(w, tx, ty, { x: nx, y: ny });
+        const A = g.A, B = g.B, H = g.H, n = g.n, o = g.o, L = g.L, half = g.half;
+        const C = { x: w.x, y: w.y };
+        const at = (P, v, d) => ({ x: P.x + v.x * d, y: P.y + v.y * d });
 
         const COL = open ? "#ffa94d" : "#4aa3ff";
-        const seg = (ax, ay, bx, by, lw, color, alpha) => {
+        const seg = (P, Q, lw, color, alpha, dash) => {
             ctx.save();
             ctx.strokeStyle = color || COL;
             ctx.lineWidth = lw;
             ctx.globalAlpha = alpha === undefined ? 1 : alpha;
-            ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+            if (dash) ctx.setLineDash(dash);
+            ctx.beginPath(); ctx.moveTo(P.x, P.y); ctx.lineTo(Q.x, Q.y); ctx.stroke();
             ctx.restore();
         };
+        const arc = (P, r, from, to, alpha) => {
+            const a0 = Math.atan2(from.y, from.x), a1 = Math.atan2(to.y, to.x);
+            const dA = Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
+            ctx.save();
+            ctx.strokeStyle = COL; ctx.lineWidth = 1; ctx.globalAlpha = alpha;
+            ctx.beginPath(); ctx.arc(P.x, P.y, r, a0, a1, dA < 0); ctx.stroke();
+            ctx.restore();
+        };
+        const dot = P => {
+            ctx.save();
+            ctx.fillStyle = COL; ctx.globalAlpha = 0.9;
+            ctx.beginPath(); ctx.arc(P.x, P.y, 2.6, 0, Math.PI * 2); ctx.fill();
+            ctx.restore();
+        };
+        const FAINT = 0.32, DASH = [4, 3];
 
         ctx.save();
         ctx.lineCap = "butt";
 
         switch (w.type) {
             case "fenster_doppelt": {
+                // beide Flügel sind an den Enden angeschlagen und schwingen zur Seite o
+                const wing = half;
                 if (open) {
-                    seg(x1, y1, x2, y2, 1.5, COL, 0.6);
-                    seg(x1, y1, x1 + nx * half, y1 + ny * half, 2.6);       // beide Flügel schwingen nach innen
-                    seg(x2, y2, x2 + nx * half, y2 + ny * half, 2.6);
+                    seg(A, B, 1.5, COL, 0.6);
+                    seg(A, at(A, o, wing), 2.6);
+                    seg(B, at(B, o, wing), 2.6);
                 } else {
-                    seg(x1 + nx * 2.5, y1 + ny * 2.5, x2 + nx * 2.5, y2 + ny * 2.5, 2.4);
-                    seg(x1 - nx * 2.5, y1 - ny * 2.5, x2 - nx * 2.5, y2 - ny * 2.5, 2.4);
-                    seg(cx + nx * 5, cy + ny * 5, cx - nx * 5, cy - ny * 5, 2);       // Mittelsteg
+                    seg(at(A, g.p, 2.5), at(B, g.p, 2.5), 2.4);
+                    seg(at(A, g.p, -2.5), at(B, g.p, -2.5), 2.4);
+                    seg(at(C, g.p, 5), at(C, g.p, -5), 2);                              // Mittelsteg
+                    seg(A, at(A, o, wing), 1.2, COL, FAINT, DASH);
+                    seg(B, at(B, o, wing), 1.2, COL, FAINT, DASH);
                 }
                 break;
             }
             case "fenster_kipp": {
-                seg(x1, y1, x2, y2, 4);
-                const reach = open ? 22 : 12;                                    // gekippt: Dreieck deutlich größer
-                const ax = cx + nx * reach, ay = cy + ny * reach;
-                seg(x1, y1, ax, ay, open ? 2 : 1.4, COL, open ? 1 : 0.9);
-                seg(x2, y2, ax, ay, open ? 2 : 1.4, COL, open ? 1 : 0.9);
+                seg(A, B, 4);
+                const apex = at(C, o, open ? 22 : 12);                                  // gekippt: Dreieck deutlich größer
+                seg(A, apex, open ? 2 : 1.4, COL, open ? 1 : 0.9);
+                seg(B, apex, open ? 2 : 1.4, COL, open ? 1 : 0.9);
                 break;
             }
             case "fenster_schiebe": {
-                const mx = (f) => [x1 + (x2 - x1) * f, y1 + (y2 - y1) * f];
-                const cutA = open ? 0.45 : 0.6, cutB = open ? 0.55 : 0.4;         // offen: Flügel auseinandergeschoben
-                const a0 = mx(0), a1 = mx(cutA), b0 = mx(cutB), b1 = mx(1);
-                seg(a0[0] - nx * 3, a0[1] - ny * 3, a1[0] - nx * 3, a1[1] - ny * 3, 3);
-                seg(b0[0] + nx * 3, b0[1] + ny * 3, b1[0] + nx * 3, b1[1] + ny * 3, 3);
+                // Anschlag (hinge) = Ende, zu dem der bewegliche Flügel schiebt; Laufschiene des beweglichen Flügels = Seite o
+                const ov = 0.08 * L;
+                const P = s => at(H, n, s);
+                const lane = 3;
+                seg(at(P(0), o, -lane), at(P(L / 2 + ov), o, -lane), 3);                // fester Flügel (am Anschlag-Ende)
+                if (open) {
+                    seg(at(P(0), o, lane), at(P(L / 2 + ov), o, lane), 3);              // beweglicher Flügel über dem festen
+                } else {
+                    seg(at(P(L / 2 - ov), o, lane), at(P(L), o, lane), 3);              // beweglicher Flügel schließt die freie Hälfte
+                    // Pfeil: Schieberichtung (blass)
+                    const a0 = at(P(L * 0.78), o, lane + 7), a1 = at(P(L * 0.3), o, lane + 7);
+                    seg(a0, a1, 1.2, COL, 0.45);
+                    const d = { x: -n.x, y: -n.y };
+                    [-1, 1].forEach(sg => {
+                        const c = Math.cos(0.5 * sg), s2 = Math.sin(0.5 * sg);
+                        seg(a1, { x: a1.x - (d.x * c - d.y * s2) * 5, y: a1.y - (d.x * s2 + d.y * c) * 5 }, 1.2, COL, 0.45);
+                    });
+                }
                 break;
             }
             case "fenster_rund": {
+                ctx.save();
                 ctx.strokeStyle = COL;
                 ctx.lineWidth = 3;
-                ctx.beginPath(); ctx.arc(cx, cy, half, 0, Math.PI * 2); ctx.stroke();
+                ctx.beginPath(); ctx.arc(C.x, C.y, half, 0, Math.PI * 2); ctx.stroke();
                 ctx.lineWidth = 1;
                 ctx.globalAlpha = 0.6;
-                ctx.beginPath(); ctx.arc(cx, cy, Math.max(2, half - 5), 0, Math.PI * 2); ctx.stroke();
-                if (open) seg(cx, cy, cx + nx * half * 0.9, cy + ny * half * 0.9, 2.4);   // aufgeschwenkter Flügel
+                ctx.beginPath(); ctx.arc(C.x, C.y, Math.max(2, half - 5), 0, Math.PI * 2); ctx.stroke();
+                ctx.restore();
+                const tip = at(H, o, L);                                                 // Flügel am Anschlag-Ende, Durchmesser
+                if (open) seg(H, tip, 2.6);
+                else { seg(H, tip, 1.2, COL, FAINT, DASH); dot(H); }
                 break;
             }
             case "dachfenster": {
                 const dep = 14;
-                const p3x = x2 + nx * dep, p3y = y2 + ny * dep, p4x = x1 + nx * dep, p4y = y1 + ny * dep;
+                const P3 = at(B, o, dep), P4 = at(A, o, dep);
+                ctx.save();
                 ctx.strokeStyle = COL;
                 ctx.lineWidth = 2;
                 ctx.beginPath();
-                ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(p3x, p3y); ctx.lineTo(p4x, p4y); ctx.closePath();
+                ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.lineTo(P3.x, P3.y); ctx.lineTo(P4.x, P4.y); ctx.closePath();
                 if (open) { ctx.save(); ctx.globalAlpha = 0.28; ctx.fillStyle = COL; ctx.fill(); ctx.restore(); }
                 ctx.stroke();
                 ctx.lineWidth = 1;
                 ctx.globalAlpha = 0.7;
-                ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(p3x, p3y); ctx.moveTo(x2, y2); ctx.lineTo(p4x, p4y); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(P3.x, P3.y); ctx.moveTo(B.x, B.y); ctx.lineTo(P4.x, P4.y); ctx.stroke();
+                ctx.restore();
                 break;
             }
             default: {
+                // Drehflügel (Fenster)
+                const tip = at(H, o, L);
                 if (open) {
-                    seg(x1, y1, x2, y2, 1.5, COL, 0.6);                            // Rahmen
-                    seg(x1, y1, x1 + nx * (half * 2), y1 + ny * (half * 2), 2.8);    // Flügel schwingt nach innen
-                    const a0 = Math.atan2(ty, tx), a1 = Math.atan2(ny, nx);
-                    const dA = Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
-                    ctx.save();
-                    ctx.strokeStyle = COL; ctx.globalAlpha = 0.5; ctx.lineWidth = 1;
-                    ctx.beginPath(); ctx.arc(x1, y1, half * 2, a0, a1, dA < 0); ctx.stroke();
-                    ctx.restore();
+                    seg(A, B, 1.5, COL, 0.6);                                           // Rahmen
+                    seg(H, tip, 2.8);                                                    // Flügel am Anschlag
+                    arc(H, L, n, o, 0.5);
                 } else {
-                    seg(x1, y1, x2, y2, 4);
+                    seg(A, B, 4);
+                    seg(H, tip, 1.2, COL, FAINT, DASH);                                  // Öffnungsrichtung nur angedeutet
+                    arc(H, L, n, o, FAINT);
+                    dot(H);                                                              // Anschlagseite
                 }
             }
         }
@@ -9348,7 +9529,7 @@ Object.assign(RoomDesigner, {
         // Rolladen: gestrichelte Linie an der Außenseite
         if (w.hasRolladen) {
             ctx.setLineDash([5, 3]);
-            seg(x1 - nx * 8, y1 - ny * 8, x2 - nx * 8, y2 - ny * 8, 2.5, "#d9a066");
+            seg({ x: A.x - nx * 8, y: A.y - ny * 8 }, { x: B.x - nx * 8, y: B.y - ny * 8 }, 2.5, "#d9a066");
             ctx.setLineDash([]);
         }
 
@@ -9566,7 +9747,7 @@ Object.assign(RoomDesigner, {
     // Liefert true, wenn der Klick in der Etagenansicht behandelt wurde
     handleFloorModeDown(worldX, worldY, mouseX, mouseY) {
         if (this.isDesignerMode) return false;
-        if (this.mode === "setHinge" || this._placingDoor || this._placingDachluke) return false;
+        if (this.mode === "setHinge" || this.mode === "setWindowHinge" || this._placingDoor || this._placingDachluke) return false;
 
         // 1) Anker: Raum verschieben (samt den Räumen, die an ihm angedockt sind)
         const anchorRoom = this.getAnchorAt(worldX, worldY);
@@ -10380,6 +10561,7 @@ window.addEventListener("mouseup", () => { if (RoomDesigner.draggingRoom) RoomDe
 document.getElementById("editor-close-btn")?.addEventListener("click", () => {
     RoomDesigner.exitFloorView({ silent: true });
     RoomDesigner.closeDoorLinkPanel();
+    RoomDesigner.cancelWindowHingeSetting();
 });
 
 // Falls diese Methoden im bisherigen Code fehlten (wurden an mehreren Stellen aufgerufen):
@@ -10433,11 +10615,12 @@ document.querySelectorAll(".item[data-type]").forEach(item => {
     }
 });
 
-// Escape bricht eine begonnene Platzierung ab
+// Escape bricht eine begonnene Platzierung ab bzw. behält beim Festlegen des Fenster-Anschlags die bisherigen Werte
 document.addEventListener("keydown", e => {
-    if (e.key === "Escape" && RoomDesigner.mode === "objects") {
+    if (e.key !== "Escape") return;
+    if (RoomDesigner.mode === "objects") {
         RoomDesigner.cancelRoomObjectPlacement();
         RoomDesigner.render();
     }
+    if (RoomDesigner.mode === "setWindowHinge") RoomDesigner.cancelWindowHingeSetting();
 });
-
