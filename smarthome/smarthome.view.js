@@ -198,6 +198,51 @@
         return 'generic';
     }
 
+    // Symbole/Formen der Raumobjekte (entspricht dem Katalog im Editor, Schlüssel = Objekttyp)
+    const OBJ_ICON = {
+        sofa: '🛋️', tisch: '🍽️', bett: '🛏️', schrank: '🗄️', kuechenmodul: '🍳',
+        kuehlschrank: '🧊', herd: '🔥', waschmaschine: '🧺', fernseher: '📺',
+        smartcontainer: '📦', smartbox: '🔲', platzhalter: '💠',
+        pflanze: '🌿', markise: '⛱️', gartenmoebel: '🪑', zaun: '▦'
+    };
+    const OBJ_CIRCLE = { smartcontainer: 1, platzhalter: 1, pflanze: 1 };
+    const OBJ_DASHED = { platzhalter: 1 };
+    const OBJ_COLOR = { furniture: '#8aafc0', device: '#c8b28b', garden: '#83b68a', smart: '#f0c66e' };
+
+    // Möbel (furniture), Elektrogeräte (devices) und Gartenelemente (garden) eines Raums
+    function buildScenery(rr) {
+        const out = [];
+        [['garden', rr.garden], ['furniture', rr.furniture], ['device', rr.devices]].forEach(g => {
+            list(g[1]).forEach(o => {
+                const x = num(o.x), y = num(o.y);
+                if (!isObj(o) || !Number.isFinite(x) || !Number.isFinite(y)) return;
+                out.push({
+                    id: sid(o.id), kind: g[0], type: sid(o.type), x: x, y: y,
+                    w: num(o.width) > 0 ? num(o.width) : 24, h: num(o.height) > 0 ? num(o.height) : 24,
+                    rot: num(o.rotation) || 0, color: sid(o.color) || OBJ_COLOR[g[0]],
+                    name: sid(o.customName), icon: OBJ_ICON[sid(o.type)] || '❖'
+                });
+            });
+        });
+        return out;
+    }
+
+    function boundsOfObjects(objs) {
+        if (!objs.length) return null;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        objs.forEach(o => {
+            const r = Math.hypot(o.w, o.h) / 2;
+            minX = Math.min(minX, o.x - r); minY = Math.min(minY, o.y - r);
+            maxX = Math.max(maxX, o.x + r); maxY = Math.max(maxY, o.y + r);
+        });
+        return { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
+    }
+
+    function unionBounds(a, b) {
+        if (!a) return b; if (!b) return a;
+        return { minX: Math.min(a.minX, b.minX), minY: Math.min(a.minY, b.minY), maxX: Math.max(a.maxX, b.maxX), maxY: Math.max(a.maxY, b.maxY) };
+    }
+
     function buildModel(raw) {
         const model = { name: sid(raw.meta && raw.meta.name) || 'SmartHome', floors: [], rooms: [], byRoom: {}, markers: [] };
 
@@ -251,13 +296,17 @@
             };
             model.rooms.push(room);
             model.byRoom[id] = room;
+            room.scenery = buildScenery(r);
+            const sceneryBox = boundsOfObjects(room.scenery);
+            room.extent = unionBounds(room.bounds, sceneryBox);   // Etagenübersicht inkl. Garten
+            if (!room.bounds) room.bounds = sceneryBox;             // Raum ohne Grundriss, nur mit Objekten
         });
 
         // Räume, die nur in der Etage referenziert sind, aber keine Etagen-ID tragen, zuordnen.
         model.rooms.forEach(r => { if (!r.floorId && roomFloor[r.id]) r.floorId = roomFloor[r.id]; });
 
-        // Marker (Geräte / Smart-Device-Container). Der Editor legt diese Daten aktuell noch
-        // nicht selbst ab; sobald er es tut, erscheinen sie hier ohne weitere Änderung.
+        // Marker = Smart-Device-Container (room.smartContainers). Möbel, Elektrogeräte und
+        // Gartenelemente sind reine Szenerie und werden in buildScenery() behandelt.
         const seen = {};
         const addMarker = (m, kind, roomHint) => {
             if (!isObj(m)) return;
@@ -269,18 +318,20 @@
             model.markers.push({
                 id: id, roomId: roomId, x: x, y: y, kind: kind,
                 type: sid(m.type), name: sid(m.customName || m.name) || sid(m.type) || 'Gerät',
+                w: num(m.width) > 0 ? num(m.width) : 26, h: num(m.height) > 0 ? num(m.height) : 26,
+                rot: num(m.rotation) || 0, linkedObjectId: sid(m.linkedObjectId),
                 caps: Array.isArray(m.capabilities) ? m.capabilities.map(sid) : [],
                 bindings: Array.isArray(m.deviceBindings) ? m.deviceBindings : [],
                 model: sid(m.model), deviceId: sid(m.deviceId), state: isObj(m.state) ? m.state : {}
             });
         };
-        const tables = [['device', raw.devices], ['container', raw.containers], ['container', raw.smartContainers]];
-        tables.forEach(t => list(t[1]).forEach(m => addMarker(m, t[0], '')));
+        // Projektweite Tabellen (für spätere Erweiterungen) ...
+        [['container', raw.containers], ['container', raw.smartContainers]]
+            .forEach(t => list(t[1]).forEach(m => addMarker(m, t[0], '')));
+        // ... und die Smart-Container, die der Editor je Raum speichert.
         model.rooms.forEach(room => {
-            const src = model.byRoom[room.id];
             const rr = list(raw.rooms).find(x => sid(x.id) === room.id) || {};
-            [['device', rr.devices, raw.devices], ['container', rr.containers, raw.containers], ['container', rr.smartContainers, raw.smartContainers]]
-                .forEach(t => resolveItems(t[1], t[2]).forEach(m => addMarker(m, t[0], src.id)));
+            resolveItems(rr.smartContainers, raw.smartContainers).forEach(m => addMarker(m, 'container', room.id));
         });
         model.markers.forEach(m => { m.mk = m.kind === 'container' ? inferMarkerKind(m.type + ' ' + m.caps.join(' ')) : inferMarkerKind(m.type); });
         return model;
@@ -367,7 +418,8 @@
                 raeumeMitGeometrie: m.rooms.filter(r => r.pts.length >= 3).length,
                 tueren: m.rooms.reduce((s, r) => s + r.doors.length, 0),
                 fenster: m.rooms.reduce((s, r) => s + r.windows.length, 0),
-                geraete: m.markers.length,
+                smartContainer: m.markers.length,
+                objekte: m.rooms.reduce((s, r) => s + r.scenery.length, 0),
                 aktiveEtage: this.activeFloor, aktiverRaum: this.activeRoom
             };
         },
@@ -432,9 +484,10 @@
         _boundsOf(rooms) {
             let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
             rooms.forEach(r => {
-                if (!r.bounds) return;
-                minX = Math.min(minX, r.bounds.minX); minY = Math.min(minY, r.bounds.minY);
-                maxX = Math.max(maxX, r.bounds.maxX); maxY = Math.max(maxY, r.bounds.maxY);
+                const b = r.extent || r.bounds;
+                if (!b) return;
+                minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY);
+                maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY);
             });
             return Number.isFinite(minX) ? { minX: minX, minY: minY, maxX: maxX, maxY: maxY } : null;
         },
@@ -516,7 +569,7 @@
             if (!m) { this._message(c, w, h, P, 'Kein gespeichertes Projekt gefunden', 'Bitte im Editor ein Projekt anlegen.'); return; }
             const rooms = this._floorRooms();
             if (!rooms.length) { this._message(c, w, h, P, 'Auf dieser Etage sind noch keine Räume angelegt', 'Räume lassen sich im Editor zeichnen.'); return; }
-            if (!rooms.some(r => r.pts.length >= 2)) { this._message(c, w, h, P, 'Die Räume dieser Etage sind noch nicht gezeichnet', 'Grundrisse lassen sich im Editor zeichnen.'); return; }
+            if (!rooms.some(r => r.pts.length >= 2 || r.scenery.length)) { this._message(c, w, h, P, 'Die Räume dieser Etage sind noch nicht gezeichnet', 'Grundrisse lassen sich im Editor zeichnen.'); return; }
 
             const cam = this.cam, S = (x, y) => [x * cam.k + cam.x, y * cam.k + cam.y];
             const wallW = clamp(5 * cam.k, 2, 7);
@@ -531,6 +584,12 @@
                 c.closePath();
                 c.fillStyle = active ? (hexToRgba(r.color, 0.38) || 'rgba(255,184,108,0.22)') : (hexToRgba(r.color, hasActive ? 0.10 : 0.20) || P.light);
                 c.fill();
+            });
+
+            // 1b) Möbel, Elektrogeräte, Gartenelemente
+            rooms.forEach(r => {
+                const a = hasActive && r.id !== this.activeRoom ? 0.45 : 1;
+                r.scenery.forEach(o => this._drawObject(c, S, cam.k, o, a, false));
             });
 
             // 2) Wände (mit Lücken für Türen)
@@ -593,20 +652,54 @@
                 c.fillText(r.name, s[0], s[1]);
             });
 
-            // 6) Geräte / Container
+            // 6) Smart-Device-Container
             m.markers.forEach(mk => {
                 const room = m.byRoom[mk.roomId];
                 if (!room || room.floorId !== this.activeFloor) return;
-                const s = S(mk.x, mk.y), on = this._isOn(mk), rad = 11;
-                c.globalAlpha = hasActive && mk.roomId !== this.activeRoom ? 0.5 : 1;
-                c.beginPath(); c.arc(s[0], s[1], rad, 0, Math.PI * 2);
-                c.fillStyle = on ? P.accent : P.light; c.fill();
-                c.lineWidth = 2; c.strokeStyle = on ? '#fff' : P.dim; c.stroke();
-                c.fillStyle = on ? '#1b1b1b' : P.text; c.font = '700 11px "Segoe UI", Arial, sans-serif';
-                c.textAlign = 'center'; c.textBaseline = 'middle';
-                c.fillText(this._glyph(mk), s[0], s[1] + 0.5);
-                c.globalAlpha = 1;
+                const a = hasActive && mk.roomId !== this.activeRoom ? 0.5 : 1;
+                // Verknüpfung mit einem Raumobjekt (z. B. Lampe, Waschmaschine)
+                if (mk.linkedObjectId) {
+                    const target = room.scenery.find(o => o.id === mk.linkedObjectId);
+                    if (target) {
+                        const p1 = S(mk.x, mk.y), p2 = S(target.x, target.y);
+                        c.save(); c.globalAlpha = a; c.setLineDash([4, 4]); c.strokeStyle = P.accent; c.lineWidth = 1.5;
+                        c.beginPath(); c.moveTo(p1[0], p1[1]); c.lineTo(p2[0], p2[1]); c.stroke(); c.restore();
+                    }
+                }
+                this._drawObject(c, S, cam.k, { x: mk.x, y: mk.y, w: mk.w, h: mk.h, rot: mk.rot, color: OBJ_COLOR.smart, type: mk.type, icon: OBJ_ICON[mk.type] || '📦' }, a, this._isOn(mk));
             });
+        },
+
+        // Zeichnet ein Raumobjekt (Rechteck oder Kreis + Symbol); highlight = "an"
+        _drawObject(c, S, k, o, alpha, highlight) {
+            const s = S(o.x, o.y), w = o.w * k, h = o.h * k;
+            const P = palette();
+            c.save();
+            c.globalAlpha = alpha;
+            c.translate(s[0], s[1]);
+            c.rotate((o.rot || 0) * Math.PI / 180);
+            c.beginPath();
+            if (OBJ_CIRCLE[o.type]) c.ellipse(0, 0, w / 2, h / 2, 0, 0, Math.PI * 2);
+            else {
+                const r = Math.min(4, w / 4, h / 4);
+                c.moveTo(-w / 2 + r, -h / 2); c.arcTo(w / 2, -h / 2, w / 2, h / 2, r); c.arcTo(w / 2, h / 2, -w / 2, h / 2, r);
+                c.arcTo(-w / 2, h / 2, -w / 2, -h / 2, r); c.arcTo(-w / 2, -h / 2, w / 2, -h / 2, r); c.closePath();
+            }
+            c.globalAlpha = alpha * (highlight ? 0.9 : 0.38);
+            c.fillStyle = highlight ? P.accent : o.color; c.fill();
+            c.globalAlpha = alpha;
+            c.lineWidth = 1.5; c.strokeStyle = highlight ? '#ffffff' : 'rgba(255,255,255,0.85)';
+            if (OBJ_DASHED[o.type]) c.setLineDash([4, 3]);
+            c.stroke();
+            c.restore();
+            const fs = Math.min(w, h) * 0.7;
+            if (fs >= 10) {
+                c.save(); c.globalAlpha = alpha; c.translate(s[0], s[1]);
+                c.font = Math.min(30, fs) + 'px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
+                c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#ffffff';
+                c.fillText(o.icon || '❖', 0, 1);
+                c.restore();
+            }
         },
 
         _drawDoor(c, S, d, k, wallW) {
@@ -762,7 +855,7 @@
             for (let i = m.markers.length - 1; i >= 0; i--) {
                 const mk = m.markers[i], room = m.byRoom[mk.roomId];
                 if (!room || room.floorId !== this.activeFloor) continue;
-                if (Math.hypot(mk.x * cam.k + cam.x - sx, mk.y * cam.k + cam.y - sy) <= 16) { this.openMarkerPopup(mk); return; }
+                if (Math.hypot(mk.x * cam.k + cam.x - sx, mk.y * cam.k + cam.y - sy) <= Math.max(16, (mk.w * cam.k) / 2 + 4)) { this.openMarkerPopup(mk); return; }
             }
             const rooms = this._floorRooms();
 
@@ -772,6 +865,16 @@
                     const target = sid(d.item.connectsToRoom);
                     if (!target || !m.byRoom[target]) continue;
                     if (Math.hypot(d.cx * cam.k + cam.x - sx, d.cy * cam.k + cam.y - sy) <= Math.max(14, (d.width / 2) * cam.k)) { this.setRoom(target); return; }
+                }
+            }
+            // 2b) Möbel / Elektrogeräte / Gartenelemente -> zugehöriger Raum
+            for (let i = rooms.length - 1; i >= 0; i--) {
+                const r = rooms[i];
+                for (let j = r.scenery.length - 1; j >= 0; j--) {
+                    const o = r.scenery[j], a = -(o.rot || 0) * Math.PI / 180;
+                    const dx = wx - o.x, dy = wy - o.y;
+                    const lx = dx * Math.cos(a) - dy * Math.sin(a), ly = dx * Math.sin(a) + dy * Math.cos(a);
+                    if (Math.abs(lx) <= Math.max(o.w, 14) / 2 && Math.abs(ly) <= Math.max(o.h, 14) / 2) { this.setRoom(r.id); return; }
                 }
             }
             // 3) Räume
@@ -889,7 +992,7 @@
 
             const area = room.areaM2 > 0 ? '≈ ' + room.areaM2.toFixed(1).replace('.', ',') + ' m²' : 'Fläche unbekannt';
             const devs = m.markers.filter(x => x.roomId === room.id).length;
-            bar.appendChild(make('span', 'shv-info', room.name + ' · ' + area + ' · ' + room.doors.length + ' Tür(en) · ' + room.windows.length + ' Fenster · ' + devs + ' Gerät(e)'));
+            bar.appendChild(make('span', 'shv-info', room.name + ' · ' + area + ' · ' + room.doors.length + ' Tür(en) · ' + room.windows.length + ' Fenster · ' + devs + ' Smart-Container'));
 
             const near = {};
             room.doors.forEach(d => { const t = sid(d.item.connectsToRoom); if (t && m.byRoom[t]) near[t] = true; });
