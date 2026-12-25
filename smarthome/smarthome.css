@@ -24,7 +24,7 @@ html, body {
     --sidebar-left-width: 220px;
     --sidebar-width: 300px;
     --sidebar-right-width: 300px;
-    --bottombar-height: 60px;
+    --bottombar-height: 0px;   /* Fußleiste entfernt */
 }
 
 /* ---------------------------------------------------------
