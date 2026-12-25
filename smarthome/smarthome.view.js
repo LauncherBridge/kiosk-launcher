@@ -8,12 +8,20 @@
  *     und besitzt KEIN eigenes Datenmodell.
  *   - Die Ansicht ändert keine Projektdaten. Einzige Schreibzugriffe:
  *       * "last_project"  (nur wenn du in der Ansicht das Projekt wechselst)
- *       * "smarthome_view_state_v1" (nur Vorschau-Schaltzustände von Geräten)
+ *       * "smarthome_view_state_v1" (nur Vorschau-Schaltzustände von Smart-Container-Markern)
  *   - Gerätesteuerung: Vorschau-Modus. Echte Hardware wird erst über einen
  *     späteren Adapter angebunden:  SmartHomeView.deviceAdapter = { setState(marker, patch) }
  *
- * Dargestellt werden: Etagen, Räume, Wände, Türen, Fenster (alle Typen, Rolladen),
- * Möbel, Elektrogeräte (inkl. Lampen), Gartenelemente und Smart-Device-Container (bedienbare Marker).
+ * Zustände (Anzeige):
+ *   - Türen und Fenster: isOpen (fehlt der Wert: geschlossen)
+ *   - Elektrogeräte (inkl. Lampen): state.on, optional state.brightness (0-100) -> leuchtender Schein
+ *   - Diese Werte stellt der Editor von Hand ein und speichert sie im Projekt.
+ *   - Live-Zustände (z. B. von Shelly-Sensoren) kommen über window.SmartHomeLiveState und überlagern die gespeicherten
+ *     Werte nur bei der Anzeige (werden nicht im Projekt gespeichert):
+ *         SmartHomeLiveState.set("<Element-ID>", { isOpen: true })              // Tür/Fenster
+ *         SmartHomeLiveState.set("<Element-ID>", { on: true, brightness: 60 })  // Lampe/Gerät
+ *         SmartHomeLiveState.clear("<Element-ID>")  /  .clear()  (alle)
+ *   - Editor und Ansicht zeichnen sich bei jeder Änderung automatisch neu.
  *
  * Öffentliche API (kompatibel zu smarthome.module.js / smarthome.ui.js):
  *   init(), refresh(), setFloor(id), setActiveFloor(id), setRoom(id),
@@ -35,6 +43,8 @@
     const LS_STATE = 'smarthome_view_state_v1';
     const PPM = 40;                       // Editor: PIXELS_PER_METER
     const DOOR_ARC_TYPES = new Set(['zimmertuer', 'haustuer', 'terrassentuer', 'gartentor']);
+    const OPEN_COLOR = '#ffa94d';         // Fenster: offen (geschlossen: blau)
+    const WINDOW_BLUE = '#4aa3ff';
 
     // Symbole/Formen der Raumobjekte (Schlüssel = Objekttyp, entspricht dem Katalog im Editor)
     const OBJ_ICON = {
@@ -66,6 +76,72 @@
         : (x && typeof x === 'object' ? Object.values(x).filter(Boolean) : []);
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
     const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+
+    // ------------------------------------------------------------------
+    // Live-Zustände (volatil, nicht im Projekt gespeichert). Wird von Editor UND Ansicht verwendet.
+    // ------------------------------------------------------------------
+    const LiveState = global.SmartHomeLiveState || (function () {
+        const store = Object.create(null);
+        const subs = new Set();
+        const notify = id => subs.forEach(fn => { try { fn(id); } catch (e) { console.warn('[SmartHomeLiveState]', e); } });
+        const clean = patch => {
+            const o = {};
+            if (!patch || typeof patch !== 'object') return o;
+            if (typeof patch.isOpen === 'boolean') o.isOpen = patch.isOpen;
+            if (typeof patch.on === 'boolean') o.on = patch.on;
+            if (patch.brightness !== undefined && patch.brightness !== null && Number.isFinite(Number(patch.brightness))) {
+                o.brightness = clamp(Number(patch.brightness), 0, 100);
+            }
+            return o;
+        };
+        return {
+            // Werte für ein Element setzen (mit vorhandenen Live-Werten zusammengeführt)
+            set(id, patch) {
+                const key = sid(id);
+                const p = clean(patch);
+                if (!key || !Object.keys(p).length) return false;
+                store[key] = Object.assign({}, store[key], p);
+                notify(key);
+                return true;
+            },
+            get(id) { return store[sid(id)] || null; },
+            // ohne Argument: alle Live-Werte entfernen
+            clear(id) {
+                if (id === undefined) {
+                    const had = Object.keys(store);
+                    had.forEach(k => { delete store[k]; });
+                    if (had.length) notify(null);
+                    return;
+                }
+                const key = sid(id);
+                if (store[key]) { delete store[key]; notify(key); }
+            },
+            subscribe(fn) {
+                if (typeof fn !== 'function') return function () {};
+                subs.add(fn);
+                return function () { subs.delete(fn); };
+            },
+            // wirksamer Zustand: Live-Wert, sonst der gespeicherte Wert
+            isOpen(o) {
+                const l = o && o.id ? store[sid(o.id)] : null;
+                if (l && typeof l.isOpen === 'boolean') return l.isOpen;
+                return !!(o && o.isOpen);
+            },
+            isOn(o) {
+                const l = o && o.id ? store[sid(o.id)] : null;
+                if (l && typeof l.on === 'boolean') return l.on;
+                const s = o && o.state;
+                return !!(s && (s.on || s.isOn || s.ison));
+            },
+            brightness(o) {
+                const l = o && o.id ? store[sid(o.id)] : null;
+                if (l && typeof l.brightness === 'number') return l.brightness;
+                const b = Number(o && o.state && o.state.brightness);
+                return Number.isFinite(b) ? clamp(b, 0, 100) : null;
+            }
+        };
+    })();
+    if (!global.SmartHomeLiveState) global.SmartHomeLiveState = LiveState;
 
     function palette() {
         const c = (global.SmartHomeTheme && global.SmartHomeTheme.colors) || {};
@@ -240,7 +316,8 @@
                     id: sid(o.id), kind: g[0], type: type, x: x, y: y,
                     w: num(o.width) > 0 ? num(o.width) : 24, h: num(o.height) > 0 ? num(o.height) : 24,
                     rot: num(o.rotation) || 0, color: sid(o.color) || (type.indexOf('lampe_') === 0 ? LAMP_COLOR : OBJ_COLOR[g[0]]),
-                    name: sid(o.customName), icon: OBJ_ICON[type] || '❖'
+                    name: sid(o.customName), icon: OBJ_ICON[type] || '❖',
+                    state: isObj(o.state) ? o.state : {}          // gespeicherter Zustand (state.on / state.brightness)
                 });
             });
         });
@@ -359,11 +436,21 @@
         return model;
     }
 
+    // Zustandszähler eines Raums (für Info-Leiste und describe())
+    function roomStates(room) {
+        const devices = room.scenery.filter(o => o.kind === 'device');
+        return {
+            devicesOn: devices.filter(o => LiveState.isOn(o)).length,
+            windowsOpen: room.windows.filter(w => LiveState.isOpen(w.item)).length,
+            doorsOpen: room.doors.filter(d => sid(d.item.type) !== 'durchgang' && LiveState.isOpen(d.item)).length
+        };
+    }
+
     // ------------------------------------------------------------------
     // View
     // ------------------------------------------------------------------
     const View = {
-        version: '1.2',
+        version: '1.3',
 
         // öffentlicher Zustand
         activeFloor: null,
@@ -434,6 +521,7 @@
         describe() {
             const m = this.model;
             if (!m) return { project: null, hinweis: 'Kein gespeichertes Editor-Projekt gefunden.' };
+            const st = m.rooms.map(roomStates);
             return {
                 projectId: this.projectId, name: m.name,
                 etagen: m.floors.length, raeume: m.rooms.length,
@@ -442,6 +530,9 @@
                 fenster: m.rooms.reduce((s, r) => s + r.windows.length, 0),
                 smartContainer: m.markers.length,
                 objekte: m.rooms.reduce((s, r) => s + r.scenery.length, 0),
+                geraeteAn: st.reduce((s, x) => s + x.devicesOn, 0),
+                fensterOffen: st.reduce((s, x) => s + x.windowsOpen, 0),
+                tuerenOffen: st.reduce((s, x) => s + x.doorsOpen, 0),
                 aktiveEtage: this.activeFloor, aktiverRaum: this.activeRoom
             };
         },
@@ -608,6 +699,9 @@
                 c.fill();
             });
 
+            // 1a) Leuchtender Schein eingeschalteter Geräte (auf den jeweiligen Raum begrenzt)
+            rooms.forEach(r => this._drawGlows(c, S, cam.k, r, hasActive && r.id !== this.activeRoom ? 0.45 : 1));
+
             // 1b) Möbel, Elektrogeräte (Lampen), Gartenelemente
             rooms.forEach(r => {
                 const a = hasActive && r.id !== this.activeRoom ? 0.45 : 1;
@@ -641,14 +735,14 @@
                 c.globalAlpha = 1;
             });
 
-            // 3) Fenster (je Typ)
+            // 3) Fenster (je Typ und Zustand)
             rooms.forEach(r => {
                 c.globalAlpha = hasActive && r.id !== this.activeRoom ? 0.45 : 1;
                 r.windows.forEach(wd => this._drawWindow(c, S, cam.k, wd, wallW, r));
                 c.globalAlpha = 1;
             });
 
-            // 4) Türen
+            // 4) Türen (je Typ und Zustand)
             rooms.forEach(r => {
                 c.globalAlpha = hasActive && r.id !== this.activeRoom ? 0.45 : 1;
                 r.doors.forEach(d => this._drawDoor(c, S, d, cam.k, wallW));
@@ -685,10 +779,47 @@
             });
         },
 
-        // Zeichnet ein Raumobjekt (Rechteck oder Kreis + Symbol); highlight = "an"
+        // Leuchtender Schein um eingeschaltete Geräte: Lampen warmgelb, übrige Geräte grün; Helligkeit skaliert die Stärke.
+        _drawGlows(c, S, k, room, alpha) {
+            const lit = room.scenery.filter(o => o.kind === 'device' && LiveState.isOn(o));
+            if (!lit.length) return;
+            c.save();
+            c.globalAlpha = alpha;
+            if (room.closed && room.pts.length >= 3) {
+                c.beginPath();
+                room.pts.forEach((p, i) => { const s = S(p.x, p.y); if (i) c.lineTo(s[0], s[1]); else c.moveTo(s[0], s[1]); });
+                c.closePath();
+                c.clip();
+            }
+            lit.forEach(o => {
+                const lamp = o.type.indexOf('lampe_') === 0;
+                const pad = lamp ? 34 : 24;
+                const rx = Math.max(12, (o.w / 2 + pad) * k), ry = Math.max(12, (o.h / 2 + pad) * k);
+                const br = LiveState.brightness(o);
+                const kk = br === null ? 1 : Math.max(0.2, br / 100);
+                const rgb = lamp ? '255,214,102' : '111,227,160';
+                const s = S(o.x, o.y);
+                c.save();
+                c.translate(s[0], s[1]);
+                c.rotate((o.rot || 0) * Math.PI / 180);
+                c.scale(1, ry / rx);
+                const g = c.createRadialGradient(0, 0, 0, 0, 0, rx);
+                g.addColorStop(0, 'rgba(' + rgb + ',' + (0.6 * kk) + ')');
+                g.addColorStop(0.5, 'rgba(' + rgb + ',' + (0.28 * kk) + ')');
+                g.addColorStop(1, 'rgba(' + rgb + ',0)');
+                c.fillStyle = g;
+                c.beginPath(); c.arc(0, 0, rx, 0, Math.PI * 2); c.fill();
+                c.restore();
+            });
+            c.restore();
+        },
+
+        // Zeichnet ein Raumobjekt (Rechteck oder Kreis + Symbol); highlight = "an" (Marker)
         _drawObject(c, S, k, o, alpha, highlight) {
             const s = S(o.x, o.y), w = o.w * k, h = o.h * k;
             const P = palette();
+            const lit = o.kind === 'device' && LiveState.isOn(o);
+            const lamp = lit && o.type.indexOf('lampe_') === 0;
             c.save();
             c.globalAlpha = alpha;
             c.translate(s[0], s[1]);
@@ -700,8 +831,8 @@
                 c.moveTo(-w / 2 + r, -h / 2); c.arcTo(w / 2, -h / 2, w / 2, h / 2, r); c.arcTo(w / 2, h / 2, -w / 2, h / 2, r);
                 c.arcTo(-w / 2, h / 2, -w / 2, -h / 2, r); c.arcTo(-w / 2, -h / 2, w / 2, -h / 2, r); c.closePath();
             }
-            c.globalAlpha = alpha * (highlight ? 0.9 : 0.38);
-            c.fillStyle = highlight ? P.accent : o.color; c.fill();
+            c.globalAlpha = alpha * (highlight ? 0.9 : (lit ? 0.85 : 0.38));
+            c.fillStyle = highlight ? P.accent : (lit ? (lamp ? '#ffe27a' : '#8ff0b8') : o.color); c.fill();
             c.globalAlpha = alpha;
             c.lineWidth = 1.5; c.strokeStyle = highlight ? '#ffffff' : 'rgba(255,255,255,0.85)';
             if (OBJ_DASHED[o.type]) c.setLineDash([4, 3]);
@@ -717,9 +848,11 @@
             }
         },
 
-        // Fenster je Typ: einfach, doppelt, kipp, schiebe, rund, Dachfenster; Rolladen als gestrichelte Linie außen
+        // Fenster je Typ und Zustand. Geschlossen = blau; offen = orange: Flügel schwingen nach innen, Kippfenster gekippt,
+        // Schiebefenster auseinandergeschoben. Rolladen als gestrichelte Linie außen.
         _drawWindow(c, S, k, wd, wallW, room) {
             const it = wd.item, type = sid(it.type);
+            const open = LiveState.isOpen(it);
             const hw = wd.width / 2;
             const A = S(wd.cx - wd.tx * hw, wd.cy - wd.ty * hw), B = S(wd.cx + wd.tx * hw, wd.cy + wd.ty * hw);
             const C = S(wd.cx, wd.cy);
@@ -728,43 +861,67 @@
             let nx = -wd.ty, ny = wd.tx;
             if (room.closed && room.pts.length >= 3 && !pointInPoly(wd.cx + nx * 8, wd.cy + ny * 8, room.pts)) { nx = -nx; ny = -ny; }
 
-            const BLUE = '#4aa3ff';
+            const COL = open ? OPEN_COLOR : WINDOW_BLUE;
             const line = (a, b, lw, color) => {
-                c.strokeStyle = color || BLUE; c.lineWidth = lw;
+                c.strokeStyle = color || COL; c.lineWidth = lw;
                 c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke();
             };
             const off = (p, d) => [p[0] + nx * d, p[1] + ny * d];
             const lerp = f => [A[0] + (B[0] - A[0]) * f, A[1] + (B[1] - A[1]) * f];
+            const thin = Math.max(1.2, wallW * 0.3);
+            const sash = Math.max(2, wallW * 0.6);
 
             c.save();
             c.lineCap = 'butt';
             if (type === 'fenster_doppelt') {
-                const d = Math.max(1.5, wallW * 0.35);
-                line(off(A, d), off(B, d), Math.max(1.5, wallW * 0.5));
-                line(off(A, -d), off(B, -d), Math.max(1.5, wallW * 0.5));
-                line(off(C, d * 1.6), off(C, -d * 1.6), 1.5);
+                if (open) {
+                    c.save(); c.globalAlpha *= 0.6; line(A, B, thin); c.restore();
+                    const L = hw * k;                                   // beide Flügel schwingen nach innen
+                    line(A, off(A, L), sash); line(B, off(B, L), sash);
+                } else {
+                    const d = Math.max(1.5, wallW * 0.35);
+                    line(off(A, d), off(B, d), Math.max(1.5, wallW * 0.5));
+                    line(off(A, -d), off(B, -d), Math.max(1.5, wallW * 0.5));
+                    line(off(C, d * 1.6), off(C, -d * 1.6), 1.5);
+                }
             } else if (type === 'fenster_kipp') {
                 line(A, B, wallW + 1);
-                const tip = off(C, Math.max(6, 12 * k));
-                c.globalAlpha *= 0.9;
-                line(A, tip, 1.3); line(B, tip, 1.3);
+                const tip = off(C, open ? Math.max(12, 22 * k) : Math.max(6, 12 * k));
+                c.save(); c.globalAlpha *= open ? 1 : 0.9;
+                line(A, tip, open ? 1.8 : 1.3); line(B, tip, open ? 1.8 : 1.3);
+                c.restore();
             } else if (type === 'fenster_schiebe') {
                 const d = Math.max(1.5, wallW * 0.5);
-                line(off(lerp(0), -d), off(lerp(0.6), -d), Math.max(2, wallW * 0.6));
-                line(off(lerp(0.4), d), off(lerp(1), d), Math.max(2, wallW * 0.6));
+                const cutA = open ? 0.45 : 0.6, cutB = open ? 0.55 : 0.4;   // offen: Flügel auseinandergeschoben
+                line(off(lerp(0), -d), off(lerp(cutA), -d), Math.max(2, wallW * 0.6));
+                line(off(lerp(cutB), d), off(lerp(1), d), Math.max(2, wallW * 0.6));
             } else if (type === 'fenster_rund') {
                 const r = Math.max(4, hw * k);
-                c.strokeStyle = BLUE; c.lineWidth = Math.max(2, wallW * 0.7);
+                c.strokeStyle = COL; c.lineWidth = Math.max(2, wallW * 0.7);
                 c.beginPath(); c.arc(C[0], C[1], r, 0, Math.PI * 2); c.stroke();
-                c.lineWidth = 1; c.globalAlpha *= 0.6;
+                c.save(); c.lineWidth = 1; c.globalAlpha *= 0.6;
                 c.beginPath(); c.arc(C[0], C[1], Math.max(2, r - 4), 0, Math.PI * 2); c.stroke();
+                c.restore();
+                if (open) line(C, off(C, r * 0.9), sash);                 // aufgeschwenkter Flügel
             } else if (type === 'dachfenster') {
                 const dep = Math.max(8, 14 * k);
                 const P3 = off(B, dep), P4 = off(A, dep);
-                c.strokeStyle = BLUE; c.lineWidth = 2;
-                c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(B[0], B[1]); c.lineTo(P3[0], P3[1]); c.lineTo(P4[0], P4[1]); c.closePath(); c.stroke();
-                c.lineWidth = 1; c.globalAlpha *= 0.7;
+                c.strokeStyle = COL; c.lineWidth = 2;
+                c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(B[0], B[1]); c.lineTo(P3[0], P3[1]); c.lineTo(P4[0], P4[1]); c.closePath();
+                if (open) { c.save(); c.globalAlpha *= 0.28; c.fillStyle = COL; c.fill(); c.restore(); }
+                c.stroke();
+                c.save(); c.lineWidth = 1; c.globalAlpha *= 0.7;
                 c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(P3[0], P3[1]); c.moveTo(B[0], B[1]); c.lineTo(P4[0], P4[1]); c.stroke();
+                c.restore();
+            } else if (open) {
+                c.save(); c.globalAlpha *= 0.6; line(A, B, thin); c.restore();   // Rahmen
+                const L = hw * 2 * k;
+                line(A, off(A, L), sash);                                          // Flügel schwingt nach innen
+                const a0 = Math.atan2(B[1] - A[1], B[0] - A[0]), a1 = Math.atan2(ny, nx);
+                const dA = Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
+                c.save(); c.strokeStyle = COL; c.globalAlpha *= 0.5; c.lineWidth = 1;
+                c.beginPath(); c.arc(A[0], A[1], L, a0, a1, dA < 0); c.stroke();
+                c.restore();
             } else {
                 line(A, B, wallW + 1);
                 line(A, B, Math.max(1, wallW / 3), '#d6ebff');
@@ -778,46 +935,89 @@
             c.restore();
         },
 
+        // Türen je Typ und Zustand (isOpen; fehlt der Wert: geschlossen), analog zum Editor:
+        //   Drehflügel: geschlossen = Blatt in der Öffnung, Schwenkbereich blass; offen = Blatt 90° aufgeschwenkt + Schwelle
+        //   Schiebe-/Falttür: offen = Blatt zur Seite geschoben; Garagentor: offen = Torblatt verschoben (transparent)
+        //   Durchgang: ohne Zustand; Dachluke: offen = gestricheltes Quadrat ohne Kreuz
         _drawDoor(c, S, d, k, wallW) {
             const it = d.item, type = sid(it.type);
+            const open = LiveState.isOpen(it);
             const col = (it.design && it.design.blatt && typeof it.design.blatt.color === 'string' && it.design.blatt.color) || '#ffffff';
             if (d.roof) {
                 const s = S(d.cx, d.cy), half = Math.max(8, (d.width / 2) * k);
+                c.save();
                 c.strokeStyle = col; c.lineWidth = 2;
+                if (open) c.setLineDash([4, 3]);
                 c.strokeRect(s[0] - half, s[1] - half, half * 2, half * 2);
-                c.beginPath(); c.moveTo(s[0] - half, s[1] - half); c.lineTo(s[0] + half, s[1] + half);
-                c.moveTo(s[0] + half, s[1] - half); c.lineTo(s[0] - half, s[1] + half); c.stroke();
+                c.setLineDash([]);
+                if (!open) {
+                    c.beginPath(); c.moveTo(s[0] - half, s[1] - half); c.lineTo(s[0] + half, s[1] + half);
+                    c.moveTo(s[0] + half, s[1] - half); c.lineTo(s[0] - half, s[1] + half); c.stroke();
+                }
+                c.restore();
                 return;
             }
             const hw = d.width / 2;
             const x1 = d.cx - d.tx * hw, y1 = d.cy - d.ty * hw, x2 = d.cx + d.tx * hw, y2 = d.cy + d.ty * hw;
             const A = S(x1, y1), B = S(x2, y2);
-            c.strokeStyle = col; c.lineCap = 'round';
+            const lw = Math.max(2, wallW * 0.6);
+            const side = num(it.side) < 0 ? -1 : 1;
+            const seg = (P, Q, w, alpha, dash) => {
+                c.save(); c.strokeStyle = col; c.lineCap = 'round'; c.lineWidth = w; c.globalAlpha *= alpha;
+                if (dash) c.setLineDash(dash);
+                c.beginPath(); c.moveTo(P[0], P[1]); c.lineTo(Q[0], Q[1]); c.stroke(); c.restore();
+            };
 
+            // Drehflügel mit Scharnier
             if (DOOR_ARC_TYPES.has(type) && (it.hinge === 'start' || it.hinge === 'end')) {
                 const hingeA = it.hinge === 'start';
                 const H = hingeA ? A : B, O = hingeA ? B : A;
                 const ex = O[0] - H[0], ey = O[1] - H[1], len = Math.hypot(ex, ey);
                 if (len > 0) {
-                    const side = num(it.side) < 0 ? -1 : 1;
-                    const tipX = H[0] + (-ey / len) * len * side, tipY = H[1] + (ex / len) * len * side;
-                    c.lineWidth = Math.max(2, wallW * 0.6);
-                    c.beginPath(); c.moveTo(H[0], H[1]); c.lineTo(tipX, tipY); c.stroke();
-                    const a0 = Math.atan2(ey, ex), a1 = Math.atan2(tipY - H[1], tipX - H[0]);
-                    c.lineWidth = 1; c.globalAlpha *= 0.7;
-                    c.beginPath(); c.arc(H[0], H[1], len, a0, a1, side < 0); c.stroke();
-                    c.globalAlpha /= 0.7;
+                    const tip = [H[0] + (-ey / len) * len * side, H[1] + (ex / len) * len * side];
+                    const a0 = Math.atan2(ey, ex), a1 = Math.atan2(tip[1] - H[1], tip[0] - H[0]);
+                    const arc = alpha => {
+                        c.save(); c.strokeStyle = col; c.lineWidth = 1; c.globalAlpha *= alpha;
+                        c.beginPath(); c.arc(H[0], H[1], len, a0, a1, side < 0); c.stroke(); c.restore();
+                    };
+                    if (open) {
+                        seg(A, B, 1, 0.6);                 // Schwelle
+                        seg(H, tip, lw, 1);                // aufgeschwenktes Blatt
+                        arc(0.7);
+                    } else {
+                        seg(A, B, lw, 1);                  // Blatt in der Öffnung
+                        seg(H, tip, 1, 0.3, [4, 3]);       // Schwenkbereich nur angedeutet
+                        arc(0.3);
+                    }
                 }
                 return;
             }
-            c.lineWidth = Math.max(2, wallW * 0.6);
-            if (type === 'durchgang') c.setLineDash([6, 5]);
-            c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(B[0], B[1]); c.stroke();
-            c.setLineDash([]);
-            if (type === 'schiebetuer' || type === 'garagentor' || type === 'falttuer') {
-                const nx = -d.ty * wallW * 0.9, ny = d.tx * wallW * 0.9;
-                c.lineWidth = 1.5;
-                c.beginPath(); c.moveTo(A[0] + nx, A[1] + ny); c.lineTo(B[0] + nx, B[1] + ny); c.stroke();
+
+            // Durchgang: dauerhaft offen, ohne Zustand
+            if (type === 'durchgang') { seg(A, B, lw, 1, [6, 5]); return; }
+
+            const nx = -d.ty, ny = d.tx;
+            const lerp = f => [A[0] + (B[0] - A[0]) * f, A[1] + (B[1] - A[1]) * f];
+            if (!open) {
+                seg(A, B, lw, 1);
+                if (type === 'schiebetuer' || type === 'garagentor' || type === 'falttuer') {
+                    const o = wallW * 0.9;
+                    seg([A[0] + nx * o, A[1] + ny * o], [B[0] + nx * o, B[1] + ny * o], 1.5, 1);
+                }
+                return;
+            }
+            seg(A, B, 1, 0.6);                             // Schwelle
+            if (type === 'garagentor') {
+                const o = 40 * k * side;                   // Torblatt: verschoben und transparent
+                c.save(); c.strokeStyle = col; c.globalAlpha *= 0.28; c.lineWidth = Math.max(6, wallW * 3);
+                c.beginPath(); c.moveTo(A[0] + nx * o, A[1] + ny * o); c.lineTo(B[0] + nx * o, B[1] + ny * o); c.stroke(); c.restore();
+            } else if (type === 'schiebetuer' || type === 'falttuer') {
+                const o = wallW * 1.8;                     // Blatt zur Seite geschoben (halbe Öffnung)
+                seg([A[0] + nx * o, A[1] + ny * o], [lerp(0.5)[0] + nx * o, lerp(0.5)[1] + ny * o], lw, 1);
+            } else {
+                // Drehflügel ohne gesetztes Scharnier: Blatt um das Anfangsende aufgeschwenkt
+                const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
+                seg(A, [A[0] + nx * L * side, A[1] + ny * L * side], lw, 1);
             }
         },
 
@@ -895,6 +1095,9 @@
             global.addEventListener('storage', e => {
                 if (e.key === LS_LAST || (e.key && e.key.indexOf(LS_PREFIX) === 0)) this.refresh();
             });
+
+            // Live-Zustände (z. B. Shelly): Ansicht und Info-Leiste aktualisieren
+            LiveState.subscribe(() => { this.draw(); this._renderBottom(); });
 
             if (global.ResizeObserver && this.root) {
                 this._ro = new ResizeObserver(() => { if (this._resize()) { if (!this._anim) this._fit(false); } });
@@ -1062,7 +1265,14 @@
 
             const area = room.areaM2 > 0 ? '≈ ' + room.areaM2.toFixed(1).replace('.', ',') + ' m²' : 'Fläche unbekannt';
             const devs = m.markers.filter(x => x.roomId === room.id).length;
-            bar.appendChild(make('span', 'shv-info', room.name + ' · ' + area + ' · ' + room.doors.length + ' Tür(en) · ' + room.windows.length + ' Fenster · ' + devs + ' Smart-Container'));
+            let info = room.name + ' · ' + area + ' · ' + room.doors.length + ' Tür(en) · ' + room.windows.length + ' Fenster · ' + devs + ' Smart-Container';
+            // aktuelle Zustände (nur wenn etwas an/offen ist)
+            const st = roomStates(room), parts = [];
+            if (st.devicesOn) parts.push(st.devicesOn + ' ' + (st.devicesOn === 1 ? 'Gerät' : 'Geräte') + ' an');
+            if (st.windowsOpen) parts.push(st.windowsOpen + ' ' + (st.windowsOpen === 1 ? 'Fenster' : 'Fenster') + ' offen');
+            if (st.doorsOpen) parts.push(st.doorsOpen + ' ' + (st.doorsOpen === 1 ? 'Tür' : 'Türen') + ' offen');
+            if (parts.length) info += ' · ' + parts.join(', ');
+            bar.appendChild(make('span', 'shv-info', info));
 
             const near = {};
             room.doors.forEach(d => { const t = sid(d.item.connectsToRoom); if (t && m.byRoom[t]) near[t] = true; });
