@@ -9304,6 +9304,7 @@ Object.assign(RoomDesigner, {
         window.hit = null;
         const n = document.getElementById("rd-notice");
         if (n) n.style.display = "none";
+        if (window.EditorHistory && window.EditorHistory.closeUi) window.EditorHistory.closeUi();   // Rückfrage-Dialog und Hover-Info
     },
 
     placeRoomObjectAt(wx, wy) {
@@ -10281,6 +10282,7 @@ Object.assign(RoomDesigner, {
     updateFloorBadge() {
         const el = ensureFloorBadge();
         el.style.display = this.floorMode ? "flex" : "none";
+        try { if (window.EditorHistory) window.EditorHistory.updateButtons(); } catch (err) { /* ignore */ }
     },
 
     // ============================================================================
@@ -10784,7 +10786,9 @@ function clampRoomObjectSize(v) {
 (function () {
     const st = document.createElement("style");
     st.textContent = "body:not(.editor-mode) #rd-context-menu{display:none!important}" +
-        "#editor-titlebar-right button:disabled{opacity:.35;cursor:default;pointer-events:none}";
+        "#editor-titlebar-right button{position:relative}" +
+        "#editor-titlebar-right button.eh-off{opacity:.38;cursor:default}" +
+        "#editor-titlebar-right button.eh-other::after{content:\"\";position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:#ffb86c;box-shadow:0 0 6px #ffb86c}";
     document.head.appendChild(st);
 })();
 
@@ -10946,8 +10950,9 @@ document.addEventListener("keydown", e => {
 //  - bis zu 50 Schritte (und höchstens ca. 30 MB), ältere fallen weg
 //  - Änderungen, die innerhalb von 250 ms im selben Raum erfolgen, bilden einen Schritt
 //  - Undo/Redo betrifft das gesamte Projekt; jeder Schritt merkt sich den Raum, in dem die Änderung stattfand
-//  - liegt dieser Raum nicht in der Anzeige, wird vorher gefragt; bei Ja wird zum Raum gesprungen
-//  - Ausnahme: In der Etagenansicht wird ohne Rückfrage zu einem Raum derselben (angezeigten) Etage gewechselt
+//  - liegt dieser Raum nicht im AKTIVEN Raum (auch nicht in der Etagenansicht), wird vorher in einem eigenen Dialog gefragt;
+//    bei Ja wird zum Raum gesprungen. Der Knopf trägt dann einen orangen Punkt.
+//  - Hover über Undo/Redo zeigt, was der nächste Schritt bewirkt (Beschreibung, Raum, Hinweis, Schrittzahl)
 // ============================================================================
 window.EditorHistory = {
     MAX_STEPS: 50,
@@ -10975,6 +10980,7 @@ window.EditorHistory = {
     },
 
     _norm(k, v) {
+        if (k === "roomId") return undefined;                     // wird beim Speichern automatisch ergänzt: keine Benutzeränderung
         if (v === null) return undefined;
         if (Array.isArray(v) && v.length === 0) return undefined;
         if (typeof v === "number") return Math.round(v * 100) / 100;
@@ -11090,18 +11096,294 @@ window.EditorHistory = {
     undoSteps() { return this.index > 0 ? this.index : 0; },
     redoSteps() { return this.index >= 0 ? this.states.length - 1 - this.index : 0; },
 
+    // ------------------------------------------------------------------
+    // Beschreibung eines Schritts (aus dem Vergleich zweier Projektstände)
+    // ------------------------------------------------------------------
+    _kind: { doors: "Tür", windows: "Fenster", furniture: "Möbel", devices: "Gerät", smartContainers: "Smart-Container", garden: "Gartenelement" },
+    _kinds: { doors: "Türen", windows: "Fenster", furniture: "Möbel", devices: "Geräte", smartContainers: "Smart-Container", garden: "Gartenelemente" },
+
+    _elemName(list, o) {
+        if (!o) return "Element";
+        if (o.customName) return String(o.customName);
+        const t = String(o.type || "");
+        if (list === "doors") return (typeof DOOR_LABELS !== "undefined" && DOOR_LABELS[t]) || t || "Tür";
+        if (list === "windows") return (typeof WINDOW_TYPES !== "undefined" && WINDOW_TYPES[t] && WINDOW_TYPES[t].label) || "Fenster";
+        const d = typeof roomObjectDef === "function" ? roomObjectDef(t) : null;
+        return (d && d.label) || t || "Element";
+    },
+
+    // Kurztext zu einer Änderung an einem vorhandenen Element
+    _changeText(list, A, B, nv) {
+        const kind = this._kind[list], name = this._elemName(list, B);
+        const diff = k => nv(A[k]) !== nv(B[k]);
+        const d = [];
+        if (diff("isOpen")) d.push(B.isOpen ? "geöffnet" : "geschlossen");
+        if (list === "devices" && diff("state")) {
+            const sa = A.state || {}, sb = B.state || {};
+            if (!!sa.on !== !!sb.on) d.push(sb.on ? "eingeschaltet" : "ausgeschaltet");
+            else if (nv(sa.brightness) !== nv(sb.brightness)) d.push("Helligkeit geändert");
+            else d.push("Zustand geändert");
+        }
+        if (!!A.hasRolladen !== !!B.hasRolladen) d.push(B.hasRolladen ? "Rolladen hinzugefügt" : "Rolladen entfernt");
+        else if (diff("rolladenPos")) d.push("Rolladen " + (typeof rolladenLabel === "function" ? rolladenLabel(Number(B.rolladenPos) || 0) : "geändert"));
+        if (diff("hinge") || diff("side") || diff("hingeAngle")) d.push(list === "windows" ? "Anschlag/Öffnungsrichtung geändert" : "Scharnier geändert");
+        if (diff("width") || (list !== "doors" && list !== "windows" && diff("height"))) d.push(list === "doors" || list === "windows" ? "Breite geändert" : "Größe geändert");
+        if (diff("rotation")) d.push("gedreht");
+        if (diff("customName")) {
+            const oldName = this._elemName(list, A);
+            if (d.length === 0 && !diff("x") && !diff("y")) return kind + " umbenannt: „" + oldName + "“ → „" + name + "“";
+            d.push("umbenannt");
+        }
+        if (diff("connectsToRoom") || diff("primaryRoomId")) d.push("Türverbindung geändert");
+        if (diff("design")) d.push("Design geändert");
+        if (diff("type")) d.push("Typ geändert");
+        if (diff("color")) d.push("Farbe geändert");
+        if (diff("linkedObjectId") || diff("deviceBindings") || diff("capabilities")) d.push("Zuordnung geändert");
+        if (!d.length && (diff("x") || diff("y") || diff("t") || diff("wallIndex"))) d.push("verschoben");
+        if (!d.length) d.push("geändert");
+        return kind + " „" + name + "“ " + d.join(", ");
+    },
+
+    // a = älterer, b = neuerer Stand (geparste Projekte) -> kurzer deutscher Text, was sich geändert hat
+    _describe(a, b) {
+        const nv = v => stableJson(JSON.parse(JSON.stringify(v === undefined ? null : v, (k, x) => this._norm(k, x)) ?? "null"));
+        const R = v => Math.round((Number(v) || 0) * 100) / 100;
+        const out = [];
+        const add = t => { if (t && !out.includes(t)) out.push(t); };
+        const lists = ["doors", "windows", "furniture", "devices", "smartContainers", "garden"];
+
+        if ((a.meta && a.meta.name || "") !== (b.meta && b.meta.name || "")) add("Projekt umbenannt");
+
+        const fa = a.floors || {}, fb = b.floors || {};
+        new Set([...Object.keys(fa), ...Object.keys(fb)]).forEach(id => {
+            if (!fa[id]) add("Etage „" + (fb[id].name || "Etage") + "“ angelegt");
+            else if (!fb[id]) add("Etage „" + (fa[id].name || "Etage") + "“ gelöscht");
+            else if ((fa[id].name || "") !== (fb[id].name || "")) add("Etage umbenannt: „" + (fa[id].name || "Etage") + "“ → „" + (fb[id].name || "Etage") + "“");
+        });
+
+        const ra = a.rooms || {}, rb = b.rooms || {};
+        const movedRooms = [];
+        const posKeys = ["x", "y", "t", "wallIndex"];
+        const posOnly = (A, B) => {
+            const strip = o => { const c = Object.assign({}, o); posKeys.forEach(k => delete c[k]); return c; };
+            return nv(strip(A)) === nv(strip(B));
+        };
+        new Set([...Object.keys(ra), ...Object.keys(rb)]).forEach(id => {
+            const A = ra[id], B = rb[id];
+            if (!A && B) { add("Raum „" + (B.name || "Raum") + "“ angelegt"); return; }
+            if (A && !B) { add("Raum „" + (A.name || "Raum") + "“ gelöscht"); return; }
+            const rn = B.name || "Raum";
+            if ((A.name || "") !== (B.name || "")) add("Raum umbenannt: „" + (A.name || "Raum") + "“ → „" + rn + "“");
+            if (String(A.floorId) !== String(B.floorId)) add("Raum „" + rn + "“ in eine andere Etage verschoben");
+            const pa = Array.isArray(A.points) ? A.points : [], pb = Array.isArray(B.points) ? B.points : [];
+            let roomMoved = false;
+            if (nv(pa) !== nv(pb)) {
+                roomMoved = pa.length === pb.length && pa.length > 0;
+                if (roomMoved) {
+                    const dx = R(pb[0].x - pa[0].x), dy = R(pb[0].y - pa[0].y);
+                    roomMoved = pa.every((p, i) => R(pb[i].x - p.x) === dx && R(pb[i].y - p.y) === dy);
+                }
+                if (roomMoved) movedRooms.push(rn); else add("Form von Raum „" + rn + "“ geändert");
+            }
+            if (!!A.isClosed !== !!B.isClosed) add("Raum „" + rn + "“ " + (B.isClosed ? "geschlossen" : "geöffnet"));
+            if ((A.color || "") !== (B.color || "")) add("Raumfarbe von „" + rn + "“ geändert");
+
+            lists.forEach(l => {
+                const mapOf = room => { const m = {}; (Array.isArray(room[l]) ? room[l] : []).forEach((o, i) => { if (o && typeof o === "object") m[o.id || ("#" + i)] = o; }); return m; };
+                const ma = mapOf(A), mb = mapOf(B);
+                const added = [], removed = [], changed = [];
+                Object.keys(mb).forEach(k => { if (!ma[k]) added.push(mb[k]); else if (nv(ma[k]) !== nv(mb[k])) changed.push([ma[k], mb[k]]); });
+                Object.keys(ma).forEach(k => { if (!mb[k]) removed.push(ma[k]); });
+                const many = (arr, verb) => arr.length === 1
+                    ? this._kind[l] + " „" + this._elemName(l, arr[0]) + "“ " + verb
+                    : arr.length + " " + this._kinds[l] + " " + verb;
+                if (added.length) add(many(added, "hinzugefügt"));
+                if (removed.length) add(many(removed, "entfernt"));
+                changed.forEach(c => {
+                    if (roomMoved && posOnly(c[0], c[1])) return;          // wandert mit dem Raum: nicht einzeln aufführen
+                    add(this._changeText(l, c[0], c[1], nv));
+                });
+            });
+        });
+
+        if (movedRooms.length) {
+            out.unshift(movedRooms.length === 1 ? "Raum „" + movedRooms[0] + "“ verschoben" : "Räume " + movedRooms.map(n => "„" + n + "“").join(", ") + " verschoben");
+        }
+        if (!out.length) add("Änderung am Projekt");
+        return out.slice(0, 2).join("; ") + (out.length > 2 ? " … und " + (out.length - 2) + " weitere Änderung" + (out.length - 2 === 1 ? "" : "en") : "");
+    },
+
+    // Muss vor diesem Schritt gefragt werden? (Der Schritt betrifft einen anderen als den aktiven Raum.) Ohne Zustand zu parsen.
+    _needsAsk(dir) {
+        if (this.index < 0 || !activeRoomId) return false;
+        const target = this.index + dir;
+        if (target < 0 || target >= this.states.length) return false;
+        const m = this.metas[dir < 0 ? this.index - 1 : this.index];
+        const rid = m ? String((dir < 0 ? m.roomBefore : m.roomAfter) ?? "") : "";
+        return !!rid && String(activeRoomId) !== rid && (this.rooms[target] || []).includes(rid);
+    },
+
+    // Informationen zum nächsten Schritt (dir = -1 Rückgängig, +1 Wiederholen) oder null
+    stepInfo(dir) {
+        if (!this.ensure()) return null;
+        const target = this.index + dir;
+        if (target < 0 || target >= this.states.length) return null;
+        const older = dir < 0 ? this.index - 1 : this.index;
+        const meta = this.metas[older];
+        let from, to;
+        try { from = JSON.parse(this.states[older]); to = JSON.parse(this.states[older + 1]); } catch (err) { return null; }
+        const after = dir < 0 ? from : to;                         // so sieht das Projekt nach dem Klick aus
+        const roomId = String((dir < 0 ? meta.roomBefore : meta.roomAfter) ?? "");
+        const tRoom = roomId && after.rooms ? after.rooms[roomId] : null;
+        const floor = tRoom ? after.floors && after.floors[tRoom.floorId] : null;
+        return {
+            dir: dir, target: target, desc: this._describe(from, to),
+            roomId: tRoom ? roomId : null, roomName: tRoom ? (tRoom.name || "Raum") : null, floorName: floor ? floor.name : null,
+            other: !!tRoom && !!activeRoomId && String(activeRoomId) !== roomId
+        };
+    },
+
+    // ------------------------------------------------------------------
+    // Knöpfe, Hover-Info und Rückfrage-Dialog
+    // ------------------------------------------------------------------
     updateButtons() {
-        const u = document.getElementById("editor-undo-btn"), r = document.getElementById("editor-redo-btn");
-        const nu = this.undoSteps(), nr = this.redoSteps();
-        const txt = n => n + (n === 1 ? " Schritt" : " Schritte");
-        if (u) { u.disabled = nu === 0; u.title = nu ? "Rückgängig (Strg+Z) – " + txt(nu) + " möglich" : "Nichts zum Rückgängigmachen"; }
-        if (r) { r.disabled = nr === 0; r.title = nr ? "Wiederholen (Strg+Y) – " + txt(nr) + " möglich" : "Nichts zum Wiederholen"; }
+        const set = (id, n, dir) => {
+            const b = document.getElementById(id);
+            if (!b) return;
+            const off = n === 0;
+            b.classList.toggle("eh-off", off);
+            b.setAttribute("aria-disabled", off ? "true" : "false");
+            b.classList.toggle("eh-other", !off && this._needsAsk(dir));
+            b.removeAttribute("title");                                  // die Hover-Info übernimmt die eigene Anzeige
+            b.setAttribute("aria-label", dir < 0 ? "Rückgängig" : "Wiederholen");
+        };
+        set("editor-undo-btn", this.undoSteps(), -1);
+        set("editor-redo-btn", this.redoSteps(), 1);
+        if (this._tipFor) this.showTip(this._tipFor);                    // geöffnete Hover-Info aktualisieren
+    },
+
+    ensureUi() {
+        if (this._ui) return this._ui;
+        const st = document.createElement("style");
+        st.textContent = [
+            "#eh-tip{position:fixed;z-index:2147483000;display:none;max-width:340px;box-sizing:border-box;padding:9px 12px;border-radius:8px;background:rgba(10,10,10,.96);color:#fff;border:1px solid rgba(255,255,255,.22);font:12.5px/1.4 Arial,sans-serif;box-shadow:0 6px 22px rgba(0,0,0,.6);pointer-events:none}",
+            "#eh-tip .eh-t{font-weight:700;margin-bottom:2px}#eh-tip .eh-d{margin:2px 0 4px}#eh-tip .eh-r{opacity:.8}",
+            "#eh-tip .eh-w{margin-top:5px;color:#ffb86c}#eh-tip .eh-k{margin-top:6px;font-size:11px;opacity:.6}",
+            "#eh-modal{position:fixed;inset:0;z-index:2147483001;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55)}",
+            "#eh-modal .eh-card{width:430px;max-width:92vw;box-sizing:border-box;padding:18px 20px;border-radius:12px;background:#151515;color:#fff;border:1px solid rgba(255,184,108,.55);font:14px/1.45 Arial,sans-serif;box-shadow:0 12px 40px rgba(0,0,0,.7)}",
+            "#eh-modal h3{margin:0 0 10px;font-size:16px;color:#ffb86c}#eh-modal p{margin:6px 0}#eh-modal .eh-desc{padding:7px 10px;border-radius:6px;background:rgba(255,255,255,.08)}",
+            "#eh-modal .eh-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}",
+            "#eh-modal button{background:#2b2b2b;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:7px;padding:8px 14px;cursor:pointer;font:inherit}",
+            "#eh-modal button.eh-yes{background:#ffb86c;color:#1b1b1b;border-color:#ffb86c;font-weight:700}",
+            "body:not(.editor-mode) #eh-tip,body:not(.editor-mode) #eh-modal{display:none!important}"
+        ].join("");
+        document.head.appendChild(st);
+
+        const tip = document.createElement("div");
+        tip.id = "eh-tip";
+        tip.setAttribute("role", "tooltip");
+        document.body.appendChild(tip);
+
+        const modal = document.createElement("div");
+        modal.id = "eh-modal";
+        modal.setAttribute("role", "dialog");
+        modal.setAttribute("aria-modal", "true");
+        const card = document.createElement("div");
+        card.className = "eh-card";
+        modal.appendChild(card);
+        document.body.appendChild(modal);
+
+        // Tastatur: Enter = Ja, Escape = Abbrechen (solange der Dialog offen ist, gelten keine anderen Kürzel)
+        document.addEventListener("keydown", e => {
+            if (!this._modalOpen) return;
+            if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); this.closeModal(); }
+            else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); this._modalAnswer(true); }
+            else if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key)) { e.preventDefault(); e.stopPropagation(); }
+        }, true);
+        modal.addEventListener("mousedown", e => { if (e.target === modal) this.closeModal(); });
+
+        this._ui = { tip, modal, card };
+        return this._ui;
+    },
+
+    showTip(dir) {
+        const ui = this.ensureUi();
+        const btn = document.getElementById(dir < 0 ? "editor-undo-btn" : "editor-redo-btn");
+        if (!btn || !document.body.classList.contains("editor-mode")) return;
+        this._tipFor = dir;
+        const n = dir < 0 ? this.undoSteps() : this.redoSteps();
+        const tip = ui.tip;
+        tip.replaceChildren();
+        const line = (cls, text) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; tip.appendChild(d); };
+        if (!n) {
+            line("eh-t", dir < 0 ? "Nichts zum Rückgängigmachen" : "Nichts zum Wiederholen");
+        } else {
+            const info = this.stepInfo(dir);
+            line("eh-t", dir < 0 ? "Rückgängig machen:" : "Wiederholen:");
+            line("eh-d", info ? info.desc : "Letzte Änderung");
+            if (info && info.roomName) line("eh-r", "Raum: " + info.roomName + (info.floorName ? " (" + info.floorName + ")" : ""));
+            if (info && info.other) {
+                const cur = project.rooms && project.rooms[activeRoomId] ? project.rooms[activeRoomId].name : null;
+                line("eh-w", "⚠ Betrifft nicht den aktiven Raum" + (cur ? " „" + cur + "“" : "") + " – es wird vorher nachgefragt.");
+            }
+            line("eh-k", (dir < 0 ? "Strg+Z" : "Strg+Y") + " · " + n + (n === 1 ? " Schritt" : " Schritte") + " möglich");
+        }
+        tip.style.display = "block";
+        const r = btn.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+        tip.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + "px";
+        tip.style.top = Math.min(r.bottom + 8, window.innerHeight - h - 8) + "px";
+    },
+
+    hideTip() {
+        this._tipFor = null;
+        if (this._ui) this._ui.tip.style.display = "none";
+    },
+
+    // Rückfrage-Dialog (eigene Oberfläche statt confirm): opts = { title, lines[], desc, yes }
+    ask(opts, onYes) {
+        const ui = this.ensureUi();
+        const card = ui.card;
+        card.replaceChildren();
+        const h = document.createElement("h3"); h.textContent = opts.title; card.appendChild(h);
+        (opts.lines || []).forEach(t => { const p = document.createElement("p"); p.textContent = t; card.appendChild(p); });
+        if (opts.desc) { const p = document.createElement("p"); p.className = "eh-desc"; p.textContent = opts.desc; card.appendChild(p); }
+        const q = document.createElement("p"); q.textContent = opts.question; card.appendChild(q);
+        const act = document.createElement("div"); act.className = "eh-actions";
+        const no = document.createElement("button"); no.type = "button"; no.id = "eh-no"; no.textContent = "Abbrechen";
+        const yes = document.createElement("button"); yes.type = "button"; yes.id = "eh-yes"; yes.className = "eh-yes"; yes.textContent = opts.yes;
+        no.addEventListener("click", () => this.closeModal());
+        yes.addEventListener("click", () => this._modalAnswer(true));
+        act.appendChild(no); act.appendChild(yes); card.appendChild(act);
+        this.hideTip();
+        this._modalYes = onYes;
+        this._modalOpen = true;
+        ui.modal.style.display = "flex";
+        yes.focus();
+    },
+
+    _modalAnswer(yes) {
+        const fn = this._modalYes;
+        this.closeModal();
+        if (yes && typeof fn === "function") fn();
+    },
+
+    closeModal() {
+        this._modalOpen = false;
+        this._modalYes = null;
+        if (this._ui) this._ui.modal.style.display = "none";
+    },
+
+    closeUi() {
+        this._hover = null;
+        this.hideTip();
+        this.closeModal();
     },
 
     undo() { this._step(-1); },
     redo() { this._step(1); },
 
     _step(dir) {
+        if (this._modalOpen) return;
         if (!this.ensure()) return;
 
         // Noch nicht gespeicherte Änderungen des angezeigten Raums zuerst sichern; sie bilden dann den obersten Schritt
@@ -11116,35 +11398,45 @@ window.EditorHistory = {
             return;
         }
 
-        const meta = this.metas[dir < 0 ? this.index - 1 : this.index];
-        let data;
-        try { data = JSON.parse(this.states[target]); } catch (err) { console.warn("[Verlauf] Stand nicht lesbar", err); return; }
+        const info = this.stepInfo(dir);
+        if (!info) { console.warn("[Verlauf] Stand nicht lesbar"); return; }
 
-        const roomId = String((dir < 0 ? meta.roomBefore : meta.roomAfter) ?? "");
-        const tRoom = roomId && data.rooms ? data.rooms[roomId] : null;
-
-        // Liegt die Änderung in einem Raum, der gerade nicht angezeigt wird: vorher fragen
-        if (tRoom && String(activeRoomId) !== roomId) {
-            const visible = RoomDesigner.floorMode && String(tRoom.floorId) === String(activeFloorId);
-            if (!visible) {
-                const floorName = data.floors?.[tRoom.floorId]?.name;
-                const cur = project.rooms?.[activeRoomId]?.name;
-                const verb = dir < 0 ? "rückgängig gemacht" : "wiederholt";
-                const verbInf = dir < 0 ? "rückgängig machen" : "wiederholen";
-                const msg = "Die Änderung, die " + verb + " werden soll, wurde im Raum „" + (tRoom.name || "Raum") + "“" +
-                    (floorName ? " (" + floorName + ")" : "") + " vorgenommen" +
-                    (cur ? ", angezeigt wird aber „" + cur + "“" : "") + ".\n\nZu „" + (tRoom.name || "Raum") +
-                    "“ wechseln und die Änderung dort " + verbInf + "?";
-                if (!confirm(msg)) return;
+        // Betrifft der Schritt einen anderen als den aktiven Raum (auch in der Etagenansicht): vorher in einem Dialog fragen
+        if (info.other) {
+            const undo = dir < 0;
+            const cur = project.rooms?.[activeRoomId]?.name;
+            const lines = [
+                "Der Schritt, der " + (undo ? "rückgängig gemacht" : "wiederholt") + " werden soll, wurde im Raum „" + info.roomName + "“" +
+                    (info.floorName ? " (" + info.floorName + ")" : "") + " vorgenommen" + (cur ? ", aktiv ist aber „" + cur + "“" : "") + "."
+            ];
+            if (RoomDesigner.floorMode && project.rooms?.[info.roomId] && String(project.rooms[info.roomId].floorId) === String(activeFloorId)) {
+                lines.push("Der Raum ist in der Etagenansicht sichtbar, aber nicht aktiv.");
             }
+            const idx0 = this.index, pid0 = this.pid;
+            this.ask({
+                title: "Änderung in einem anderen Raum",
+                lines: lines,
+                desc: "Änderung: " + info.desc,
+                question: "Zu „" + info.roomName + "“ wechseln und die Änderung dort " + (undo ? "rückgängig machen" : "wiederholen") + "?",
+                yes: "Wechseln und " + (undo ? "rückgängig machen" : "wiederholen")
+            }, () => {
+                if (this.index !== idx0 || this.pid !== pid0 || !project?.meta?.id) {
+                    RoomDesigner.showNotice("Der Verlauf hat sich inzwischen geändert – bitte erneut versuchen.");
+                    this.updateButtons();
+                    return;
+                }
+                this._apply(target, info.roomId, dir);
+            });
+            return;
         }
 
-        this._apply(target, tRoom ? roomId : null, dir);
+        this._apply(target, info.roomId, dir);
     },
 
     _apply(target, roomId, dir) {
         this.applying = true;
         let shown = null;
+        const hov = this._hover;                                  // Maus liegt evtl. noch auf dem Knopf
         try {
             RoomDesigner.resetEditorTransient();                      // Menü, Auswahl und begonnene Platzierungen verwerfen
 
@@ -11188,25 +11480,40 @@ window.EditorHistory = {
         } finally {
             this.applying = false;
         }
+        this._hover = hov;
         this.updateButtons();
+        if (hov) this.showTip(hov);                                // Hover-Info zeigt jetzt den nächsten Schritt
         RoomDesigner.showNotice((dir < 0 ? "Rückgängig gemacht" : "Wiederholt") + (shown ? " – Raum „" + (shown.name || "Raum") + "“" : "") + ".");
     }
 };
 
 // Undo-/Redo-Knöpfe in der Titelleiste + Tastenkürzel (Strg+Z / Strg+Y bzw. Strg+Umschalt+Z)
 (function () {
+    const H = window.EditorHistory;
     const u = document.getElementById("editor-undo-btn"), r = document.getElementById("editor-redo-btn");
-    if (u) u.addEventListener("click", () => window.EditorHistory.undo());
-    if (r) r.addEventListener("click", () => window.EditorHistory.redo());
-    window.EditorHistory.updateButtons();
+    const wire = (btn, dir) => {
+        if (!btn) return;
+        btn.addEventListener("click", () => {
+            if (btn.classList.contains("eh-off")) return;                 // nichts zu tun (Knopf ist gedämpft)
+            if (dir < 0) H.undo(); else H.redo();
+        });
+        btn.addEventListener("mouseenter", () => { H._hover = dir; H.showTip(dir); });   // Hover: was würde passieren?
+        btn.addEventListener("focus", () => { H._hover = dir; H.showTip(dir); });
+        btn.addEventListener("mouseleave", () => { H._hover = null; H.hideTip(); });
+        btn.addEventListener("blur", () => { H._hover = null; H.hideTip(); });
+    };
+    wire(u, -1);
+    wire(r, 1);
+    H.updateButtons();
 
     document.addEventListener("keydown", e => {
+        if (H._modalOpen) return;
         if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
         if (!document.body.classList.contains("editor-mode")) return;
         const el = document.activeElement;
         if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
         const k = String(e.key).toLowerCase();
-        if (k === "z" && !e.shiftKey) { e.preventDefault(); window.EditorHistory.undo(); }
-        else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); window.EditorHistory.redo(); }
+        if (k === "z" && !e.shiftKey) { e.preventDefault(); H.undo(); }
+        else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); H.redo(); }
     });
 })();
