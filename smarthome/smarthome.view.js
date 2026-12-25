@@ -12,6 +12,9 @@
  *   - Gerätesteuerung: Vorschau-Modus. Echte Hardware wird erst über einen
  *     späteren Adapter angebunden:  SmartHomeView.deviceAdapter = { setState(marker, patch) }
  *
+ * Dargestellt werden: Etagen, Räume, Wände, Türen, Fenster (alle Typen, Rolladen),
+ * Möbel, Elektrogeräte (inkl. Lampen), Gartenelemente und Smart-Device-Container (bedienbare Marker).
+ *
  * Öffentliche API (kompatibel zu smarthome.module.js / smarthome.ui.js):
  *   init(), refresh(), setFloor(id), setActiveFloor(id), setRoom(id),
  *   _goToRoom(id), closePopup(), activeFloor, activeRoom, describe()
@@ -32,6 +35,25 @@
     const LS_STATE = 'smarthome_view_state_v1';
     const PPM = 40;                       // Editor: PIXELS_PER_METER
     const DOOR_ARC_TYPES = new Set(['zimmertuer', 'haustuer', 'terrassentuer', 'gartentor']);
+
+    // Symbole/Formen der Raumobjekte (Schlüssel = Objekttyp, entspricht dem Katalog im Editor)
+    const OBJ_ICON = {
+        sofa: '🛋️', tisch: '🍽️', bett: '🛏️', schrank: '🗄️', kuechenmodul: '🍳',
+        kuehlschrank: '🧊', herd: '🔥', waschmaschine: '🧺', fernseher: '📺',
+        lampe_decke: '💡', lampe_pendel: '🏮', lampe_kronleuchter: '🕯️', lampe_spot: '◉', lampe_schiene: '🔦',
+        lampe_steh: '💡', lampe_tisch: '💡', lampe_schreibtisch: '🔆', lampe_nachttisch: '💡',
+        lampe_wand: '🔆', lampe_led: '▰', lampe_roehre: '▭',
+        smartcontainer: '📦', smartbox: '🔲', platzhalter: '💠',
+        pflanze: '🌿', markise: '⛱️', gartenmoebel: '🪑', zaun: '▦'
+    };
+    const OBJ_CIRCLE = {
+        smartcontainer: 1, platzhalter: 1, pflanze: 1,
+        lampe_decke: 1, lampe_pendel: 1, lampe_kronleuchter: 1, lampe_spot: 1,
+        lampe_steh: 1, lampe_tisch: 1, lampe_schreibtisch: 1, lampe_nachttisch: 1
+    };
+    const OBJ_DASHED = { platzhalter: 1 };
+    const OBJ_COLOR = { furniture: '#8aafc0', device: '#c8b28b', garden: '#83b68a', smart: '#f0c66e' };
+    const LAMP_COLOR = '#ffd76a';
 
     const $ = id => document.getElementById(id);
     const sid = v => (v === null || v === undefined) ? '' : String(v);
@@ -188,6 +210,14 @@
         return { area: Math.abs(a), cx: cx / (6 * a), cy: cy / (6 * a) };
     }
 
+    function pointInPoly(x, y, p) {
+        let inside = false;
+        for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+            if (((p[i].y > y) !== (p[j].y > y)) && (x < (p[j].x - p[i].x) * (y - p[i].y) / (p[j].y - p[i].y) + p[i].x)) inside = !inside;
+        }
+        return inside;
+    }
+
     function inferMarkerKind(type) {
         const t = sid(type).toLowerCase();
         if (/dimmer|licht|light|lampe|lamp|leuchte|bulb/.test(t)) return /dimmer/.test(t) ? 'dimmer' : 'light';
@@ -198,29 +228,19 @@
         return 'generic';
     }
 
-    // Symbole/Formen der Raumobjekte (entspricht dem Katalog im Editor, Schlüssel = Objekttyp)
-    const OBJ_ICON = {
-        sofa: '🛋️', tisch: '🍽️', bett: '🛏️', schrank: '🗄️', kuechenmodul: '🍳',
-        kuehlschrank: '🧊', herd: '🔥', waschmaschine: '🧺', fernseher: '📺',
-        smartcontainer: '📦', smartbox: '🔲', platzhalter: '💠',
-        pflanze: '🌿', markise: '⛱️', gartenmoebel: '🪑', zaun: '▦'
-    };
-    const OBJ_CIRCLE = { smartcontainer: 1, platzhalter: 1, pflanze: 1 };
-    const OBJ_DASHED = { platzhalter: 1 };
-    const OBJ_COLOR = { furniture: '#8aafc0', device: '#c8b28b', garden: '#83b68a', smart: '#f0c66e' };
-
-    // Möbel (furniture), Elektrogeräte (devices) und Gartenelemente (garden) eines Raums
+    // Möbel (furniture), Elektrogeräte/Lampen (devices) und Gartenelemente (garden) eines Raums
     function buildScenery(rr) {
         const out = [];
         [['garden', rr.garden], ['furniture', rr.furniture], ['device', rr.devices]].forEach(g => {
             list(g[1]).forEach(o => {
                 const x = num(o.x), y = num(o.y);
                 if (!isObj(o) || !Number.isFinite(x) || !Number.isFinite(y)) return;
+                const type = sid(o.type);
                 out.push({
-                    id: sid(o.id), kind: g[0], type: sid(o.type), x: x, y: y,
+                    id: sid(o.id), kind: g[0], type: type, x: x, y: y,
                     w: num(o.width) > 0 ? num(o.width) : 24, h: num(o.height) > 0 ? num(o.height) : 24,
-                    rot: num(o.rotation) || 0, color: sid(o.color) || OBJ_COLOR[g[0]],
-                    name: sid(o.customName), icon: OBJ_ICON[sid(o.type)] || '❖'
+                    rot: num(o.rotation) || 0, color: sid(o.color) || (type.indexOf('lampe_') === 0 ? LAMP_COLOR : OBJ_COLOR[g[0]]),
+                    name: sid(o.customName), icon: OBJ_ICON[type] || '❖'
                 });
             });
         });
@@ -341,7 +361,7 @@
     // View
     // ------------------------------------------------------------------
     const View = {
-        version: '1.0',
+        version: '1.1',
 
         // öffentlicher Zustand
         activeFloor: null,
@@ -586,7 +606,7 @@
                 c.fill();
             });
 
-            // 1b) Möbel, Elektrogeräte, Gartenelemente
+            // 1b) Möbel, Elektrogeräte (Lampen), Gartenelemente
             rooms.forEach(r => {
                 const a = hasActive && r.id !== this.activeRoom ? 0.45 : 1;
                 r.scenery.forEach(o => this._drawObject(c, S, cam.k, o, a, false));
@@ -619,17 +639,10 @@
                 c.globalAlpha = 1;
             });
 
-            // 3) Fenster
+            // 3) Fenster (je Typ)
             rooms.forEach(r => {
                 c.globalAlpha = hasActive && r.id !== this.activeRoom ? 0.45 : 1;
-                r.windows.forEach(wd => {
-                    const hw = wd.width / 2;
-                    const a = S(wd.cx - wd.tx * hw, wd.cy - wd.ty * hw), b = S(wd.cx + wd.tx * hw, wd.cy + wd.ty * hw);
-                    c.strokeStyle = '#4aa3ff'; c.lineWidth = wallW + 1;
-                    c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke();
-                    c.strokeStyle = '#d6ebff'; c.lineWidth = Math.max(1, wallW / 3);
-                    c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke();
-                });
+                r.windows.forEach(wd => this._drawWindow(c, S, cam.k, wd, wallW, r));
                 c.globalAlpha = 1;
             });
 
@@ -700,6 +713,67 @@
                 c.fillText(o.icon || '❖', 0, 1);
                 c.restore();
             }
+        },
+
+        // Fenster je Typ: einfach, doppelt, kipp, schiebe, rund, Dachfenster; Rolladen als gestrichelte Linie außen
+        _drawWindow(c, S, k, wd, wallW, room) {
+            const it = wd.item, type = sid(it.type);
+            const hw = wd.width / 2;
+            const A = S(wd.cx - wd.tx * hw, wd.cy - wd.ty * hw), B = S(wd.cx + wd.tx * hw, wd.cy + wd.ty * hw);
+            const C = S(wd.cx, wd.cy);
+
+            // Normale in Richtung Rauminneres (Bildschirmkoordinaten)
+            let nx = -wd.ty, ny = wd.tx;
+            if (room.closed && room.pts.length >= 3 && !pointInPoly(wd.cx + nx * 8, wd.cy + ny * 8, room.pts)) { nx = -nx; ny = -ny; }
+
+            const BLUE = '#4aa3ff';
+            const line = (a, b, lw, color) => {
+                c.strokeStyle = color || BLUE; c.lineWidth = lw;
+                c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke();
+            };
+            const off = (p, d) => [p[0] + nx * d, p[1] + ny * d];
+            const lerp = f => [A[0] + (B[0] - A[0]) * f, A[1] + (B[1] - A[1]) * f];
+
+            c.save();
+            c.lineCap = 'butt';
+            if (type === 'fenster_doppelt') {
+                const d = Math.max(1.5, wallW * 0.35);
+                line(off(A, d), off(B, d), Math.max(1.5, wallW * 0.5));
+                line(off(A, -d), off(B, -d), Math.max(1.5, wallW * 0.5));
+                line(off(C, d * 1.6), off(C, -d * 1.6), 1.5);
+            } else if (type === 'fenster_kipp') {
+                line(A, B, wallW + 1);
+                const tip = off(C, Math.max(6, 12 * k));
+                c.globalAlpha *= 0.9;
+                line(A, tip, 1.3); line(B, tip, 1.3);
+            } else if (type === 'fenster_schiebe') {
+                const d = Math.max(1.5, wallW * 0.5);
+                line(off(lerp(0), -d), off(lerp(0.6), -d), Math.max(2, wallW * 0.6));
+                line(off(lerp(0.4), d), off(lerp(1), d), Math.max(2, wallW * 0.6));
+            } else if (type === 'fenster_rund') {
+                const r = Math.max(4, hw * k);
+                c.strokeStyle = BLUE; c.lineWidth = Math.max(2, wallW * 0.7);
+                c.beginPath(); c.arc(C[0], C[1], r, 0, Math.PI * 2); c.stroke();
+                c.lineWidth = 1; c.globalAlpha *= 0.6;
+                c.beginPath(); c.arc(C[0], C[1], Math.max(2, r - 4), 0, Math.PI * 2); c.stroke();
+            } else if (type === 'dachfenster') {
+                const dep = Math.max(8, 14 * k);
+                const P3 = off(B, dep), P4 = off(A, dep);
+                c.strokeStyle = BLUE; c.lineWidth = 2;
+                c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(B[0], B[1]); c.lineTo(P3[0], P3[1]); c.lineTo(P4[0], P4[1]); c.closePath(); c.stroke();
+                c.lineWidth = 1; c.globalAlpha *= 0.7;
+                c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(P3[0], P3[1]); c.moveTo(B[0], B[1]); c.lineTo(P4[0], P4[1]); c.stroke();
+            } else {
+                line(A, B, wallW + 1);
+                line(A, B, Math.max(1, wallW / 3), '#d6ebff');
+            }
+
+            if (it.hasRolladen) {
+                c.setLineDash([5, 3]);
+                line(off(A, -Math.max(6, 8 * k)), off(B, -Math.max(6, 8 * k)), 2.5, '#d9a066');
+                c.setLineDash([]);
+            }
+            c.restore();
         },
 
         _drawDoor(c, S, d, k, wallW) {
@@ -886,13 +960,7 @@
             if (this.activeRoom) this.showFloor();
         },
 
-        _inside(x, y, p) {
-            let inside = false;
-            for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
-                if (((p[i].y > y) !== (p[j].y > y)) && (x < (p[j].x - p[i].x) * (y - p[i].y) / (p[j].y - p[i].y) + p[i].x)) inside = !inside;
-            }
-            return inside;
-        },
+        _inside(x, y, p) { return pointInPoly(x, y, p); },
 
         // ------------------------------------------------------------------
         // Oberfläche: Seitenleiste, Werkzeugleiste, Info-Leiste
