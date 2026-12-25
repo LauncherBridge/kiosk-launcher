@@ -1,30 +1,34 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 2)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.ui.js:
  *     <script src="smarthome.3d.js"></script>
  * Es werden keine bestehenden Dateien verändert; das Modul hängt sich zur Laufzeit ein.
  *
  * Kamera
- *   Draufsicht (0 %) -> Klick auf "3D": der Raum bzw. die Etage kippt animiert NACH HINTEN (Blick von schräg oben, vorn/oben
- *   frei) und dreht sich leicht, sodass man auf eine Ecke schaut. Perspektivische Projektion, Verdeckung hinten -> vorn.
- *   Bewegen, Zoomen, Klicken, Ziehen, Kontextmenü und Touch arbeiten unverändert: Eingaben werden auf die Bodenebene
- *   zurückgerechnet, bevor Editor bzw. Ansicht sie sehen.
+ *   Draufsicht -> Klick auf "3D": Raum bzw. Etage kippt animiert NACH HINTEN (Blick von schräg oben) und dreht sich leicht
+ *   (Blick auf eine Ecke). Perspektive, Verdeckung hinten -> vorn. In 3D gibt es zwei Regler (Drehen, Kippen) und "Reset".
+ *   Bewegen, Zoomen, Klicken, Ziehen, Kontextmenü und Touch arbeiten unverändert: Eingaben werden auf die Bodenebene bzw.
+ *   – bei Elementen, die nicht auf dem Boden stehen – auf deren UNTERSEITE zurückgerechnet (Greifpunkt = Unterkante).
  *
- * Darstellung (3D)
- *   - Boden: das normale Bild von Editor bzw. Ansicht wird als Textur auf den Boden gelegt (Gitter, Punkte, Auswahl ... bleiben).
- *   - Wände: 2,40 m hoch, halbtransparent. Hintere Wände (Blick auf die Innenseite) sichtbar, vordere nur als Kontur.
- *   - Türen: Öffnung mit Sturz + Türblatt (steht, schwingt als stehende Fläche auf); Viertelkreis liegt am Boden = Unterkante.
- *   - Fenster: Brüstung, Glas, Sturz; Flügel/Viertelkreise sitzen auf Brüstungshöhe (= Unterkante des Fensters). Rolladen außen.
- *   - Alle Objekte (Möbel, Geräte, Lampen, Smart-Container, Garten) als Körper mit Höhe und Unterkante.
+ * Darstellung
+ *   - Boden: das normale Bild von Editor bzw. Ansicht wird als Textur auf den Boden gelegt.
+ *   - Wände: 2,40 m, halbtransparent, je Wand eine durchgängige Fläche mit Öffnungen für Türen und Fenster
+ *     (Brüstung und Sturz sind Teil der Wand; keine senkrechten Hilfslinien an den Öffnungen).
+ *   - Türen: stehendes Türblatt; Viertelkreis liegt am Boden. Fenster: Glas auf Brüstungshöhe, Flügel + Viertelkreise an der
+ *     Unterkante. Rolladen außen (offen / halb / zu). Markise: eingefahren / halb / ganz ausgefahren.
+ *   - Alle Objekte als Körper mit Höhe und Unterkante. Erhöhte Objekte (Wand-, Deckenlampen ...) lassen am Boden einen dezenten
+ *     Fußabdruck; eingeschaltete Lampen leuchten am Boden, Wandlampen zusätzlich an der Wand. Eingeschaltete Fernseher/Monitore
+ *     leuchten auf der Frontfläche (lokale +y-Seite), nicht oben.
  *
- * Höhen (cm), im Projekt gespeichert in den Feldern des jeweiligen Elements:
- *   hCm = Höhe, zCm = Unterkante / Montagehöhe (Fenster: Brüstungshöhe). Fehlt ein Feld, gilt ein Standardwert je Typ.
- *   Einstellen im Editor: Kontextmenü des Elements -> Knopf "↕" (Türen, Fenster, alle Objekte).
+ * Höhen (cm) im Projekt, am jeweiligen Element:  hCm = Höhe, zCm = Unterkante / Montagehöhe (Fenster: Brüstung).
+ * Wandobjekte (Wandleuchte, Steckdose, Lichtschalter ...) lassen sich nur an einer Wand platzieren; sie speichern wallIndex + t.
+ * Markise: markisePos = 0 (eingefahren) | 50 (halb) | 100 (ganz ausgefahren).
  *
- * Einstellungen (Laufzeit): Smarthome3D.config  ->  pitch (Neigung, Grad), yaw (Drehung, Grad), perspective (Stärke, größer = flacher),
- *   fit (Verkleinerung in 3D, Standard 0.82), ms (Animation), wallCm, doorCm, sillCm, windowCm, frontWallOpacity
- * API: Smarthome3D.editor / Smarthome3D.view  ->  .isOn() .set(bool) .toggle() .amount()
+ * Einstellungen: Smarthome3D.config -> pitch, yaw (Standardwerte), perspective, fit, ms, wallCm, doorCm, sillCm, windowCm,
+ *   frontWallOpacity, elevCm, wallTypes[], screenTypes[]
+ * API: Smarthome3D.editor / Smarthome3D.view -> isOn() set(bool) toggle() amount() angles() setAngles(yaw,pitch) resetAngles()
+ *      Live (Smart Device): SmartHomeLiveState.set("<Markise-ID>", { markise: 0..100 })
  * ========================================================================== */
 (function (global) {
     'use strict';
@@ -35,18 +39,20 @@
     const CFG = {
         pitch: 52, yaw: 30, perspective: 3.0, ms: 700,
         wallCm: 240, doorCm: 200, sillCm: 85, windowCm: 105,
-        frontWallOpacity: 0.28, texMax: 2.2,
-        fit: 0.82                                    // Verkleinerung der 3D-Sicht (damit die gedrehte Szene ins Bild passt); 1 = keine
+        frontWallOpacity: 0.3, texMax: 2.2, fit: 0.82, elevCm: 10,
+        wallTypes: ['lampe_wand', 'steckdose', 'lichtschalter', 'thermostat', 'tuerklingel', 'kamera', 'bewegungsmelder', 'klimaanlage', 'heizkoerper', 'wallbox', 'dunstabzug'],
+        screenTypes: ['fernseher', 'monitor']
     };
     const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
     const num = v => { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
 
     // ------------------------------------------------------------------
-    // Zustand je Host (Editor / Ansicht)
+    // Zustand je Host (Editor / Ansicht): Kippung an/aus + eigene Winkel
     // ------------------------------------------------------------------
-    function makeHost(name) { return { name: name, on: false, amount: 0, from: 0, to: 0, t0: 0, dur: 0, raf: 0, redraw: null, sync: null }; }
+    function makeHost(name) { return { name: name, on: false, amount: 0, from: 0, to: 0, t0: 0, dur: 0, raf: 0, redraw: null, sync: null, pitch: CFG.pitch, yaw: CFG.yaw, tween: 0 }; }
     const HOST = { editor: makeHost('editor'), view: makeHost('view') };
+    const PICKS = { editor: [], view: [] };
 
     function animate(h, to) {
         h.on = to > 0;
@@ -64,17 +70,34 @@
         if (h.sync) h.sync();
         h.raf = requestAnimationFrame(step);
     }
+    function resetAngles(h) {
+        cancelAnimationFrame(h.tween);
+        const y0 = h.yaw, p0 = h.pitch, t0 = performance.now();
+        const step = now => {
+            const p = Math.min(1, (now - t0) / 350), e = ease(p);
+            h.yaw = y0 + (CFG.yaw - y0) * e; h.pitch = p0 + (CFG.pitch - p0) * e;
+            syncSliders(h);
+            try { if (h.redraw) h.redraw(); } catch (err) { /* ignore */ }
+            if (p < 1) h.tween = requestAnimationFrame(step); else { h.tween = 0; h.yaw = CFG.yaw; h.pitch = CFG.pitch; syncSliders(h); }
+        };
+        h.tween = requestAnimationFrame(step);
+    }
     function api(h) {
-        return { isOn() { return h.on; }, amount() { return h.amount; }, set(on) { animate(h, on ? 1 : 0); }, toggle() { animate(h, h.on ? 0 : 1); } };
+        return {
+            isOn() { return h.on; }, amount() { return h.amount; }, set(on) { animate(h, on ? 1 : 0); }, toggle() { animate(h, h.on ? 0 : 1); },
+            angles() { return { yaw: h.yaw, pitch: h.pitch }; },
+            setAngles(yaw, pitch) { if (num(yaw) !== null) h.yaw = clamp(Number(yaw), -180, 180); if (num(pitch) !== null) h.pitch = clamp(Number(pitch), 5, 85); syncSliders(h); try { if (h.redraw) h.redraw(); } catch (e) { /* ignore */ } },
+            resetAngles() { resetAngles(h); }
+        };
     }
 
     // ------------------------------------------------------------------
     // Kamera: Blick von schräg oben. Boden = Ebene (X,Y) in Canvas-Pixeln, Höhe z in Pixeln nach oben.
-    //   Drehung (yaw) um die senkrechte Achse durch die Bildmitte, danach Neigung (pitch) nach hinten, dann Perspektive.
+    //   Drehung (yaw) um die senkrechte Achse durch die Bildmitte, dann Neigung (pitch) nach hinten, dann Perspektive.
     //   Bei amount = 0 ist die Abbildung die Identität (Draufsicht).
     // ------------------------------------------------------------------
-    function makeCam(amount, W, H) {
-        const th = amount * CFG.pitch * DEG, ps = amount * CFG.yaw * DEG;
+    function makeCam(amount, W, H, host) {
+        const th = amount * (host ? host.pitch : CFG.pitch) * DEG, ps = amount * (host ? host.yaw : CFG.yaw) * DEG;
         const R = Math.hypot(W, H) / 2;
         return {
             amount: amount, on: amount > 0.001, W: W, H: H, px: W / 2, py: H / 2, D: Math.max(400, CFG.perspective * R), m: 1 - (1 - CFG.fit) * amount,
@@ -85,29 +108,70 @@
     function proj(cam, X, Y, z) {
         const u = X - cam.px, v = Y - cam.py;
         const a = u * cam.cp - v * cam.sp, b = u * cam.sp + v * cam.cp;
-        const dep = cam.D - b * cam.st - z * cam.ct;
-        const s = cam.D / dep;
-        const m = cam.m;
+        const dep = Math.max(cam.D * 0.06, cam.D - b * cam.st - z * cam.ct);
+        const s = cam.D / dep, m = cam.m;
         return [cam.px + a * s * m, cam.py + (b * cam.ct - z * cam.st) * s * m, dep, s * m];
     }
-    // Bildschirmpunkt -> Punkt auf dem Boden (z = 0) oder null (oberhalb des Horizonts)
-    function unproj(cam, x, y) {
+    // Bildschirmpunkt -> Punkt der waagerechten Ebene in Höhe z (Standard: Boden) oder null
+    function unprojAt(cam, x, y, z) {
+        z = z || 0;
         const qx = (x - cam.px) / cam.m, qy = (y - cam.py) / cam.m;
-        const den = cam.ct + (qy / cam.D) * cam.st;
-        if (den < 0.05) return null;
-        const b = qy / den, a = qx * (cam.D - b * cam.st) / cam.D;
+        const den = cam.ct * cam.D + qy * cam.st;
+        if (den < 0.05 * cam.D) return null;
+        const b = (qy * cam.D + z * (cam.st * cam.D - qy * cam.ct)) / den;
+        const dep = cam.D - b * cam.st - z * cam.ct;
+        const a = qx * dep / cam.D;
         return [cam.px + a * cam.cp + b * cam.sp, cam.py - a * cam.sp + b * cam.cp];
     }
-    // Client-Koordinaten <-> Boden (flache Canvas-Koordinaten), unabhängig von CSS-Skalierung
-    function mapClient(cv, cx, cy, cam) {
-        const r = cv.getBoundingClientRect(), sx = cv.width / (r.width || 1), sy = cv.height / (r.height || 1);
-        const g = unproj(cam, (cx - r.left) * sx, (cy - r.top) * sy);
-        return g ? [r.left + g[0] / sx, r.top + g[1] / sy] : [cx, cy];
+    const unproj = (cam, x, y) => unprojAt(cam, x, y, 0);
+    function toCanvas(cv, cx, cy) { const r = cv.getBoundingClientRect(); return [(cx - r.left) * cv.width / (r.width || 1), (cy - r.top) * cv.height / (r.height || 1), r]; }
+    // Client-Koordinaten (gekippte Anzeige) -> Client-Koordinaten der flachen Ebene. grab = {z, dx, dy}: Greifen an der Unterseite
+    function mapClient(cv, cx, cy, cam, grab) {
+        const t = toCanvas(cv, cx, cy), r = t[2];
+        let sx = t[0], sy = t[1], z = 0;
+        if (grab) { sx += grab.dx; sy += grab.dy; z = grab.z; }
+        const g = unprojAt(cam, sx, sy, z);
+        return g ? [r.left + g[0] * r.width / cv.width, r.top + g[1] * r.height / cv.height] : [cx, cy];
     }
-    function fwdClient(cv, cx, cy, cam) {
-        const r = cv.getBoundingClientRect(), sx = cv.width / (r.width || 1), sy = cv.height / (r.height || 1);
-        const p = proj(cam, (cx - r.left) * sx, (cy - r.top) * sy, 0);
-        return [r.left + p[0] / sx, r.top + p[1] / sy];
+    // flache Client-Koordinaten (in Höhe z) -> gekippte Anzeige
+    function fwdClient(cv, cx, cy, cam, z) {
+        const t = toCanvas(cv, cx, cy), r = t[2], p = proj(cam, t[0], t[1], z || 0);
+        return [r.left + p[0] * r.width / cv.width, r.top + p[1] * r.height / cv.height];
+    }
+    function polyHit(x, y, poly) {
+        let inside = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+            if (((poly[i][1] > y) !== (poly[j][1] > y)) && (x < (poly[j][0] - poly[i][0]) * (y - poly[i][1]) / ((poly[j][1] - poly[i][1]) || 1e-9) + poly[i][0])) inside = !inside;
+        }
+        return inside;
+    }
+    function hull(points) {
+        const p = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        if (p.length < 3) return p;
+        const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+        const lo = [], up = [];
+        p.forEach(q => { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); });
+        for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+        up.pop(); lo.pop();
+        return lo.concat(up);
+    }
+    // Welches erhöhte/stehende Element liegt unter dem Zeiger? (nächstes zur Kamera gewinnt)
+    function pickAtClient(host, cv, cx, cy) {
+        const arr = PICKS[host];
+        if (!arr || !arr.length || !cv) return null;
+        const t = toCanvas(cv, cx, cy);
+        // Objekte stehen/hängen vor Wänden: sie haben Vorrang vor Fenstern und Türen; innerhalb der Gruppe gewinnt das näheste Element
+        let best = null, bestRank = 9;
+        arr.forEach(p => {
+            if (!polyHit(t[0], t[1], p.poly)) return;
+            const rank = p.kind === 'obj' ? 0 : 1;
+            if (!best || rank < bestRank || (rank === bestRank && p.dep < best.dep)) { best = p; bestRank = rank; }
+        });
+        return best;
+    }
+    function makeGrab(cam, cv, pick, cx, cy) {
+        const t = toCanvas(cv, cx, cy), a = proj(cam, pick.X, pick.Y, pick.z0);
+        return { z: pick.z0, dx: a[0] - t[0], dy: a[1] - t[1] };
     }
 
     // ------------------------------------------------------------------
@@ -129,7 +193,6 @@
         x0 = Math.floor(x0); y0 = Math.floor(y0);
         return { x0: x0, y0: y0, w: Math.max(16, Math.ceil(x1 - x0)), h: Math.max(16, Math.ceil(y1 - y0)) };
     }
-
     function warp(dst, tex, tx0, ty0, cam) {
         const cols = clamp(Math.ceil(cam.W / 56), 12, 40), rows = clamp(Math.ceil(cam.H / 56), 8, 28);
         const V = [];
@@ -172,7 +235,7 @@
     }
 
     // ------------------------------------------------------------------
-    // Beschriftungen: werden im Boden-Bild nur aufgezeichnet und danach aufrecht (nicht verzerrt) gezeichnet
+    // Beschriftungen: im Boden-Bild nur aufzeichnen und danach aufrecht (nicht verzerrt) zeichnen
     // ------------------------------------------------------------------
     function ensureRecorder(ctx) {
         if (ctx.__rec) return ctx.__rec;
@@ -245,6 +308,17 @@
             default: return { z: CFG.sillCm, h: CFG.windowCm };
         }
     }
+    const isWallType = t => CFG.wallTypes.indexOf(String(t)) >= 0;
+    // Unterkante eines Objekts in cm (gespeichert oder Standard)
+    function objZ0(o) { const z = num(o && o.zCm); return z !== null ? z : ((OBJ3D[o && o.type] || [0])[0]); }
+    // Erhöhtes Objekt (nicht auf dem Boden): hinterlässt am Boden nur einen dezenten Fußabdruck
+    function isElevated(o) { return !!o && o.type !== 'markise' && objZ0(o) >= CFG.elevCm; }
+
+    // Markise: 0 = eingefahren, 50 = halb, 100 = ganz ausgefahren
+    const AWN = { live: Object.create(null) };
+    const awningPos = o => { const l = o && o.id ? AWN.live[o.id] : undefined; if (l !== undefined) return l; const v = num(o && o.markisePos); return v === null ? 0 : clamp(v, 0, 100); };
+    const awningFrac = pos => 0.15 + 0.85 * clamp(pos, 0, 100) / 100;
+    const awningLabel = pos => pos <= 0 ? 'eingefahren' : (pos >= 100 ? 'ganz ausgefahren' : 'halb ausgefahren (' + Math.round(pos) + ' %)');
 
     // ------------------------------------------------------------------
     // Raumdaten -> Pixel (Boden) und Pixelhöhen. src: Weltkoordinaten; S.toF(x,y) -> Canvas-Pixel, S.unit = Pixel je Welteinheit
@@ -271,7 +345,7 @@
                 else if (inPoly(mx - nx * e, my - ny * e, src.pts)) { segs[i].nx = -nx; segs[i].ny = -ny; }
             });
         }
-        const out = { segs: segs, accent: !!src.accent, dim: !!src.dim, doors: [], windows: [], objects: [] };
+        const out = { segs: segs, accent: !!src.accent, dim: !!src.dim, pickable: src.pick !== undefined ? !!src.pick : !src.dim, doors: [], windows: [], objects: [] };
 
         (src.doors || []).forEach(d => {
             const c = S.toF(d.x, d.y);
@@ -299,13 +373,25 @@
             const c = S.toF(o.x, o.y), wpx = (o.w || 24) * u, hpx = (o.h || 24) * u, def = OBJ3D[o.type] || [0, 40];
             const zc = num(o.zCm), hc = num(o.hCm);
             const rot = (o.rot || 0) * DEG, cr = Math.cos(rot), sr = Math.sin(rot);
+            const loc = (lx, ly) => [c[0] + lx * cr - ly * sr, c[1] + lx * sr + ly * cr];
             const circle = o.circle !== undefined ? o.circle : CIRCLE.has(o.type);
-            const pts = [];
-            if (circle) { for (let i = 0; i < 14; i++) { const a = i / 14 * Math.PI * 2, lx = Math.cos(a) * wpx / 2, ly = Math.sin(a) * hpx / 2; pts.push([c[0] + lx * cr - ly * sr, c[1] + lx * sr + ly * cr]); } }
-            else { [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(q => { const lx = q[0] * wpx / 2, ly = q[1] * hpx / 2; pts.push([c[0] + lx * cr - ly * sr, c[1] + lx * sr + ly * cr]); }); }
+            let pts = [], awn = null;
+            if (o.type === 'markise') {
+                const pos = clamp(num(o.pos) || 0, 0, 100), dl = hpx, wl = wpx, rd = Math.max(dl * 0.12, 2 * u), ext = rd + (dl - rd) * pos / 100;
+                pts = [loc(-wl / 2, -dl / 2), loc(wl / 2, -dl / 2), loc(wl / 2, -dl / 2 + rd), loc(-wl / 2, -dl / 2 + rd)];
+                awn = { pos: pos, dl: dl, wl: wl, rd: rd, ext: ext, loc: loc };
+            } else if (circle) {
+                for (let i = 0; i < 14; i++) { const a = i / 14 * Math.PI * 2; pts.push(loc(Math.cos(a) * wpx / 2, Math.sin(a) * hpx / 2)); }
+            } else {
+                [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(q => pts.push(loc(q[0] * wpx / 2, q[1] * hpx / 2)));
+            }
+            const sg = (o.seg !== undefined && o.seg !== null) ? segs[o.seg] : null;
+            let foot = null;
+            if (sg && sg.len > 0) { const tt = (c[0] - sg.x1) * sg.ux + (c[1] - sg.y1) * sg.uy; foot = [sg.x1 + sg.ux * tt, sg.y1 + sg.uy * tt]; }
             out.objects.push({
                 pts: pts, cx: c[0], cy: c[1], z: (zc !== null ? zc : def[0]) / CM * u, h: Math.max(0.6, (hc !== null ? hc : def[1]) / CM * u), color: o.color, icon: o.icon,
-                lit: !!o.lit, lamp: String(o.type).indexOf('lampe_') === 0, selected: !!o.selected, label: o.label, wpx: wpx, hpx: hpx, type: o.type
+                lit: !!o.lit, bright: o.bright, lamp: String(o.type).indexOf('lampe_') === 0, selected: !!o.selected, label: o.label, wpx: wpx, hpx: hpx, type: o.type,
+                awn: awn, foot: foot, sg: foot ? sg : null
             });
         });
         return out;
@@ -331,13 +417,14 @@
     // ------------------------------------------------------------------
     // 3D-Szene: Wände, Türen, Fenster, Objekte als Zeichenelemente, hinten -> vorn sortiert (Maler-Verfahren)
     // ------------------------------------------------------------------
-    function addRoomPrims(prims, labels, R, cam, S) {
+    function addRoomPrims(prims, labels, picks, R, cam, S) {
         const P = (X, Y, z) => proj(cam, X, Y, z);
         const H = S.wallH, u = S.unit;
         const toCam = [cam.sp, cam.cp];                    // waagerechte Richtung zur Kamera (Bodenebene)
         const dimK = R.dim ? 0.55 : 1;
         const hi = R.accent ? [255, 184, 108] : [255, 255, 255];
         const push = (k, dep, draw, z0, z1) => prims.push({ k: k, dep: dep, draw: draw, z0: z0, z1: z1 });
+        const addPick = (pts2, X, Y, z0, dep, kind) => { if (R.pickable) picks.push({ poly: pts2.map(q => [q[0], q[1]]), X: X, Y: Y, z0: z0, dep: dep, kind: kind }); };
 
         // ---------- Flächen / Linien ----------
         const vquad = (kind, p0, p1, z0, z1, st) => {
@@ -363,9 +450,9 @@
                 if (st.stroke) { if (dash) ctx.setLineDash(dash); ctx.strokeStyle = st.stroke; ctx.lineWidth = st.lw || 1.2; ctx.stroke(); ctx.setLineDash([]); }
             }, z, z);
         };
-        const polyline = (kind, pts3, stroke, lw, dash, depRef) => {
+        const polyline = (kind, pts3, stroke, lw, dash) => {
             const q = pts3.map(p => P(p[0], p[1], p[2]));
-            push(kind, depRef !== undefined ? depRef : q[Math.floor(q.length / 2)][2], ctx => {
+            push(kind, q[Math.floor(q.length / 2)][2], ctx => {
                 ctx.beginPath(); q.forEach((p, i) => { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
                 if (dash) ctx.setLineDash(dash);
                 ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); ctx.setLineDash([]);
@@ -381,46 +468,38 @@
             polyline(kind, pts, stroke, lw, dash);
         };
 
-        // ---------- Wände ----------
-        const piece = (sg, t0, t1, z0, z1, k) => {
-            const n = Math.max(1, Math.ceil(sg.len * (t1 - t0) / 220));
-            const X = t => sg.x1 + (sg.x2 - sg.x1) * t, Y = t => sg.y1 + (sg.y2 - sg.y1) * t;
-            for (let i = 0; i < n; i++) {
-                const ta = t0 + (t1 - t0) * i / n, tb = t0 + (t1 - t0) * (i + 1) / n;
-                const a = P(X(ta), Y(ta), z0), b = P(X(tb), Y(tb), z0), c = P(X(tb), Y(tb), z1), d = P(X(ta), Y(ta), z1);
-                const mid = P(X((ta + tb) / 2), Y((ta + tb) / 2), (z0 + z1) / 2);
-                const first = i === 0, last = i === n - 1, ke = Math.max(k, 0.5);
-                push('wall', mid[2], ctx => {
-                    const g = ctx.createLinearGradient(0, Math.max(a[1], b[1]), 0, Math.min(c[1], d[1]));
-                    g.addColorStop(0, rgba(hi, 0.07 * k * dimK)); g.addColorStop(1, rgba(hi, 0.30 * k * dimK));
-                    tracePoly(ctx, [a, b, c, d]); ctx.fillStyle = g; ctx.fill();
-                    ctx.lineWidth = 1.4; ctx.strokeStyle = rgba(hi, 0.75 * ke * dimK);
-                    ctx.beginPath(); ctx.moveTo(d[0], d[1]); ctx.lineTo(c[0], c[1]); ctx.stroke();
-                    ctx.lineWidth = 1; ctx.strokeStyle = rgba(hi, 0.32 * ke * dimK);
-                    if (first) { ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(d[0], d[1]); ctx.stroke(); }
-                    if (last) { ctx.beginPath(); ctx.moveTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); ctx.stroke(); }
-                }, z0, z1);
-            }
-        };
+        // ---------- Wände: je Wand EINE durchgängige Fläche, Türen/Fenster sind Löcher darin ----------
         R.segs.forEach((sg, si) => {
             if (!(sg.len > 0)) return;
             let k = 1;
-            if (sg.nx !== null) { const d = sg.nx * toCam[0] + sg.ny * toCam[1]; k = d > 0.2 ? 1 : (d < -0.2 ? CFG.frontWallOpacity : 0.62); }
-            const gaps = [];
+            if (sg.nx !== null) {                                                       // Blick auf die Innenseite = voll, Blick von außen = fast durchsichtig
+                const d = sg.nx * toCam[0] + sg.ny * toCam[1], fw = CFG.frontWallOpacity;
+                k = clamp(fw + (1 - fw) * ((d + 0.2) / 0.4), fw, 1);
+            }
+            let gaps = [];
             R.doors.forEach(d => { if (d.seg === si && d.type !== 'dachluke') gaps.push({ t0: d.t - d.w / 2 / sg.len, t1: d.t + d.w / 2 / sg.len, z0: 0, z1: Math.min(H, d.h) }); });
-            R.windows.forEach(w => { if (w.seg === si && w.type !== 'dachfenster') gaps.push({ t0: w.t - w.w / 2 / sg.len, t1: w.t + w.w / 2 / sg.len, z0: w.z, z1: Math.min(H, w.z + w.h) }); });
+            R.windows.forEach(w => { if (w.seg === si && w.type !== 'dachfenster') gaps.push({ t0: w.t - w.w / 2 / sg.len, t1: w.t + w.w / 2 / sg.len, z0: clamp(w.z, 0, H), z1: Math.min(H, w.z + w.h) }); });
             gaps.forEach(g => { g.t0 = Math.max(0, g.t0); g.t1 = Math.min(1, g.t1); });
-            gaps.sort((a, b) => a.t0 - b.t0);
-            let cur = 0;
-            gaps.forEach(g => {
-                if (g.t0 > cur + 1e-4) piece(sg, cur, g.t0, 0, H, k);
-                if (g.t1 > g.t0) {
-                    if (g.z0 > 0.5) piece(sg, g.t0, g.t1, 0, g.z0, k);               // Brüstung
-                    if (g.z1 < H - 0.5) piece(sg, g.t0, g.t1, g.z1, H, k);          // Sturz
-                }
-                cur = Math.max(cur, g.t1);
-            });
-            if (cur < 1 - 1e-4) piece(sg, cur, 1, 0, H, k);
+            gaps = gaps.filter(g => g.t1 > g.t0 + 1e-4 && g.z1 > g.z0 + 0.1).sort((a, b) => a.t0 - b.t0);
+            const mg = [];
+            gaps.forEach(g => { const l = mg[mg.length - 1]; if (l && g.t0 < l.t1) { l.t1 = Math.max(l.t1, g.t1); l.z0 = Math.min(l.z0, g.z0); l.z1 = Math.max(l.z1, g.z1); } else mg.push({ t0: g.t0, t1: g.t1, z0: g.z0, z1: g.z1 }); });
+
+            const X = t => sg.x1 + (sg.x2 - sg.x1) * t, Y = t => sg.y1 + (sg.y2 - sg.y1) * t;
+            const outer = [P(X(0), Y(0), 0), P(X(1), Y(1), 0), P(X(1), Y(1), H), P(X(0), Y(0), H)];
+            const holes = mg.map(g => [P(X(g.t0), Y(g.t0), g.z0), P(X(g.t1), Y(g.t1), g.z0), P(X(g.t1), Y(g.t1), g.z1), P(X(g.t0), Y(g.t0), g.z1)]);
+            const topIv = []; let cur = 0;                                              // Oberkante nur dort, wo die Wand bis oben reicht
+            mg.filter(g => g.z1 >= H - 0.5).forEach(g => { if (g.t0 > cur + 1e-4) topIv.push([cur, g.t0]); cur = Math.max(cur, g.t1); });
+            if (cur < 1 - 1e-4) topIv.push([cur, 1]);
+            const mid = P(X(0.5), Y(0.5), H / 2);
+            push('wall', mid[2], ctx => {
+                ctx.beginPath();
+                [outer].concat(holes).forEach(poly => { poly.forEach((p, i) => { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }); ctx.closePath(); });
+                ctx.fillStyle = rgba(hi, 0.16 * k * dimK); ctx.fill('evenodd');
+                ctx.lineWidth = 1.4; ctx.strokeStyle = rgba(hi, 0.75 * Math.max(k, 0.5) * dimK);
+                topIv.forEach(iv => { const a = P(X(iv[0]), Y(iv[0]), H), b = P(X(iv[1]), Y(iv[1]), H); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); });
+                ctx.lineWidth = 1; ctx.strokeStyle = rgba(hi, 0.26 * Math.max(k, 0.5) * dimK);           // Wandenden (Raumecken)
+                [0, 1].forEach(t => { const a = P(X(t), Y(t), 0), b = P(X(t), Y(t), H); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); });
+            }, 0, H);
         });
 
         // ---------- Türen ----------
@@ -436,6 +515,7 @@
             const col = rgbOf(d.color, [255, 255, 255]);
             const st = { fill: rgba(col, 0.34), stroke: rgba(col, 0.95), lw: d.selected ? 2.2 : 1.4 };
             if (d.selected) st.stroke = 'rgba(102,170,255,1)';
+            addPick([P(A[0], A[1], 0), P(B[0], B[1], 0), P(B[0], B[1], d.h), P(A[0], A[1], d.h)], d.cx, d.cy, 0, P(M[0], M[1], d.h / 2)[2], 'door');
             const nin = sg.nx !== null ? [sg.nx, sg.ny] : [-uy, ux];
             if (d.type === 'schiebetuer') {
                 const off = [nin[0] * 3 * u, nin[1] * 3 * u], endA = d.hinge === 'start';
@@ -470,6 +550,7 @@
             const faint = rgba(COL, 0.4), dash = [4, 3];
             const leafSt = { fill: rgba(COL, 0.26), stroke: edge, lw: lw };
             const at = (p, v, d) => [p[0] + v[0] * d, p[1] + v[1] * d];
+            addPick([P(A[0], A[1], z0), P(B[0], B[1], z0), P(B[0], B[1], z1), P(A[0], A[1], z1)], w.cx, w.cy, z0, P(C[0], C[1], (z0 + z1) / 2)[2], 'window');
 
             if (w.type === 'dachfenster') {
                 const dep = 30 * u;
@@ -528,7 +609,8 @@
             for (let i = 0; i < n; i++) { const a = pts[i], b = pts[(i + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; }
             const sgn = area > 0 ? 1 : -1;
             const base = rgbOf(o.color, o.lamp ? [255, 215, 106] : [150, 160, 175]);
-            const topCol = o.lit ? (o.lamp ? [255, 226, 122] : [143, 240, 184]) : shade(base, 1.12);
+            const screen = o.lit && CFG.screenTypes.indexOf(o.type) >= 0;               // Bildschirm leuchtet auf der Front, nicht oben
+            const topCol = (o.lit && !screen) ? (o.lamp ? [255, 226, 122] : [143, 240, 184]) : shade(base, 1.12);
             const alpha = o.lamp && !o.lit ? 0.75 : 0.88;
             const top = pts.map(p => P(p[0], p[1], z1));
             const mid = P(o.cx, o.cy, (z0 + z1) / 2);
@@ -540,29 +622,80 @@
                     if (nx * toCam[0] + ny * toCam[1] <= 0.02) continue;                 // abgewandte Seiten bleiben unsichtbar
                     const pa = P(a[0], a[1], z0), pb = P(b[0], b[1], z0), pc = P(b[0], b[1], z1), pd = P(a[0], a[1], z1);
                     const lit = Math.max(0, nx * -0.5 + ny * -0.6) / 0.78;
-                    faces.push({ q: [pa, pb, pc, pd], dep: (pa[2] + pb[2]) / 2, f: 0.58 + 0.38 * lit });
+                    faces.push({ q: [pa, pb, pc, pd], dep: (pa[2] + pb[2]) / 2, f: 0.58 + 0.38 * lit, idx: i });
                 }
                 faces.sort((a, b) => b.dep - a.dep);
             }
+            const kk = (o.bright === null || o.bright === undefined) ? 1 : Math.max(0.35, o.bright / 100);
+
+            // Wandlampe: Licht auf der Wand (hinter der Lampe)
+            if (o.lit && o.lamp && o.foot && o.sg) {
+                const sg = o.sg, rr = 55 / CM * u, zc = clamp(z0 + o.h / 2, 0, H);
+                const f = o.foot, za = clamp(zc - rr, 0, H), zb = clamp(zc + rr, 0, H);
+                const q = [P(f[0] - sg.ux * rr, f[1] - sg.uy * rr, za), P(f[0] + sg.ux * rr, f[1] + sg.uy * rr, za), P(f[0] + sg.ux * rr, f[1] + sg.uy * rr, zb), P(f[0] - sg.ux * rr, f[1] - sg.uy * rr, zb)];
+                const c0 = P(f[0], f[1], zc), e0 = P(f[0] + sg.ux * rr, f[1] + sg.uy * rr, zc), rad = Math.max(8, Math.hypot(e0[0] - c0[0], e0[1] - c0[1]));
+                push('wallglow', mid[2] + 0.5, ctx => {
+                    const g = ctx.createRadialGradient(c0[0], c0[1], 0, c0[0], c0[1], rad);
+                    g.addColorStop(0, 'rgba(255,222,120,' + (0.62 * kk) + ')'); g.addColorStop(0.55, 'rgba(255,214,102,' + (0.26 * kk) + ')'); g.addColorStop(1, 'rgba(255,214,102,0)');
+                    ctx.save(); tracePoly(ctx, q); ctx.clip(); ctx.fillStyle = g; ctx.fillRect(c0[0] - rad, c0[1] - rad, rad * 2, rad * 2); ctx.restore();
+                }, za, zb);
+            }
+
+            // Greifpunkt = Unterseite (Mittelpunkt der Grundfläche in Höhe z0)
+            const hp = top.concat(pts.map(p => P(p[0], p[1], z0)));
+            const aw = o.awn;
+            let fab = null;
+            if (aw) {                                                                   // Markise: Stoff von der Wand nach vorn, leicht abfallend
+                const drop = 0.3 * (aw.ext - aw.rd), yb = -aw.dl / 2 + aw.rd * 0.5, yf = -aw.dl / 2 + aw.ext, zt = z1;
+                if (aw.pos > 0) {
+                    fab = [];
+                    const N = 6;
+                    for (let k = 0; k < N; k++) {
+                        const x0 = -aw.wl / 2 + aw.wl * k / N, x1 = -aw.wl / 2 + aw.wl * (k + 1) / N;
+                        const b0 = aw.loc(x0, yb), b1 = aw.loc(x1, yb), f1 = aw.loc(x1, yf), f0 = aw.loc(x0, yf);
+                        fab.push({ q: [P(b0[0], b0[1], zt), P(b1[0], b1[1], zt), P(f1[0], f1[1], zt - drop), P(f0[0], f0[1], zt - drop)], k: k });
+                    }
+                    fab.forEach(s2 => s2.q.forEach(p => hp.push(p)));
+                }
+            }
+            addPick(hull(hp), o.cx, o.cy, z0, mid[2], 'obj');
+
             push('box', mid[2], ctx => {
-                faces.forEach(f => { tracePoly(ctx, f.q); ctx.fillStyle = rgba(shade(base, f.f), alpha); ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 0.8; ctx.stroke(); });
+                faces.forEach(f => {
+                    tracePoly(ctx, f.q);
+                    if (screen && f.idx === 2) {                                         // leuchtende Bildschirm-Front
+                        ctx.fillStyle = rgba(shade([170, 215, 255], 0.55 + 0.45 * kk), 0.96); ctx.fill();
+                        const q = f.q, L = (uu, vv) => [q[0][0] + (q[1][0] - q[0][0]) * uu + (q[3][0] - q[0][0]) * vv, q[0][1] + (q[1][1] - q[0][1]) * uu + (q[3][1] - q[0][1]) * vv];
+                        tracePoly(ctx, [L(0.07, 0.12), L(0.93, 0.12), L(0.93, 0.88), L(0.07, 0.88)]); ctx.fillStyle = 'rgba(236,248,255,0.95)'; ctx.fill();
+                        tracePoly(ctx, f.q); ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1; ctx.stroke();
+                    } else {
+                        ctx.fillStyle = rgba(shade(base, f.f), alpha); ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 0.8; ctx.stroke();
+                    }
+                });
                 tracePoly(ctx, top); ctx.fillStyle = rgba(topCol, alpha); ctx.fill();
                 ctx.strokeStyle = o.selected ? 'rgba(102,170,255,1)' : 'rgba(255,255,255,0.5)'; ctx.lineWidth = o.selected ? 2.2 : 0.9; ctx.stroke();
                 const tc = P(o.cx, o.cy, z1);
                 const sz = Math.min(o.wpx, o.hpx) * 0.7 * clamp(tc[3], 0.8, 1.2);
-                if (o.icon && sz >= 9) {
+                if (o.icon && sz >= 9 && !aw && !screen) {
                     ctx.font = Math.min(26, sz) + 'px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
                     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'; ctx.fillText(o.icon, tc[0], tc[1]);
                 }
             }, z0, z1);
+            if (fab) {
+                const col = rgbOf(o.color, [232, 180, 180]);
+                fab.forEach(s2 => push('awning', mid[2] - 0.3, ctx => {
+                    tracePoly(ctx, s2.q); ctx.fillStyle = rgba(s2.k % 2 ? shade(col, 0.78) : col, 0.82); ctx.fill();
+                    ctx.strokeStyle = o.selected ? 'rgba(102,170,255,1)' : 'rgba(255,255,255,0.45)'; ctx.lineWidth = o.selected ? 1.8 : 0.8; ctx.stroke();
+                }, z0, z1));
+            }
             if (o.selected && o.label) labels.push({ X: o.cx, Y: o.cy, z: z1 + 8 * u, text: o.label });
         });
     }
 
-    // rooms: Ergebnis von buildRoom(); extra: { hover:[X,Y]|null }
-    function drawScene(ctx, cam, rooms, S, extra) {
-        const prims = [], labels = [];
-        rooms.forEach(r => addRoomPrims(prims, labels, r, cam, S));
+    // rooms: Ergebnis von buildRoom(); extra: { hover:[X,Y]|null }. Gibt die anklickbaren Elemente zurück.
+    function drawScene(ctx, cam, rooms, S, extra, host) {
+        const prims = [], labels = [], picks = [];
+        rooms.forEach(r => addRoomPrims(prims, labels, picks, r, cam, S));
         prims.sort((a, b) => b.dep - a.dep);
         ctx.save();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -578,8 +711,10 @@
             ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.78)'; ctx.strokeText(l.text, p[0], p[1]); ctx.fillStyle = '#fff'; ctx.fillText(l.text, p[0], p[1]);
         });
         ctx.restore();
+        PICKS[host] = picks;
         DEBUG.prims = prims.map(p => ({ k: p.k, z0: p.z0, z1: p.z1, dep: p.dep }));
         DEBUG.cam = cam;
+        return picks;
     }
     const DEBUG = { prims: [], cam: null };
 
@@ -588,8 +723,70 @@
     // ==================================================================
     function wrap(obj, name, factory) { if (obj && typeof obj[name] === 'function') obj[name] = factory(obj[name]); }
     const getRD = () => (typeof RoomDesigner !== 'undefined' ? RoomDesigner : null);     // const im Editor: nicht über window erreichbar
-    const camFor = (host, cv) => makeCam(HOST[host].amount, cv.width, cv.height);
+    const camFor = (host, cv) => makeCam(HOST[host].amount, cv.width, cv.height, HOST[host]);
     const validXY = o => o && Number.isFinite(+o.x) && Number.isFinite(+o.y);
+    const OBJ_LISTS = [['furniture', 'furniture'], ['device', 'devices'], ['smart', 'smartContainers'], ['garden', 'garden']];
+    const LIST_NAMES = ['furniture', 'devices', 'smartContainers', 'garden'];
+    const slice = a => Array.prototype.slice.call(a, 1);
+
+    // Live-Werte für die Markise (Smart Device): SmartHomeLiveState.set(id, { markise: 0..100 })
+    function patchLive() {
+        const L = global.SmartHomeLiveState;
+        if (!L || L.__t3d) return;
+        L.__t3d = true;
+        const redraw = () => { [HOST.editor, HOST.view].forEach(h => { try { if (h.redraw) h.redraw(); } catch (e) { /* ignore */ } }); };
+        const oset = L.set, ounset = L.unset, oclear = L.clear;
+        if (typeof oset === 'function') L.set = function (id, patch) {
+            if (patch && typeof patch === 'object' && patch.markise !== undefined && patch.markise !== null && patch.markise !== '' && Number.isFinite(Number(patch.markise))) {
+                AWN.live[String(id)] = clamp(Number(patch.markise), 0, 100);
+                const rest = Object.assign({}, patch); delete rest.markise;
+                let r = true;
+                if (Object.keys(rest).length) r = oset.call(this, id, rest);
+                redraw();
+                return r;
+            }
+            return oset.apply(this, arguments);
+        };
+        if (typeof ounset === 'function') L.unset = function (id, keys) {
+            const ks = Array.isArray(keys) ? keys : [keys];
+            if (ks.indexOf('markise') >= 0) { delete AWN.live[String(id)]; redraw(); }
+            const rest = ks.filter(k => k !== 'markise');
+            if (rest.length) return ounset.call(this, id, rest);
+        };
+        if (typeof oclear === 'function') L.clear = function (id) {
+            if (id === undefined) Object.keys(AWN.live).forEach(k => { delete AWN.live[k]; }); else delete AWN.live[String(id)];
+            const r = oclear.apply(this, arguments);
+            redraw();
+            return r;
+        };
+        L.markise = function (o) { return awningPos(o); };
+    }
+
+    // ==================================================================
+    // Regler "Drehen" / "Kippen" + Reset (Editor und Ansicht)
+    // ==================================================================
+    function syncSliders(h) {
+        document.querySelectorAll('input[data-t3d="' + h.name + '"]').forEach(i => { i.value = String(Math.round(h[i.getAttribute('data-k')])); });
+    }
+    function showCtrl(h) { document.querySelectorAll('[data-t3d-ctrl="' + h.name + '"]').forEach(e => e.classList.toggle('t3d-on', !!h.on)); }
+    function buildCtrl(h, id, cls) {
+        const w = document.createElement('div');
+        w.id = id; w.className = 't3d-ctrl ' + cls; w.setAttribute('data-t3d-ctrl', h.name);
+        const mk = (label, min, max, key) => {
+            const l = document.createElement('label'), s = document.createElement('span'), i = document.createElement('input');
+            s.textContent = label;
+            i.type = 'range'; i.min = String(min); i.max = String(max); i.step = '1'; i.value = String(Math.round(h[key]));
+            i.setAttribute('data-t3d', h.name); i.setAttribute('data-k', key); i.setAttribute('aria-label', label); i.title = label + ' der 3D-Ansicht';
+            i.addEventListener('input', () => { cancelAnimationFrame(h.tween); h[key] = Number(i.value); try { if (h.redraw) h.redraw(); } catch (e) { /* ignore */ } });
+            l.appendChild(s); l.appendChild(i); w.appendChild(l);
+        };
+        mk('Drehen', -180, 180, 'yaw'); mk('Kippen', 5, 85, 'pitch');
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = 'Reset'; b.title = 'Kippung und Drehung auf Standard zurücksetzen'; b.setAttribute('data-t3d-reset', h.name);
+        b.addEventListener('click', () => resetAngles(h));
+        w.appendChild(b);
+        return w;
+    }
 
     // ==================================================================
     // EDITOR: Daten einsammeln
@@ -601,10 +798,10 @@
         for (let i = 0; i < count; i++) { const a = P[i], b = P[(i + 1) % n]; out.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y }); }
         return out;
     }
-    const OBJ_LISTS = [['furniture', 'furniture'], ['device', 'devices'], ['smart', 'smartContainers'], ['garden', 'garden']];
     function objectSrc(kind, arr, hit, active) {
         const odef = t => (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(t) : null;
         const lit = o => (typeof global.deviceIsOn === 'function') ? !!global.deviceIsOn(o) : !!(o.state && o.state.on);
+        const bri = o => (typeof global.deviceBrightness === 'function') ? global.deviceBrightness(o) : (num(o.state && o.state.brightness));
         const out = [];
         (Array.isArray(arr) ? arr : []).forEach((o, i) => {
             if (!validXY(o)) return;
@@ -612,8 +809,8 @@
             out.push({
                 kind: kind, type: o.type, x: +o.x, y: +o.y, w: o.width, h: o.height, rot: o.rotation, zCm: o.zCm, hCm: o.hCm,
                 color: o.color || (def && def.color), icon: def && def.icon, circle: def ? def.shape === 'circle' : undefined,
-                lit: kind === 'device' && lit(o), selected: !!(active && hit && hit.type === kind && hit.index === i),
-                label: o.customName || (def && def.label) || o.type
+                lit: kind === 'device' && lit(o), bright: kind === 'device' ? bri(o) : null, selected: !!(active && hit && hit.type === kind && hit.index === i),
+                label: o.customName || (def && def.label) || o.type, seg: isWallType(o.type) ? o.wallIndex : undefined, pos: o.type === 'markise' ? awningPos(o) : undefined
             });
         });
         return out;
@@ -655,8 +852,105 @@
     }
 
     // ==================================================================
+    // EDITOR: Wandobjekte (Wandleuchte, Steckdose ...) hängen wie Türen und Fenster an einer Wand (wallIndex + t)
+    // ==================================================================
+    function nearestWall(RD, x, y) {
+        let best = null;
+        (RD.walls || []).forEach((w, i) => {
+            const dx = w.x2 - w.x1, dy = w.y2 - w.y1, L2 = dx * dx + dy * dy;
+            if (!L2) return;
+            const t = clamp(((x - w.x1) * dx + (y - w.y1) * dy) / L2, 0, 1), px = w.x1 + dx * t, py = w.y1 + dy * t, d = Math.hypot(x - px, y - py), L = Math.sqrt(L2);
+            if (!best || d < best.d) best = { i: i, t: t, x: px, y: py, d: d, ux: dx / L, uy: dy / L, len: L };
+        });
+        return best;
+    }
+    // Setzt Position, Drehung und Wandbezug: parallel zur Wand, auf der Raumseite, Vorderseite (+y) zum Raum
+    function mountOnWall(RD, o, wi, t) {
+        const w = RD.walls && RD.walls[wi];
+        if (!w) return false;
+        const dx = w.x2 - w.x1, dy = w.y2 - w.y1, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+        const half = (Number(o.width) || 20) / 2 / len;
+        t = clamp(t, Math.min(half, 0.5), Math.max(1 - half, 0.5));
+        const wx = w.x1 + dx * t, wy = w.y1 + dy * t;
+        let nx = -uy, ny = ux, flip = false;
+        if (RD.isClosed && RD.points.length >= 3 && typeof RD.isPointInsideRoom === 'function' && !RD.isPointInsideRoom(wx + nx * 6, wy + ny * 6)) { nx = -nx; ny = -ny; flip = true; }
+        const off = 2 + (Number(o.height) || 8) / 2 + 0.5;
+        o.x = wx + nx * off; o.y = wy + ny * off;
+        o.rotation = Math.round((Math.atan2(uy, ux) * 180 / Math.PI + (flip ? 180 : 0)) * 100) / 100;
+        o.wallIndex = wi; o.t = t;
+        return true;
+    }
+    function syncWallObjects(RD) {
+        if (!RD.walls || !RD.walls.length) return;
+        LIST_NAMES.forEach(l => (Array.isArray(RD[l]) ? RD[l] : []).forEach(o => {
+            if (!o || !isWallType(o.type)) return;
+            let wi = o.wallIndex, t = o.t;
+            if (!(Number.isInteger(wi) && RD.walls[wi] && Number.isFinite(t))) {          // ältere Objekte ohne Wandbezug: an die nächste Wand hängen
+                const nb = nearestWall(RD, o.x, o.y);
+                if (!nb) return;
+                wi = nb.i; t = nb.t;
+            }
+            mountOnWall(RD, o, wi, t);
+        }));
+    }
+    function notice(RD, text) { try { if (typeof RD.showNotice === 'function') RD.showNotice(text, 'warn'); else console.warn(text); } catch (e) { /* ignore */ } }
+
+    // ==================================================================
+    // EDITOR: Fußabdrücke erhöhter Objekte, Markise in 2D
+    // ==================================================================
+    function awning2D(RD) {
+        const saved = [];
+        (Array.isArray(RD.garden) ? RD.garden : []).forEach(o => {
+            if (!o || o.type !== 'markise') return;
+            const h = Number(o.height) || 40, f = awningFrac(awningPos(o));
+            if (f >= 0.999) return;
+            saved.push([o, o.height, o.x, o.y]);
+            const h2 = Math.max(4, h * f), r = (o.rotation || 0) * DEG, d = (h2 - h) / 2;
+            o.height = h2; o.x += -Math.sin(r) * d; o.y += Math.cos(r) * d;                // die Hauswand-Kante bleibt stehen
+        });
+        return { restore() { saved.forEach(s => { s[0].height = s[1]; s[0].x = s[2]; s[0].y = s[3]; }); } };
+    }
+    function drawElevated(RD, elev) {
+        const ctx = RD.ctx;
+        if (!ctx || !elev.length) return;
+        const odef = t => (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(t) : null;
+        const on = o => (typeof global.deviceIsOn === 'function') ? !!global.deviceIsOn(o) : !!(o.state && o.state.on);
+        const bri = o => (typeof global.deviceBrightness === 'function') ? global.deviceBrightness(o) : (num(o.state && o.state.brightness));
+        ctx.save();
+        if (RD.isClosed && RD.points && RD.points.length >= 3) { ctx.beginPath(); RD.points.forEach((p, i) => { if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); }); ctx.closePath(); ctx.clip(); }
+        elev.forEach(e => {                                                                  // Licht auf dem Boden
+            const o = e[1];
+            if (e[0] !== 'devices' || !on(o)) return;
+            const def = odef(o.type), lamp = String(o.type).indexOf('lampe_') === 0, w = o.width || (def && def.w) || 24, h = o.height || (def && def.h) || 24;
+            const pad = lamp ? 34 : 24, rx = w / 2 + pad, ry = h / 2 + pad, b = bri(o), kk = b === null ? 1 : Math.max(0.2, b / 100), rgb = lamp ? '255,214,102' : '111,227,160';
+            ctx.save(); ctx.translate(o.x, o.y); ctx.rotate((o.rotation || 0) * DEG); ctx.scale(1, ry / rx);
+            const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+            g.addColorStop(0, 'rgba(' + rgb + ',' + (0.6 * kk) + ')'); g.addColorStop(0.5, 'rgba(' + rgb + ',' + (0.28 * kk) + ')'); g.addColorStop(1, 'rgba(' + rgb + ',0)');
+            ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, rx, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+        });
+        ctx.restore();
+        ctx.save();
+        elev.forEach(e => {                                                                  // dezenter Fußabdruck
+            const o = e[1], def = odef(o.type), w = o.width || (def && def.w) || 24, h = o.height || (def && def.h) || 24;
+            ctx.save(); ctx.translate(o.x, o.y); ctx.rotate((o.rotation || 0) * DEG); ctx.beginPath();
+            if (def && def.shape === 'circle') ctx.ellipse(0, 0, w / 2, h / 2, 0, 0, Math.PI * 2); else ctx.rect(-w / 2, -h / 2, w, h);
+            ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fill(); ctx.setLineDash([3, 3]); ctx.strokeStyle = 'rgba(255,255,255,0.3)'; ctx.lineWidth = 1; ctx.stroke(); ctx.restore();
+        });
+        ctx.restore();
+    }
+
+    // ==================================================================
     // EDITOR: Einhängen
     // ==================================================================
+    function elemZ(RD, type, index) {
+        let z = 0;
+        if (type === 'window') { const w = (RD.windows || [])[index]; if (w) { const d = winDefaults(w.type || 'fenster', (w.width || 80) * CM); z = num(w.zCm) !== null ? num(w.zCm) : d.z; } }
+        else if (type !== 'door' && type !== 'point') {
+            const l = OBJ_LISTS.find(x => x[0] === type), list = l && (typeof RD.getRoomObjectList === 'function' ? RD.getRoomObjectList(type) : RD[l[1]]), o = list && list[index];
+            if (o) z = objZ0(o);
+        }
+        return z / CM * (RD.zoom || 1);
+    }
     function installEditor() {
         const RD = getRD();
         if (!RD) return false;
@@ -668,19 +962,62 @@
         const FL = { on: false, rec: null };
 
         // Beim Zeichnen des Boden-Bildes entfallen: Fenster (werden in 3D gezeichnet), Fadenkreuz (wird am Boden neu gesetzt),
-        // Symbole/Namen der Objekte (stehen auf den Körpern)
+        // Symbole/Namen der Objekte (stehen auf den Körpern). Erhöhte Objekte hinterlassen nur einen dezenten Fußabdruck.
         wrap(RD, 'drawWindows', o => function () { if (FL.on) return; return o.apply(this, arguments); });
         wrap(RD, 'drawHoverCross', o => function () { if (FL.on) return; return o.apply(this, arguments); });
         wrap(RD, 'drawRoomObjects', o => function () {
-            if (FL.on && FL.rec) FL.rec.mute = true;
-            try { return o.apply(this, arguments); } finally { if (FL.rec) FL.rec.mute = false; }
+            const aw = awning2D(this);
+            let stash = null, hit0 = null;
+            const elev = [];
+            try {
+                if (FL.on && FL.rec) {
+                    FL.rec.mute = true;
+                    stash = {}; hit0 = global.hit; global.hit = null;
+                    LIST_NAMES.forEach(n => {
+                        const arr = Array.isArray(this[n]) ? this[n] : [];
+                        stash[n] = this[n];
+                        this[n] = arr.filter(x => !isElevated(x));
+                        arr.forEach(x => { if (isElevated(x)) elev.push([n, x]); });
+                    });
+                }
+                return o.apply(this, arguments);
+            } finally {
+                if (stash) { LIST_NAMES.forEach(n => { this[n] = stash[n]; }); global.hit = hit0; try { drawElevated(this, elev); } catch (e) { console.warn('[3D] Fußabdruck', e); } }
+                if (FL.rec) FL.rec.mute = false;
+                aw.restore();
+            }
+        });
+
+        // Wandobjekte
+        wrap(RD, 'updateWalls', o => function () { const r = o.apply(this, arguments); try { syncWallObjects(this); } catch (e) { console.warn('[3D] Wandobjekte', e); } return r; });
+        wrap(RD, 'placeRoomObjectAt', o => function (wx, wy) {
+            const key = this.currentObjectKey, def = (typeof ROOM_OBJECT_CATALOG !== 'undefined') ? ROOM_OBJECT_CATALOG[key] : null;
+            if (!def || !isWallType(def.type) || typeof createRoomObject !== 'function') return o.apply(this, arguments);
+            if (!this.isClosed) { alert('Bitte zuerst den Raum schließen, bevor Objekte platziert werden.'); return; }
+            const nb = nearestWall(this, wx, wy), tol = Math.max(16, 22 / (this.zoom || 1));
+            if (!nb || nb.d > tol) { notice(this, '„' + def.label + '“ lässt sich nur an einer Wand platzieren – bitte direkt an eine Wand klicken.'); return; }
+            const obj = createRoomObject(key, nb.x, nb.y, activeRoomId);
+            mountOnWall(this, obj, nb.i, nb.t);
+            const list = this.getRoomObjectList(def.cat);
+            list.push(obj);
+            if (typeof this.cancelRoomObjectPlacement === 'function') this.cancelRoomObjectPlacement();
+            global.hit = { type: def.cat, index: list.length - 1 };
+            this.render();
+            this.saveRoom(activeRoomId);
+            if (typeof updateEditorTitle === 'function') updateEditorTitle();
+        });
+        wrap(RD, 'moveRoomObjectTo', o => function (wx, wy) {
+            const d = this.draggingObject, obj = d && this.getRoomObjectList(d.type)[d.index];
+            if (!obj || !isWallType(obj.type)) return o.apply(this, arguments);
+            const nb = nearestWall(this, wx, wy);
+            if (nb) mountOnWall(this, obj, nb.i, nb.t);                                 // Wandobjekte gleiten nur an den Wänden entlang
         });
 
         const origRender = RD.render;
         RD.render = function () {
             const cv = this.canvas, ctx = this.ctx;
             if (!cv || !ctx || !(H.amount > 0.001) || this.__t3dBusy) return origRender.apply(this, arguments);
-            const cam = makeCam(H.amount, cv.width, cv.height), reg = texRegion(cam);
+            const cam = makeCam(H.amount, cv.width, cv.height, H), reg = texRegion(cam);
             if (!reg) return origRender.apply(this, arguments);
             this.__t3dBusy = true;
             try {
@@ -698,15 +1035,15 @@
                 warp(ctx, off, reg.x0, reg.y0, cam);
                 const sc = collectEditor(this);
                 const hv = this.hover && Number.isFinite(this.hover.x) && Number.isFinite(this.hover.y) ? [this.hover.x, this.hover.y] : null;
-                drawScene(ctx, cam, sc.rooms, sc.S, { hover: hv });
+                drawScene(ctx, cam, sc.rooms, sc.S, { hover: hv }, 'editor');
                 replayTexts(ctx, cam, rec.list);
                 ctx.restore();
             } finally { this.__t3dBusy = false; }
         };
 
-        // Eingaben: Koordinaten auf die Bodenebene zurückrechnen
-        const mapEvent = (cv, e, cam) => {
-            const pt = (cx, cy) => mapClient(cv, cx, cy, cam);
+        // Eingaben: Koordinaten auf die Bodenebene bzw. die Unterseite des gegriffenen Elements zurückrechnen
+        const mapEvent = (cv, e, cam, grab) => {
+            const pt = (cx, cy) => mapClient(cv, cx, cy, cam, grab);
             const touch = t => { const m = pt(t.clientX, t.clientY); return { identifier: t.identifier, target: t.target, clientX: m[0], clientY: m[1], pageX: t.pageX, pageY: t.pageY, screenX: t.screenX, screenY: t.screenY }; };
             return new Proxy(e, {
                 get(t, k) {
@@ -718,25 +1055,35 @@
                 }
             });
         };
-        ['onMove', 'onDown', 'onRightClick', 'onWheelZoom', 'onDoubleClickZoom', 'onTouchStart', 'onTouchMove', 'onTouchEnd'].forEach(name => {
+        ['onMove', 'onDown', 'onUp', 'onRightClick', 'onWheelZoom', 'onDoubleClickZoom', 'onTouchStart', 'onTouchMove', 'onTouchEnd'].forEach(name => {
             wrap(RD, name, orig => function (e) {
-                const cam = this.canvas ? camFor('editor', this.canvas) : null;
+                const cv = this.canvas, cam = cv ? camFor('editor', cv) : null;
                 if (!cam || !cam.on || !e) return orig.apply(this, arguments);
-                return orig.apply(this, [mapEvent(this.canvas, e, cam)].concat(Array.prototype.slice.call(arguments, 1)));
+                let grab = null;
+                if (name === 'onDown' || name === 'onRightClick' || name === 'onTouchStart') {
+                    const pt = name === 'onTouchStart' ? (e.touches && e.touches.length === 1 ? e.touches[0] : null) : e;
+                    const p = pt ? pickAtClient('editor', cv, pt.clientX, pt.clientY) : null;
+                    grab = p ? makeGrab(cam, cv, p, pt.clientX, pt.clientY) : null;           // Greifpunkt = Unterseite des Elements
+                    if (name !== 'onRightClick') this.__t3dGrab = grab;
+                } else if (name === 'onMove' || name === 'onTouchMove' || name === 'onUp' || name === 'onTouchEnd') {
+                    grab = this.__t3dGrab || null;
+                }
+                try { return orig.apply(this, [mapEvent(cv, e, cam, grab)].concat(slice(arguments))); }
+                finally { if (name === 'onUp' || name === 'onTouchEnd') this.__t3dGrab = null; }
             });
         });
 
-        // Menü und Verbindungs-Dialog erscheinen dort, wo das Element in der 3D-Ansicht liegt
+        // Menü und Verbindungs-Dialog erscheinen dort, wo das Element in der 3D-Ansicht liegt (in Höhe seiner Unterkante)
         wrap(RD, 'showContextMenu', orig => function (x, y, type, index) {
             const cam = this.canvas ? camFor('editor', this.canvas) : null;
-            const p = (cam && cam.on) ? fwdClient(this.canvas, x, y, cam) : [x, y];
+            const p = (cam && cam.on) ? fwdClient(this.canvas, x, y, cam, elemZ(this, type, index)) : [x, y];
             const r = orig.call(this, p[0], p[1], type, index);
-            try { addHeightButton(this, type, index); } catch (e) { console.warn('[3D] Höhen-Knopf', e); }
+            try { addHeightButton(this, type, index); addAwningButton(this, type, index); } catch (e) { console.warn('[3D] Menü-Knöpfe', e); }
             return r;
         });
         wrap(RD, 'openDoorLinkPanel', orig => function (index, sx, sy) {
             const cam = this.canvas ? camFor('editor', this.canvas) : null;
-            const p = (cam && cam.on) ? fwdClient(this.canvas, sx, sy, cam) : [sx, sy];
+            const p = (cam && cam.on) ? fwdClient(this.canvas, sx, sy, cam, 0) : [sx, sy];
             return orig.call(this, index, p[0], p[1]);
         });
         return true;
@@ -754,13 +1101,14 @@
             box.appendChild(b);
             b.addEventListener('click', () => animate(HOST.editor, HOST.editor.on ? 0 : 1));
         }
-        HOST.editor.sync = () => { b.classList.toggle('active', HOST.editor.on); b.setAttribute('aria-pressed', HOST.editor.on ? 'true' : 'false'); };
+        if (!document.getElementById('t3d-ctrl-editor')) box.appendChild(buildCtrl(HOST.editor, 't3d-ctrl-editor', 't3d-ctrl-editor'));
+        HOST.editor.sync = () => { b.classList.toggle('active', HOST.editor.on); b.setAttribute('aria-pressed', HOST.editor.on ? 'true' : 'false'); showCtrl(HOST.editor); };
         HOST.editor.sync();
         return true;
     }
 
     // ==================================================================
-    // EDITOR: Höhen-Panel (Knopf "↕" im Kontextmenü)
+    // EDITOR: Kontextmenü – Höhe (↕) und Markise-Zustand
     // ==================================================================
     const DOOR_NAMES = { zimmertuer: 'Zimmertür', haustuer: 'Haustür', terrassentuer: 'Terrassentür', falttuer: 'Falttür', schiebetuer: 'Schiebetür', garagentor: 'Garagentor', gartentor: 'Gartentor', durchgang: 'Offener Durchgang' };
     const WIN_NAMES = { fenster: 'Fenster', fenster_doppelt: 'Doppelfenster', fenster_kipp: 'Kippfenster', fenster_schiebe: 'Schiebefenster', fenster_rund: 'Rundes Fenster' };
@@ -796,18 +1144,6 @@
     }
     function ensurePanel() {
         if (PANEL) return PANEL;
-        const st = document.createElement('style');
-        st.textContent = [
-            '#h3d-panel{position:fixed;z-index:2147482000;display:none;width:300px;max-width:92vw;box-sizing:border-box;padding:12px 14px;border-radius:10px;background:rgba(14,14,14,.97);color:#fff;border:1px solid rgba(255,255,255,.25);font:13px Arial,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.6)}',
-            '#h3d-panel .t{font-weight:700;font-size:14px;margin-bottom:8px}',
-            '#h3d-panel label{display:block;margin:8px 0 3px;opacity:.8}',
-            '#h3d-panel input{width:100%;box-sizing:border-box;padding:6px 8px;background:#222;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;font:inherit}',
-            '#h3d-panel .info{margin-top:9px;line-height:1.4;opacity:.85}#h3d-panel .warn{color:#ffb86c}',
-            '#h3d-panel .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}',
-            '#h3d-panel button{background:#333;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:6px 11px;cursor:pointer;font:inherit}',
-            'body:not(.editor-mode) #h3d-panel{display:none!important}'
-        ].join('');
-        document.head.appendChild(st);
         PANEL = document.createElement('div');
         PANEL.id = 'h3d-panel';
         document.body.appendChild(PANEL);
@@ -869,35 +1205,61 @@
         P.style.top = Math.max(56, Math.min(a.y, window.innerHeight - h - 8)) + 'px';
         const first = P.querySelector('input'); if (first) { first.focus(); first.select(); }
     }
+    function elementOf(RD, type, index) {
+        if (type === 'door') return { kind: 'door', el: (RD.doors || [])[index] };
+        if (type === 'window') return { kind: 'window', el: (RD.windows || [])[index] };
+        const l = OBJ_LISTS.find(x => x[0] === type);
+        if (!l) return { kind: null, el: null };
+        const list = typeof RD.getRoomObjectList === 'function' ? RD.getRoomObjectList(type) : RD[l[1]];
+        return { kind: 'object', el: list && list[index] };
+    }
+    function widenMenu(RD) {
+        const m = RD.contextMenuEl, r = m.getBoundingClientRect();                          // Menü ist jetzt etwas breiter: im Fenster halten
+        if (r.right > window.innerWidth - 6) m.style.left = Math.max(4, window.innerWidth - 6 - r.width) + 'px';
+    }
     function addHeightButton(RD, type, index) {
-        let kind = null, el = null;
-        if (type === 'door') { kind = 'door'; el = (RD.doors || [])[index]; }
-        else if (type === 'window') { kind = 'window'; el = (RD.windows || [])[index]; }
-        else {
-            const l = OBJ_LISTS.find(x => x[0] === type);
-            if (l) { kind = 'object'; const list = typeof RD.getRoomObjectList === 'function' ? RD.getRoomObjectList(type) : RD[l[1]]; el = list && list[index]; }
-        }
-        if (!kind || !el || !heightSpec(kind, el) || typeof RD.addContextButton !== 'function' || !RD.contextMenuEl) return;
+        const e = elementOf(RD, type, index);
+        if (!e.kind || !e.el || !heightSpec(e.kind, e.el) || typeof RD.addContextButton !== 'function' || !RD.contextMenuEl) return;
         RD.addContextButton('↕', () => {
-            const m = RD.contextMenuEl, r = m.getBoundingClientRect();
-            openHeightPanel(RD, kind, el, { x: r.left, y: r.bottom + 6 });
+            const r = RD.contextMenuEl.getBoundingClientRect();
+            openHeightPanel(RD, e.kind, e.el, { x: r.left, y: r.bottom + 6 });
         }, true);
         const b = RD.contextMenuEl.lastElementChild;
         if (b) b.title = 'Höhe und Montagehöhe (3D) einstellen';
-        const m = RD.contextMenuEl, r = m.getBoundingClientRect();                         // Menü ist jetzt etwas breiter: im Fenster halten
-        if (r.right > window.innerWidth - 6) m.style.left = Math.max(4, window.innerWidth - 6 - r.width) + 'px';
+        widenMenu(RD);
+    }
+    // Markise: eingefahren -> halb ausgefahren -> ganz ausgefahren (Wert markisePos 0 / 50 / 100 am Objekt)
+    function addAwningButton(RD, type, index) {
+        if (type !== 'garden' || typeof RD.addContextButton !== 'function' || !RD.contextMenuEl) return;
+        const el = elementOf(RD, type, index).el;
+        if (!el || el.type !== 'markise') return;
+        const glyph = () => { const p = awningPos(el); return p <= 0 ? '▭' : (p >= 100 ? '▦' : '▤'); };
+        const title = () => 'Markise: ' + awningLabel(awningPos(el)) + ' – klicken zum Wechseln (eingefahren → halb → ganz ausgefahren)';
+        let btn = null;
+        RD.addContextButton(glyph(), () => {
+            const cur = awningPos(el);
+            el.markisePos = cur <= 0 ? 50 : (cur >= 100 ? 0 : 100);
+            delete AWN.live[el.id];
+            if (btn) { btn.textContent = glyph(); btn.title = title(); }
+            RD.render();
+        }, false);
+        btn = RD.contextMenuEl.lastElementChild;
+        btn.title = title();
+        widenMenu(RD);
     }
 
     // ==================================================================
     // SMARTHOME-ANSICHT
     // ==================================================================
     let rawCache = { model: null, map: {} };
-    function rawHeights(V) {
+    function rawInfo(V) {
         if (V.model && rawCache.model === V.model) return rawCache.map;
         const map = {};
         try {
             const raw = JSON.parse(global.localStorage.getItem('project_' + V.projectId) || 'null');
-            if (raw && raw.rooms) Object.values(raw.rooms).forEach(r => ['furniture', 'devices', 'smartContainers', 'garden'].forEach(l => (Array.isArray(r[l]) ? r[l] : []).forEach(o => { if (o && o.id) map[o.id] = { zCm: o.zCm, hCm: o.hCm }; })));
+            if (raw && raw.rooms) Object.values(raw.rooms).forEach(r => LIST_NAMES.forEach(l => (Array.isArray(r[l]) ? r[l] : []).forEach(o => {
+                if (o && o.id) map[o.id] = { zCm: o.zCm, hCm: o.hCm, wallIndex: o.wallIndex, markisePos: o.markisePos };
+            })));
         } catch (e) { /* ignore */ }
         rawCache = { model: V.model, map: map };
         return map;
@@ -905,18 +1267,24 @@
     function collectView(V) {
         const dpr = V._dpr || 1, k = V.cam.k, cx = V.cam.x, cy = V.cam.y;
         const S = { toF: (x, y) => [(x * k + cx) * dpr, (y * k + cy) * dpr], unit: k * dpr, wallH: CFG.wallCm / CM * k * dpr };
-        const L = global.SmartHomeLiveState, raw = rawHeights(V), hasA = !!V.activeRoom;
+        const L = global.SmartHomeLiveState, raw = rawInfo(V), hasA = !!V.activeRoom;
         const isOpen = it => (L && L.isOpen) ? !!L.isOpen(it) : !!(it && it.isOpen);
         const rooms = V._floorRooms().map(r => {
-            const src = { pts: r.pts, closed: r.closed, segs: (r.walls || []).map(w => ({ x1: w.a.x, y1: w.a.y, x2: w.b.x, y2: w.b.y })), accent: hasA && r.id === V.activeRoom, dim: hasA && r.id !== V.activeRoom, doors: [], windows: [], objects: [] };
+            const src = { pts: r.pts, closed: r.closed, segs: (r.walls || []).map(w => ({ x1: w.a.x, y1: w.a.y, x2: w.b.x, y2: w.b.y })), accent: hasA && r.id === V.activeRoom, dim: hasA && r.id !== V.activeRoom, pick: true, doors: [], windows: [], objects: [] };
             (r.doors || []).forEach(d => { const it = d.item || {}; src.doors.push({ type: it.type, seg: d.wall, x: d.cx, y: d.cy, width: d.width, hinge: it.hinge, side: it.side, open: isOpen(it), hCm: it.hCm, color: it.design && it.design.blatt && it.design.blatt.color }); });
             (r.windows || []).forEach(w => { const it = w.item || {}; src.windows.push({ type: it.type, seg: w.wall, x: w.cx, y: w.cy, width: w.width, hinge: it.hinge, side: it.side, open: isOpen(it), zCm: it.zCm, hCm: it.hCm, rol: !!it.hasRolladen, rolPos: (L && L.rolladen) ? L.rolladen(it) : num(it.rolladenPos) }); });
-            (r.scenery || []).forEach(o => { const h = raw[o.id] || {}; src.objects.push({ kind: o.kind, type: o.type, x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot, zCm: h.zCm, hCm: h.hCm, color: o.color, icon: o.icon, lit: (L && L.isOn) ? !!L.isOn(o) : !!(o.state && o.state.on), label: o.name }); });
+            (r.scenery || []).forEach(o => {
+                const h = raw[o.id] || {};
+                src.objects.push({ kind: o.kind, type: o.type, x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot, zCm: h.zCm, hCm: h.hCm, color: o.color, icon: o.icon,
+                    lit: (L && L.isOn) ? !!L.isOn(o) : !!(o.state && o.state.on), bright: (L && L.brightness) ? L.brightness(o) : null, label: o.name,
+                    seg: isWallType(o.type) ? h.wallIndex : undefined, pos: o.type === 'markise' ? awningPos({ id: o.id, markisePos: h.markisePos }) : undefined });
+            });
             ((V.model && V.model.markers) || []).filter(m => m.roomId === r.id).forEach(m => { const h = raw[m.id] || {}; src.objects.push({ kind: 'smart', type: m.type || 'smartcontainer', x: m.x, y: m.y, w: m.w, h: m.h, rot: m.rot, zCm: h.zCm, hCm: h.hCm, color: '#f0c66e', icon: null, lit: false }); });
             return buildRoom(src, S);
         });
         return { rooms: rooms, S: S };
     }
+    const LAST = { view: null };
     let vBusy = false;
     function installView() {
         const V = global.SmartHomeView;
@@ -928,16 +1296,24 @@
         H.redraw = () => { try { if (V.canvas && V.ctx) V.draw(); } catch (e) { console.warn('[3D]', e); } };
         const FL = { on: false, rec: null };
         wrap(V, '_drawWindow', o => function () { if (FL.on) return; return o.apply(this, arguments); });
-        wrap(V, '_drawObject', o => function () {
+        wrap(V, '_drawObject', o => function (c, S, k, obj, alpha, hl) {
             if (FL.on && FL.rec) FL.rec.mute = true;
-            try { return o.apply(this, arguments); } finally { if (FL.rec) FL.rec.mute = false; }
+            try {
+                let oo = obj, a = alpha;
+                const info = obj && obj.id ? (rawInfo(this)[obj.id] || {}) : {};
+                if (obj && obj.type === 'markise') {                                         // Markise in 2D: Tiefe nach Zustand, Hauswand-Kante bleibt stehen
+                    const f = awningFrac(awningPos({ id: obj.id, markisePos: info.markisePos }));
+                    if (f < 0.999) { const h2 = Math.max(4, obj.h * f), r = (obj.rot || 0) * DEG, d = (h2 - obj.h) / 2; oo = Object.assign({}, obj, { h: h2, x: obj.x - Math.sin(r) * d, y: obj.y + Math.cos(r) * d }); }
+                } else if (FL.on && obj && isElevated({ type: obj.type, zCm: info.zCm })) a = alpha * 0.3;      // erhöhtes Objekt: dezenter Fußabdruck
+                return o.call(this, c, S, k, oo, a, hl);
+            } finally { if (FL.rec) FL.rec.mute = false; }
         });
 
         const origDraw = V.draw;
         V.draw = function () {
             if (!(H.amount > 0.001) || !this.ctx || !this.canvas || vBusy) return origDraw.apply(this, arguments);
             if (!this._resize()) return;
-            const cv = this.canvas, real = this.ctx, cam = makeCam(H.amount, cv.width, cv.height), reg = texRegion(cam);
+            const cv = this.canvas, real = this.ctx, cam = makeCam(H.amount, cv.width, cv.height, H), reg = texRegion(cam);
             if (!reg) return origDraw.apply(this, arguments);
             vBusy = true;
             try {
@@ -955,13 +1331,23 @@
                 real.fillStyle = bg; real.fillRect(0, 0, cam.W, cam.H);
                 warp(real, off, reg.x0, reg.y0, cam);
                 const sc = collectView(this);
-                drawScene(real, cam, sc.rooms, sc.S, null);
+                drawScene(real, cam, sc.rooms, sc.S, null, 'view');
                 replayTexts(real, cam, rec.list);
                 real.restore();
             } finally { vBusy = false; }
         };
 
-        // Kopfleiste: Knopf "3D" direkt hinter "Gesamt" (die Leiste wird bei jedem Wechsel neu aufgebaut)
+        // Antippen erhöhter Elemente: das Ziel ist ihre Unterseite (nicht der Bodenpunkt dahinter)
+        wrap(V, '_tap', o => function (sx, sy) {
+            const cv = this.canvas, cam = cv ? camFor('view', cv) : null;
+            if (cam && cam.on && LAST.view) {
+                const p = pickAtClient('view', cv, LAST.view[0], LAST.view[1]);
+                if (p) { const dpr = this._dpr || 1; return o.call(this, p.X / dpr, p.Y / dpr); }
+            }
+            return o.apply(this, arguments);
+        });
+
+        // Kopfleiste: "3D" direkt hinter "Gesamt", danach (nur in 3D) die Regler (die Leiste wird bei jedem Wechsel neu aufgebaut)
         const inject = () => {
             const bar = V._toolbar;
             if (!bar || !bar.isConnected) return;
@@ -973,8 +1359,10 @@
                 const ges = Array.prototype.find.call(bar.querySelectorAll('button'), x => x.textContent.trim() === 'Gesamt');
                 if (ges && ges.parentNode === bar) bar.insertBefore(b, ges.nextSibling); else bar.appendChild(b);
             }
+            if (!bar.querySelector('#shv-3d-ctrl')) bar.insertBefore(buildCtrl(HOST.view, 'shv-3d-ctrl', 't3d-ctrl-view'), b.nextSibling);
             b.classList.toggle('shv3d-on', HOST.view.on);
             b.setAttribute('aria-pressed', HOST.view.on ? 'true' : 'false');
+            showCtrl(HOST.view);
         };
         H.sync = inject;
         wrap(V, '_renderToolbar', o => function () { const r = o.apply(this, arguments); try { inject(); } catch (e) { /* ignore */ } return r; });
@@ -988,7 +1376,8 @@
                 if (!cv || ev.target !== cv) return;
                 const cam = camFor('view', cv);
                 if (!cam.on) return;
-                const m = mapClient(cv, ev.clientX, ev.clientY, cam);
+                if (type === 'pointerup' || type === 'pointerdown') LAST.view = [ev.clientX, ev.clientY];
+                const m = mapClient(cv, ev.clientX, ev.clientY, cam, null);
                 const init = { bubbles: ev.bubbles, cancelable: ev.cancelable, composed: ev.composed, view: ev.view, detail: ev.detail, screenX: ev.screenX, screenY: ev.screenY,
                     clientX: m[0], clientY: m[1], ctrlKey: ev.ctrlKey, shiftKey: ev.shiftKey, altKey: ev.altKey, metaKey: ev.metaKey, button: ev.button, buttons: ev.buttons, relatedTarget: ev.relatedTarget };
                 let ne;
@@ -1017,21 +1406,33 @@
             '#btn3D.canvas-tool{background:linear-gradient(to bottom,rgba(60,0,0,.75),rgba(20,0,0,.85));border:1px solid rgba(255,0,0,.45);border-radius:6px;color:#e8e8e8;padding:10px 16px;font-size:14px;letter-spacing:.8px;font-family:"Consolas","Courier New",monospace;text-transform:uppercase;box-shadow:0 0 6px rgba(255,0,0,.35),inset 0 0 4px rgba(255,0,0,.25);transition:all .15s ease-out;cursor:pointer}',
             '#btn3D.canvas-tool:hover{background:linear-gradient(to bottom,rgba(100,0,0,.85),rgba(40,0,0,.95));border-color:rgba(255,60,60,.65);box-shadow:0 0 10px rgba(255,0,0,.55),inset 0 0 6px rgba(255,255,255,.25);color:#fff}',
             '#btn3D.canvas-tool.active{background:linear-gradient(to bottom,rgba(140,0,0,.85),rgba(60,0,0,.95));border-color:rgba(255,80,80,.75);box-shadow:0 0 12px rgba(255,0,0,.75),inset 0 0 8px rgba(255,255,255,.35);color:#fff}',
-            '#shv-3d.shv3d-on{background:rgba(255,184,108,.38)!important;border-color:#FFB86C!important;color:#fff}'
+            '#shv-3d.shv3d-on{background:rgba(255,184,108,.38)!important;border-color:#FFB86C!important;color:#fff}',
+            '.t3d-ctrl{display:none;align-items:center;gap:10px;color:#fff;font:12px "Segoe UI",Arial,sans-serif}.t3d-ctrl.t3d-on{display:flex}',
+            '.t3d-ctrl label{display:flex;align-items:center;gap:6px}.t3d-ctrl input[type=range]{width:96px;accent-color:#ff5a5a}',
+            '.t3d-ctrl button{border:1px solid rgba(255,255,255,.3);background:rgba(255,255,255,.12);color:#fff;border-radius:6px;padding:5px 10px;cursor:pointer;font:inherit}',
+            '.t3d-ctrl-editor{position:absolute;right:0;bottom:100%;margin-bottom:10px;padding:8px 12px;border-radius:8px;background:rgba(10,0,0,.82);border:1px solid rgba(255,0,0,.4);box-shadow:0 0 8px rgba(255,0,0,.3)}',
+            'body:not(.editor-mode) .t3d-ctrl-editor{display:none!important}',
+            '#h3d-panel{position:fixed;z-index:2147482000;display:none;width:300px;max-width:92vw;box-sizing:border-box;padding:12px 14px;border-radius:10px;background:rgba(14,14,14,.97);color:#fff;border:1px solid rgba(255,255,255,.25);font:13px Arial,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.6)}',
+            '#h3d-panel .t{font-weight:700;font-size:14px;margin-bottom:8px}#h3d-panel label{display:block;margin:8px 0 3px;opacity:.8}',
+            '#h3d-panel input{width:100%;box-sizing:border-box;padding:6px 8px;background:#222;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;font:inherit}',
+            '#h3d-panel .info{margin-top:9px;line-height:1.4;opacity:.85}#h3d-panel .warn{color:#ffb86c}#h3d-panel .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}',
+            '#h3d-panel button{background:#333;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:6px 11px;cursor:pointer;font:inherit}',
+            'body:not(.editor-mode) #h3d-panel{display:none!important}'
         ].join('\n');
         document.head.appendChild(s);
     }
     function boot() {
         installStyles();
+        try { patchLive(); } catch (e) { console.warn('[3D] Live-Anbindung fehlgeschlagen', e); }
         try { installEditor(); } catch (e) { console.warn('[3D] Editor-Anbindung fehlgeschlagen', e); }
         try { installEditorButton(); } catch (e) { console.warn('[3D] Editor-Knopf fehlgeschlagen', e); }
         try { installView(); } catch (e) { console.warn('[3D] Ansichts-Anbindung fehlgeschlagen', e); }
     }
 
     global.Smarthome3D = {
-        version: '2.0', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
-        _proj: proj, _unproj: unproj, _cam: (host, cv) => camFor(host, cv), _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
-        _openHeightPanel: openHeightPanel, _heightSpec: heightSpec
+        version: '3.0', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
+        _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _awning: AWN
     };
 
     boot();
