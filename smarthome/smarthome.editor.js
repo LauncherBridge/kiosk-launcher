@@ -709,6 +709,8 @@ function copyProject() {
     for (const roomId of Object.keys(copy.rooms)) {
         const room = copy.rooms[roomId];
         room.floorId = floorMap[room.floorId];
+        remapDoorLinks(room, roomMap, copy.doors);
+        ROOM_OBJECT_LIST_NAMES.forEach(n => (Array.isArray(room[n]) ? room[n] : []).forEach(o => { if (o && typeof o === "object") o.roomId = room.id; }));
     }
 
     localStorage.setItem("project_" + newId, JSON.stringify(copy));
@@ -1172,6 +1174,7 @@ function migrateProjectsToID() {
 function importToEditor() {
     RoomDesigner._floorCacheDirty = true;
     window.hit = null;   // Auswahl gehört zum vorherigen Raum
+    if (RoomDesigner.closeDoorLinkPanel) RoomDesigner.closeDoorLinkPanel();
     try {
         
         // Designer-Modus sichern
@@ -1509,6 +1512,182 @@ function drawAnchorIcon(ctx, x, y, size, color) {
     ctx.restore();
 }
 
+// ---------------------------------------------------------------------
+// Türverbindungen (Zimmertüren): Daten, Graph, Andocken
+//   door.connectsToRoom  = ID des verbundenen Raums (gleiche Etage)
+//   door.primaryRoomId   = Raum, der beim Andocken stehen bleibt (leer = automatisch)
+// Eine "Verbindung" (Paar) besteht aus zwei Türen, die gegenseitig aufeinander zeigen.
+// Jeder Raum hat höchstens EINEN Andockraum (Primärraum seiner Tür). So bleibt der Verbund
+// ein Baum ohne Zyklen; weitere Verbindungen (Ringschluss) sind nur logisch.
+// ---------------------------------------------------------------------
+const LINKABLE_DOOR_TYPES = new Set(["zimmertuer"]);
+const LINK_EPS = 0.75;          // Editor-Pixel: darunter gelten zwei Türmittelpunkte als deckungsgleich
+const LINK_FMT_M = px => (Math.round(px / 40 * 100) / 100).toFixed(2).replace(".", ",") + " m";
+
+function isLinkableDoor(d) { return !!d && LINKABLE_DOOR_TYPES.has(d.type); }
+
+function hasLinkValue(v) { return v !== undefined && v !== null && v !== ""; }
+
+// Verschiebt alle Bestandteile eines gespeicherten Raumes (Punkte, Türen, Fenster, Objekte)
+function translateRoomData(room, dx, dy) {
+    const mv = o => {
+        if (!o || typeof o !== "object") return;
+        if (Number.isFinite(+o.x)) o.x = +o.x + dx;
+        if (Number.isFinite(+o.y)) o.y = +o.y + dy;
+    };
+    (room.points || []).forEach(mv);
+    resolveRoomEntries(room.doors, project.doors).forEach(mv);
+    resolveRoomEntries(room.windows, project.windows).forEach(mv);
+    ROOM_OBJECT_LIST_NAMES.forEach(n => (Array.isArray(room[n]) ? room[n] : []).forEach(mv));
+}
+
+// Richtung der Wand, auf der die Tür liegt (nächstgelegene Wand zum Türmittelpunkt)
+function nearestWallDir(pts, closed, x, y) {
+    const n = pts.length;
+    if (n < 2) return null;
+    const count = (closed && n > 2) ? n : n - 1;
+    let best = null, bestD = Infinity;
+    for (let i = 0; i < count; i++) {
+        const a = pts[i], b = pts[(i + 1) % n];
+        const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+        if (!l2) continue;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / l2));
+        const dist = Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t));
+        if (dist < bestD) { bestD = dist; const len = Math.sqrt(l2); best = { x: dx / len, y: dy / len }; }
+    }
+    return best;
+}
+
+// Auf welcher Seite (Richtung n) der Tür liegt das Rauminnere? +1 / -1, 0 = unklar
+function doorInteriorSide(pts, closed, door, n) {
+    if (!closed || pts.length < 3) return 0;
+    const e = 6;
+    const a = pointInPolygonXY(door.x + n.x * e, door.y + n.y * e, pts);
+    const b = pointInPolygonXY(door.x - n.x * e, door.y - n.y * e, pts);
+    return a === b ? 0 : (a ? 1 : -1);
+}
+
+// Qualität einer Verbindung: parallel? gleiche Türseite (= Überlappung)? Abstand der Türmittelpunkte
+function pairDockQuality(conn, pair) {
+    const ps = conn.data[pair.P], ss = conn.data[pair.S];
+    const gap = Math.hypot(pair.dP.x - pair.dS.x, pair.dP.y - pair.dS.y);
+    const wP = nearestWallDir(ps.points, ps.closed, pair.dP.x, pair.dP.y);
+    const wS = nearestWallDir(ss.points, ss.closed, pair.dS.x, pair.dS.y);
+    let deviation = 0, parallel = true, sameSide = false;
+    if (wP && wS) {
+        const cross = wP.x * wS.y - wP.y * wS.x, dot = wP.x * wS.x + wP.y * wS.y;
+        const ang = Math.abs(Math.atan2(cross, dot)) * 180 / Math.PI;
+        deviation = Math.min(ang, 180 - ang);
+        parallel = deviation < 2;
+        if (parallel) {
+            const nrm = { x: -wP.y, y: wP.x };
+            const sP = doorInteriorSide(ps.points, ps.closed, pair.dP, nrm);
+            const sS = doorInteriorSide(ss.points, ss.closed, pair.dS, nrm);
+            sameSide = sP !== 0 && sP === sS;
+        }
+    }
+    return { gap, parallel, deviation, sameSide };
+}
+
+// Baut aus den Zimmertüren einer Etage die Verbindungen (Paare) und die Andock-Hierarchie.
+// Der aktive Raum wird aus dem Editor-Zustand gelesen (aktueller als der gespeicherte).
+function buildDoorConnections(floorId) {
+    const floor = project.floors?.[floorId];
+    const ids = (Array.isArray(floor?.rooms) ? floor.rooms : []).map(String).filter(id => project.rooms?.[id]);
+    const order = {};
+    ids.forEach((id, i) => { order[id] = i; });
+
+    const act = String(activeRoomId);
+    const data = {};
+    ids.forEach(id => {
+        const r = project.rooms[id];
+        if (id === act && typeof RoomDesigner !== "undefined" && Array.isArray(RoomDesigner.points)) {
+            data[id] = { points: RoomDesigner.points, closed: !!RoomDesigner.isClosed, doors: RoomDesigner.doors.filter(isLinkableDoor) };
+        } else {
+            data[id] = {
+                points: (Array.isArray(r.points) ? r.points : []).map(p => ({ x: +p.x, y: +p.y })),
+                closed: !!r.isClosed,
+                doors: resolveRoomEntries(r.doors, project.doors).filter(isLinkableDoor)
+            };
+        }
+    });
+
+    const pairs = [];
+    for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) {
+            const X = ids[i], Y = ids[j];
+            const LX = data[X].doors.filter(d => hasLinkValue(d.connectsToRoom) && String(d.connectsToRoom) === Y);
+            const LY = data[Y].doors.filter(d => hasLinkValue(d.connectsToRoom) && String(d.connectsToRoom) === X);
+            const cnt = Math.min(LX.length, LY.length);
+            for (let k = 0; k < cnt; k++) {
+                const dx = LX[k], dy = LY[k];
+                const pick = v => (hasLinkValue(v) && (String(v) === X || String(v) === Y)) ? String(v) : null;
+                const ex = pick(dx.primaryRoomId) || pick(dy.primaryRoomId);
+                const P = ex || X;
+                const S = P === X ? Y : X;
+                const doors = {}; doors[X] = dx; doors[Y] = dy;
+                const gap = Math.hypot(dx.x - dy.x, dx.y - dy.y);
+                pairs.push({
+                    key: X + "|" + Y + "|" + k, rooms: [X, Y], doors: doors,
+                    P: P, S: S, dP: doors[P], dS: doors[S],
+                    explicit: !!ex, k: k, docked: gap < LINK_EPS,
+                    at: Math.max(Number(dx.linkedAt) || 0, Number(dy.linkedAt) || 0),   // wann die Verbindung angelegt wurde
+                    enforced: false, reason: "", blockedBy: null
+                });
+            }
+        }
+    }
+
+    // Andock-Hierarchie: jeder Raum hat höchstens einen Andockraum, keine Zyklen.
+    // Vorrang: bereits deckungsgleiche Verbindungen (bestehendes Andocken bleibt erhalten),
+    // dann ausdrücklich gesetzte Primärräume, dann ältere vor neueren Verbindungen, dann die Reihenfolge in der Etage.
+    const parent = {}, children = {};
+    const sorted = pairs.slice().sort((a, b) =>
+        (Number(b.docked) - Number(a.docked)) || (Number(b.explicit) - Number(a.explicit)) || (a.at - b.at) ||
+        (order[a.P] - order[b.P]) || (order[a.S] - order[b.S]) || (a.k - b.k));
+    const reaches = (from, target) => {
+        const stack = [from], seen = new Set([from]);
+        while (stack.length) {
+            const n = stack.pop();
+            if (n === target) return true;
+            (children[n] || []).forEach(c => { if (!seen.has(c)) { seen.add(c); stack.push(c); } });
+        }
+        return false;
+    };
+    sorted.forEach(e => {
+        if (parent[e.S]) { e.reason = "second-parent"; e.blockedBy = parent[e.S]; return; }
+        if (reaches(e.S, e.P)) { e.reason = "cycle"; return; }
+        parent[e.S] = e;
+        (children[e.P] = children[e.P] || []).push(e.S);
+        e.enforced = true;
+    });
+
+    return {
+        ids: ids, order: order, data: data, pairs: pairs, parent: parent, children: children,
+        descendants(id) {
+            const out = [], seen = new Set([String(id)]), stack = [String(id)];
+            while (stack.length) {
+                const n = stack.pop();
+                (children[n] || []).forEach(c => { if (!seen.has(c)) { seen.add(c); out.push(c); stack.push(c); } });
+            }
+            return out;
+        },
+        pairOfDoor(door) {
+            if (!door) return null;
+            return pairs.find(p => p.rooms.some(r => p.doors[r] === door || (door.id && p.doors[r].id === door.id))) || null;
+        }
+    };
+}
+
+// Türverbindungen auf neue Raum-IDs umschreiben (Projekt kopieren, Etage duplizieren).
+// Verweise auf Räume ausserhalb der Zuordnung werden gelöscht.
+function remapDoorLinks(room, idMap, doorTable) {
+    resolveRoomEntries(room.doors, doorTable).forEach(d => {
+        d.connectsToRoom = hasLinkValue(d.connectsToRoom) && idMap[String(d.connectsToRoom)] ? idMap[String(d.connectsToRoom)] : null;
+        d.primaryRoomId = hasLinkValue(d.primaryRoomId) && idMap[String(d.primaryRoomId)] ? idMap[String(d.primaryRoomId)] : null;
+    });
+}
+
 const RoomDesigner = {
     canvas: null,
     ctx: null,
@@ -1539,6 +1718,12 @@ const RoomDesigner = {
     _floorCache: {},
     _floorCacheDirty: true,
     _floorCacheKey: "",
+    _hoverAnchorId: null,
+    _hoverCluster: null,
+
+    // Türverbindungen
+    _linkPanelDoorId: null,
+    _noticeTimer: null,
 
 hoverTarget: null,
 
@@ -2030,6 +2215,14 @@ updateEditorTitle();
                 }, true);
             }
 
+            // Zimmertür: Verbindung zu einem anderen Raum der Etage festlegen
+            if (isLinkableDoor(d)) {
+                this.addContextButton("🔗", () => {
+                    const rc = this.canvas.getBoundingClientRect();
+                    this.openDoorLinkPanel(index, rc.left + (d.x + this.offsetX) * this.zoom + 24, rc.top + (d.y + this.offsetY) * this.zoom + 24);
+                }, true);
+            }
+
             this.addContextButton("＋", () => {
                 d.width += 10;
                 this.updateWalls();
@@ -2431,12 +2624,21 @@ if (d.type === "dachluke") {
         // ------------------------------------------------------------
         // ⭐ HOVER-ERKENNUNG + CURSOR-WECHSEL (ohne Leuchten)
         // ------------------------------------------------------------
-        if (this.floorMode && !this.isDesignerMode && this.getAnchorAt(worldX, worldY)) {
-            this.canvas.style.cursor = "move";
-            this.hover.x = mouseX;
-            this.hover.y = mouseY;
-            this.render();
-            return;
+        if (this.floorMode && !this.isDesignerMode) {
+            const hoverAnchor = this.getAnchorAt(worldX, worldY);
+            if (hoverAnchor !== null) {
+                if (this._hoverAnchorId !== hoverAnchor) {
+                    this._hoverAnchorId = hoverAnchor;
+                    this._hoverCluster = this.getMoveCluster(hoverAnchor);
+                }
+                this.canvas.style.cursor = "move";
+                this.hover.x = mouseX;
+                this.hover.y = mouseY;
+                this.render();
+                return;
+            }
+            this._hoverAnchorId = null;
+            this._hoverCluster = null;
         }
 
         const hit = this.hitTest(mouseX, mouseY);
@@ -3787,6 +3989,7 @@ render() {
     this.drawWindows();
     this.drawDoors();
     this.drawRoomObjects();
+    this.drawFloorLinks();
     this.drawFloorAnchors();
 
     // ------------------------------------------------------------
@@ -7860,11 +8063,13 @@ function duplicateFloor(floorId) {
         rooms: []
     };
 
+    const __roomIdMap = {};   // alte -> neue Raum-ID (für Türverbindungen)
     oldFloor.rooms.forEach(oldRoomId => {
         const oldRoom = project.rooms[oldRoomId];
         if (!oldRoom) return;
 
         const newRoomId = createId("room");
+        __roomIdMap[oldRoomId] = newRoomId;
 
         project.rooms[newRoomId] = {
             id: newRoomId,
@@ -7896,6 +8101,9 @@ function duplicateFloor(floorId) {
 
         project.floors[newFloorId].rooms.push(newRoomId);
     });
+
+    // Türverbindungen der Kopie auf die neuen Raum-IDs umstellen
+    project.floors[newFloorId].rooms.forEach(rid => remapDoorLinks(project.rooms[rid], __roomIdMap, project.doors));
 
     activeFloorId = newFloorId;
 
@@ -8085,6 +8293,9 @@ function deleteRoom(roomId) {
 
     if (!confirm("Diesen Raum und alle Objekte darin löschen?")) return;
 
+    // Türen anderer Räume, die mit diesem Raum verbunden waren, lösen
+    RoomDesigner.unlinkDoorsToRoom(roomId);
+
     // Türen und Fenster einfach verwerfen (sie liegen im Raum selbst)
     room.doors = [];
     room.windows = [];
@@ -8130,9 +8341,12 @@ function duplicateRoom(roomId) {
             ...structuredClone(w),
             id: createId("window")
         })),
+        // Eine kopierte Tür darf nicht zum zweiten Partner einer bestehenden Verbindung werden
         doors: resolveRoomEntries(room.doors, project.doors).map(d => ({
             ...structuredClone(d),
             id: createId("door"),
+            connectsToRoom: null,
+            primaryRoomId: null,
             design: d.design ? structuredClone(d.design) : undefined
         })),
         ...cloneRoomObjects(room, newId)
@@ -8193,6 +8407,9 @@ function moveRoom(roomId) {
 function applyRoomMove(roomId, newFloorId) {
     const room = project.rooms[roomId];
     if (!room) return;
+
+    // Türverbindungen gelten nur innerhalb einer Etage
+    RoomDesigner.unlinkAllDoorLinksOf(roomId);
 
     const oldFloor = project.floors[room.floorId];
 
@@ -8548,7 +8765,7 @@ document.querySelectorAll(".tool-button").forEach(btn => {
 
 
 // ============================================================================
-// Raumobjekte, Fenster, Etagenansicht: Methoden des RoomDesigner
+// Raumobjekte, Fenster, Etagenansicht, Türverbindungen: Methoden des RoomDesigner
 // ============================================================================
 Object.assign(RoomDesigner, {
 
@@ -8947,6 +9164,7 @@ Object.assign(RoomDesigner, {
         if (!this.floorMode || !this.ctx) return;
         this._ensureFloorCache();
         const ctx = this.ctx;
+        const moving = new Set(((this.draggingRoom ? this.draggingRoom.cluster : this._hoverCluster) || []).map(String));
         for (const rid of this._floorRoomIds()) {
             const snap = this._floorCache[rid];
             if (!snap) continue;
@@ -8959,6 +9177,17 @@ Object.assign(RoomDesigner, {
                 this.drawWindows();
                 this.drawDoors();
                 this.drawRoomObjects(true);
+                // Räume, die mit dem berührten/gezogenen Anker mitwandern, hervorheben
+                if (moving.has(String(rid)) && this.points.length >= 3) {
+                    ctx.globalAlpha = 1;
+                    ctx.setLineDash([8 / (this.zoom || 1), 5 / (this.zoom || 1)]);
+                    ctx.strokeStyle = "#66aaff";
+                    ctx.lineWidth = 3 / (this.zoom || 1);
+                    ctx.beginPath();
+                    this.points.forEach((p, i) => { if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); });
+                    ctx.closePath();
+                    ctx.stroke();
+                }
             } catch (err) {
                 console.warn("[Etagenansicht] Zeichnen fehlgeschlagen:", rid, err);
             } finally {
@@ -9036,7 +9265,7 @@ Object.assign(RoomDesigner, {
         if (this.isDesignerMode) return false;
         if (this.mode === "setHinge" || this._placingDoor || this._placingDachluke) return false;
 
-        // 1) Anker: ganzen Raum verschieben
+        // 1) Anker: Raum verschieben (samt den Räumen, die an ihm angedockt sind)
         const anchorRoom = this.getAnchorAt(worldX, worldY);
         if (anchorRoom !== null) {
             this.hideContextMenu();
@@ -9045,7 +9274,8 @@ Object.assign(RoomDesigner, {
             this._pendingNewPoint = null;
             window.hit = null;
             if (String(anchorRoom) !== String(activeRoomId)) this.switchRoomInFloor(anchorRoom);
-            this.draggingRoom = { roomId: anchorRoom, startX: worldX, startY: worldY, appliedX: 0, appliedY: 0, moved: false };
+            const cluster = this.getMoveCluster(anchorRoom);
+            this.draggingRoom = { roomId: anchorRoom, cluster: cluster, startX: worldX, startY: worldY, appliedX: 0, appliedY: 0, moved: false };
             this.canvas.style.cursor = "move";
             return true;
         }
@@ -9117,6 +9347,9 @@ Object.assign(RoomDesigner, {
         const stepX = dx - d.appliedX, stepY = dy - d.appliedY;
         if (!stepX && !stepY) return;
         this.translateActiveRoom(stepX, stepY);
+        // Mitwandernde (angedockte) Räume direkt in den Projektdaten verschieben
+        (d.cluster || []).forEach(id => { if (project.rooms[id]) translateRoomData(project.rooms[id], stepX, stepY); });
+        if (d.cluster && d.cluster.length) this._floorCacheDirty = true;
         d.appliedX = dx;
         d.appliedY = dy;
         d.moved = true;
@@ -9128,7 +9361,12 @@ Object.assign(RoomDesigner, {
         if (!d) return;
         this.draggingRoom = null;
         if (this.canvas) this.canvas.style.cursor = "default";
-        if (d.moved && activeRoomId) this.saveRoom(activeRoomId);
+        if (d.moved && activeRoomId) {
+            this.saveRoom(activeRoomId);      // speichert auch die mitverschobenen Räume (saveProject)
+            if (d.cluster && d.cluster.length) {
+                this.showNotice("Mit verschoben: " + d.cluster.map(id => project.rooms[id]?.name || "Raum").join(", ") + ".");
+            }
+        }
         this.render();
     },
 
@@ -9202,6 +9440,8 @@ Object.assign(RoomDesigner, {
         this.floorMode = false;
         this.draggingRoom = null;
         this._pendingRoomSwitch = null;
+        this._hoverCluster = null;
+        this._hoverAnchorId = null;
         if (this._zoomBeforeFloor) { this.zoom = this._zoomBeforeFloor; this._zoomBeforeFloor = null; }
         this.updateFloorBadge();
         if (!opts || !opts.silent) {
@@ -9214,11 +9454,362 @@ Object.assign(RoomDesigner, {
     updateFloorBadge() {
         const el = ensureFloorBadge();
         el.style.display = this.floorMode ? "flex" : "none";
+    },
+
+    // ============================================================================
+    // Türverbindungen (Zimmertüren): Andocken, Hinweise, Verbindungs-Dialog
+    // ============================================================================
+    getConnections() {
+        return buildDoorConnections(activeFloorId);
+    },
+
+    // Räume, die mit einem verschobenen Raum mitwandern (an ihn angedockte Räume, rekursiv)
+    getMoveCluster(roomId) {
+        return this.getConnections().descendants(String(roomId));
+    },
+
+    translateRooms(ids, dx, dy) {
+        ids.forEach(id => {
+            if (String(id) === String(activeRoomId)) this.translateActiveRoom(dx, dy);
+            else if (project.rooms[id]) translateRoomData(project.rooms[id], dx, dy);
+        });
+        this._floorCacheDirty = true;
+    },
+
+    // Sekundärraum (samt der an ihm angedockten Räume) so verschieben, dass die Türmittelpunkte zusammenfallen.
+    // Der Primärraum bleibt stehen.
+    dockPair(conn, pair) {
+        if (!pair || !pair.enforced) return { moved: false, rooms: [] };
+        const dx = pair.dP.x - pair.dS.x, dy = pair.dP.y - pair.dS.y;
+        if (Math.hypot(dx, dy) < LINK_EPS) return { moved: false, rooms: [], dx: 0, dy: 0 };
+
+        const rooms = [pair.S].concat(conn.descendants(pair.S));
+        const activeMoves = rooms.includes(String(activeRoomId));
+        this.translateRooms(rooms, dx, dy);
+        // Einzelraum-Ansicht: Bildschirmposition des aktiven Raums beibehalten
+        if (activeMoves && !this.floorMode) { this.offsetX -= dx; this.offsetY -= dy; }
+        if (activeRoomId) this.saveRoom(activeRoomId);
+        this._floorCacheDirty = true;
+        return { moved: true, dx, dy, rooms };
+    },
+
+    showNotice(text, level) {
+        const el = ensureLinkUi().notice;
+        el.textContent = text;
+        el.className = level || "";
+        el.style.display = "block";
+        clearTimeout(this._noticeTimer);
+        this._noticeTimer = setTimeout(() => { el.style.display = "none"; }, level === "warn" ? 9000 : 5500);
+    },
+
+    // Löscht Verbindungen anderer Räume zu einem gelöschten Raum
+    unlinkDoorsToRoom(roomId) {
+        const id = String(roomId);
+        const clear = d => {
+            if (!d) return;
+            if (hasLinkValue(d.connectsToRoom) && String(d.connectsToRoom) === id) { d.connectsToRoom = null; d.linkedAt = null; }
+            if (hasLinkValue(d.primaryRoomId) && String(d.primaryRoomId) === id) d.primaryRoomId = null;
+        };
+        Object.values(project.rooms || {}).forEach(r => {
+            if (!r || String(r.id) === id) return;
+            resolveRoomEntries(r.doors, project.doors).forEach(clear);
+        });
+        if (String(activeRoomId) !== id) this.doors.forEach(clear);
+        this._floorCacheDirty = true;
+    },
+
+    // Alle Verbindungen eines Raumes lösen (z. B. beim Verschieben in eine andere Etage)
+    unlinkAllDoorLinksOf(roomId) {
+        const id = String(roomId);
+        this.unlinkDoorsToRoom(id);
+        const own = project.rooms?.[id];
+        const clearOwn = d => { if (d) { d.connectsToRoom = null; d.primaryRoomId = null; } };
+        if (own) resolveRoomEntries(own.doors, project.doors).forEach(clearOwn);
+        if (String(activeRoomId) === id) this.doors.forEach(clearOwn);
+        this._floorCacheDirty = true;
+    },
+
+    // --- Dialog ---------------------------------------------------------------
+    openDoorLinkPanel(doorIndex, sx, sy) {
+        const d = this.doors[doorIndex];
+        if (!d || !isLinkableDoor(d)) return;
+        if (!d.id) d.id = createId("door");
+        this._linkPanelDoorId = d.id;
+        const el = ensureLinkUi().panel;
+        el.style.display = "block";
+        this.renderDoorLinkPanel();
+        const w = el.offsetWidth || 340, h = el.offsetHeight || 280;
+        el.style.left = Math.max(8, Math.min(sx, window.innerWidth - w - 8)) + "px";
+        el.style.top = Math.max(56, Math.min(sy, window.innerHeight - h - 8)) + "px";
+    },
+
+    closeDoorLinkPanel() {
+        const el = document.getElementById("door-link-panel");
+        if (el) el.style.display = "none";
+        this._linkPanelDoorId = null;
+    },
+
+    _linkPanelDoor() {
+        return this._linkPanelDoorId ? (this.doors.find(x => x.id === this._linkPanelDoorId) || null) : null;
+    },
+
+    // Beschreibt den Zustand der Verbindung einer Tür (Texte für den Dialog)
+    describeDoorLink(d) {
+        const out = { lines: [], pair: null, conn: null, canDock: false };
+        const nm = id => project.rooms?.[id]?.name || "Raum";
+        const act = String(activeRoomId);
+        const target = hasLinkValue(d.connectsToRoom) ? String(d.connectsToRoom) : "";
+        const add = (text, cls) => out.lines.push({ text, cls: cls || "" });
+
+        if (!target) { add("Keine Verbindung gesetzt."); return out; }
+        const conn = this.getConnections();
+        out.conn = conn;
+        if (target === act || !conn.ids.includes(target)) { add("Der Zielraum liegt nicht auf dieser Etage.", "dlp-warn"); return out; }
+
+        const pair = conn.pairOfDoor(d);
+        if (!pair) {
+            add("Gegenseite fehlt: Im Raum „" + nm(target) + "“ eine Zimmertür setzen und mit „" + nm(act) + "“ verbinden. Dann werden die Räume angedockt.", "dlp-warn");
+            return out;
+        }
+        out.pair = pair;
+
+        if (pair.enforced) {
+            out.canDock = true;
+            add("„" + nm(pair.P) + "“ bleibt stehen" + (pair.explicit ? "" : " (automatisch)") + ", „" + nm(pair.S) + "“ wird angedockt.");
+            const moving = conn.descendants(pair.S);
+            if (moving.length) add("Wandert mit „" + nm(pair.S) + "“: " + moving.map(nm).join(", ") + ".");
+        } else if (pair.reason === "cycle") {
+            add("Ringschluss: Diese Verbindung ist nur logisch, die Räume bleiben, wo sie sind.", "dlp-warn");
+        } else {
+            const by = pair.blockedBy;
+            add("„" + nm(pair.S) + "“ ist bereits an „" + (by ? nm(by.P) : "einen anderen Raum") + "“ angedockt. Diese Verbindung ist nur logisch (ein Raum hat höchstens einen Andockraum).", "dlp-warn");
+        }
+
+        const q = pairDockQuality(conn, pair);
+        if (q.gap < LINK_EPS) add("Die Türen liegen deckungsgleich ✓", "dlp-ok");
+        else add("Die Türmittelpunkte weichen um " + LINK_FMT_M(q.gap) + " voneinander ab.", pair.enforced ? "" : "dlp-warn");
+        if (!q.parallel) add("Achtung: Die Wände sind nicht parallel (" + q.deviation.toFixed(1).replace(".", ",") + "°). Räume werden nur am Türmittelpunkt angedockt.", "dlp-warn");
+        else if (q.sameSide) add("Achtung: Beide Räume liegen auf derselben Seite der Tür und würden sich überlappen. Tür oder Verbindung prüfen.", "dlp-warn");
+        return out;
+    },
+
+    renderDoorLinkPanel() {
+        const el = document.getElementById("door-link-panel");
+        if (!el || el.style.display === "none") return;
+        const d = this._linkPanelDoor();
+        if (!d) { this.closeDoorLinkPanel(); return; }
+
+        const nm = id => project.rooms?.[id]?.name || "Raum";
+        const act = String(activeRoomId);
+        const others = this._floorRoomIds().map(String).filter(id => id !== act);
+        const target = hasLinkValue(d.connectsToRoom) ? String(d.connectsToRoom) : "";
+        const targetOk = others.includes(target);
+
+        const mk = (tag, cls, text) => {
+            const n = document.createElement(tag);
+            if (cls) n.className = cls;
+            if (text !== undefined) n.textContent = text;
+            return n;
+        };
+
+        el.replaceChildren();
+        el.appendChild(mk("div", "dlp-title", "Zimmertür in „" + nm(act) + "“"));
+
+        el.appendChild(mk("label", "", "Verbindet mit Raum"));
+        const selT = mk("select");
+        selT.id = "dlp-target";
+        const o0 = mk("option", "", "— keine Verbindung —");
+        o0.value = "";
+        selT.appendChild(o0);
+        others.forEach(id => { const o = mk("option", "", nm(id)); o.value = id; selT.appendChild(o); });
+        selT.value = targetOk ? target : "";
+        selT.addEventListener("change", () => this.setDoorLink(selT.value));
+        el.appendChild(selT);
+
+        el.appendChild(mk("label", "", "Primärraum (bleibt beim Andocken stehen)"));
+        const selP = mk("select");
+        selP.id = "dlp-primary";
+        selP.disabled = !targetOk;
+        let defName = nm(act);
+        if (targetOk) {
+            const order = this.getConnections().order;
+            defName = nm((order[target] ?? 1e9) < (order[act] ?? 1e9) ? target : act);
+        }
+        const oa = mk("option", "", targetOk ? "automatisch („" + defName + "“ bleibt stehen)" : "—");
+        oa.value = "";
+        selP.appendChild(oa);
+        if (targetOk) [act, target].forEach(id => { const o = mk("option", "", nm(id)); o.value = id; selP.appendChild(o); });
+        selP.value = (targetOk && hasLinkValue(d.primaryRoomId) && [act, target].includes(String(d.primaryRoomId))) ? String(d.primaryRoomId) : "";
+        selP.addEventListener("change", () => this.setDoorPrimary(selP.value));
+        el.appendChild(selP);
+
+        const info = this.describeDoorLink(d);
+        const status = mk("div", "dlp-status");
+        status.id = "dlp-status";
+        info.lines.forEach(l => status.appendChild(mk("p", l.cls, l.text)));
+        el.appendChild(status);
+
+        const actions = mk("div", "dlp-actions");
+        const bDock = mk("button", "", "Jetzt andocken");
+        bDock.id = "dlp-dock";
+        bDock.type = "button";
+        bDock.disabled = !info.canDock;
+        bDock.addEventListener("click", () => this.dockCurrentDoor());
+        const bClose = mk("button", "", "Schließen");
+        bClose.id = "dlp-close";
+        bClose.type = "button";
+        bClose.addEventListener("click", () => this.closeDoorLinkPanel());
+        actions.appendChild(bDock);
+        actions.appendChild(bClose);
+        el.appendChild(actions);
+    },
+
+    setDoorLink(value) {
+        const d = this._linkPanelDoor();
+        if (!d) return;
+        const target = value ? String(value) : "";
+        if (target && (!project.rooms[target] || target === String(activeRoomId))) return;
+
+        const prevTarget = hasLinkValue(d.connectsToRoom) ? String(d.connectsToRoom) : "";
+        d.connectsToRoom = target || null;
+        if (target && target !== prevTarget) d.linkedAt = Date.now();
+        if (!target) d.linkedAt = null;
+        const valid = [String(activeRoomId), target];
+        if (!target || (hasLinkValue(d.primaryRoomId) && !valid.includes(String(d.primaryRoomId)))) d.primaryRoomId = null;
+
+        this.saveRoom(activeRoomId);
+        this.afterLinkChange(d, false);
+    },
+
+    // Der Primärraum gilt für beide Türen der Verbindung
+    setDoorPrimary(value) {
+        const d = this._linkPanelDoor();
+        if (!d) return;
+        const v = value ? String(value) : null;
+
+        const pair = this.getConnections().pairOfDoor(d);
+        d.primaryRoomId = v;
+        if (pair) pair.rooms.forEach(r => { const od = pair.doors[r]; if (od !== d && od.id !== d.id) od.primaryRoomId = v; });
+
+        this.saveRoom(activeRoomId);
+        this.afterLinkChange(d, false);
+    },
+
+    dockCurrentDoor() {
+        const d = this._linkPanelDoor();
+        if (d) this.afterLinkChange(d, true);
+    },
+
+    // Nach jeder Änderung: Verbindung prüfen und ggf. andocken
+    afterLinkChange(d, explicit) {
+        const nm = id => project.rooms?.[id]?.name || "Raum";
+        const conn = this.getConnections();
+        const pair = conn.pairOfDoor(d);
+        let note = null, level = "";
+
+        if (pair && pair.enforced) {
+            const r = this.dockPair(conn, pair);
+            const q = pairDockQuality(this.getConnections(), this.getConnections().pairOfDoor(d) || pair);
+            if (r.moved) {
+                const extra = r.rooms.slice(1).map(nm);
+                note = "„" + nm(pair.S) + "“" + (extra.length ? " (mit " + extra.join(", ") + ")" : "") +
+                    " wurde an „" + nm(pair.P) + "“ angedockt und um " + LINK_FMT_M(Math.hypot(r.dx, r.dy)) + " verschoben.";
+            } else if (explicit) {
+                note = "Die Räume sind bereits deckungsgleich angedockt.";
+            }
+            if (note && !q.parallel) { note += " Achtung: Die Wände sind nicht parallel."; level = "warn"; }
+            else if (note && q.sameSide) { note += " Achtung: Die Räume überlappen sich."; level = "warn"; }
+        }
+
+        this._floorCacheDirty = true;
+        this.render();
+        this.renderDoorLinkPanel();
+        if (note) this.showNotice(note, level);
+    },
+
+    // Verbindungslinien in der Etagenansicht: grüner Ring = deckungsgleich, gestrichelt = Abstand
+    drawFloorLinks() {
+        if (!this.floorMode || !this.ctx) return;
+        const conn = this.getConnections();
+        if (!conn.pairs.length) return;
+        const ctx = this.ctx, z = this.zoom || 1;
+        conn.pairs.forEach(p => {
+            const a = p.dP, b = p.dS;
+            const gap = Math.hypot(a.x - b.x, a.y - b.y);
+            ctx.save();
+            if (gap < LINK_EPS) {
+                ctx.beginPath();
+                ctx.arc(a.x, a.y, 6 / z, 0, Math.PI * 2);
+                ctx.strokeStyle = p.enforced ? "#6fcf97" : "#9aa0a6";
+                ctx.lineWidth = 2 / z;
+                ctx.stroke();
+            } else {
+                ctx.setLineDash([6 / z, 4 / z]);
+                ctx.strokeStyle = "#ffb86c";
+                ctx.lineWidth = 2 / z;
+                ctx.beginPath();
+                ctx.moveTo(a.x, a.y);
+                ctx.lineTo(b.x, b.y);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                [a, b].forEach(q => {
+                    ctx.beginPath();
+                    ctx.arc(q.x, q.y, 4 / z, 0, Math.PI * 2);
+                    ctx.fillStyle = "#ffb86c";
+                    ctx.fill();
+                });
+            }
+            ctx.restore();
+        });
     }
 });
 
 function clampRoomObjectSize(v) {
     return Math.max(8, Math.min(600, v));
+}
+
+// Gemeinsame Oberfläche: Verbindungs-Dialog + Hinweiszeile (werden bei Bedarf einmalig angelegt)
+function ensureLinkUi() {
+    let panel = document.getElementById("door-link-panel");
+    let notice = document.getElementById("rd-notice");
+    if (panel && notice) return { panel, notice };
+
+    const style = document.createElement("style");
+    style.textContent = [
+        "#door-link-panel{position:fixed;z-index:99500;display:none;width:340px;max-width:92vw;box-sizing:border-box;padding:12px 14px;border-radius:10px;background:rgba(14,14,14,.96);color:#fff;border:1px solid rgba(255,255,255,.22);font:13px Arial,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.6)}",
+        "#door-link-panel .dlp-title{font-weight:700;font-size:14px;margin-bottom:6px}",
+        "#door-link-panel label{display:block;margin:9px 0 3px;opacity:.75}",
+        "#door-link-panel select{width:100%;padding:6px;background:#222;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;font:inherit}",
+        "#door-link-panel select:disabled{opacity:.45}",
+        "#door-link-panel .dlp-status{margin-top:10px;line-height:1.4}",
+        "#door-link-panel .dlp-status p{margin:4px 0}",
+        "#door-link-panel .dlp-warn{color:#ffb86c}",
+        "#door-link-panel .dlp-ok{color:#6fcf97}",
+        "#door-link-panel .dlp-actions{display:flex;gap:8px;margin-top:12px;justify-content:flex-end}",
+        "#door-link-panel button{background:#333;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:6px 11px;cursor:pointer;font:inherit}",
+        "#door-link-panel button:disabled{opacity:.4;cursor:default}",
+        "#rd-notice{position:fixed;left:50%;top:104px;transform:translateX(-50%);z-index:99600;display:none;max-width:70vw;padding:9px 14px;border-radius:8px;background:rgba(0,0,0,.88);color:#fff;border:1px solid rgba(255,255,255,.25);font:13px Arial,sans-serif;line-height:1.35}",
+        "#rd-notice.warn{border-color:#ffb86c}",
+        "body:not(.editor-mode) #door-link-panel,body:not(.editor-mode) #rd-notice{display:none!important}"
+    ].join("");
+    document.head.appendChild(style);
+
+    panel = document.createElement("div");
+    panel.id = "door-link-panel";
+    document.body.appendChild(panel);
+
+    notice = document.createElement("div");
+    notice.id = "rd-notice";
+    document.body.appendChild(notice);
+
+    // Klick ausserhalb schließt den Dialog; Escape ebenfalls
+    document.addEventListener("mousedown", e => {
+        if (panel.style.display !== "none" && !panel.contains(e.target)) RoomDesigner.closeDoorLinkPanel();
+    }, true);
+    document.addEventListener("keydown", e => {
+        if (e.key === "Escape" && panel.style.display !== "none") RoomDesigner.closeDoorLinkPanel();
+    });
+    return { panel, notice };
 }
 
 function ensureFloorBadge() {
@@ -9236,7 +9827,7 @@ function ensureFloorBadge() {
 
     el = document.createElement("div");
     el.id = "floor-view-badge";
-    el.innerHTML = "<b>Etagenansicht</b><small>Klick auf einen Raum = bearbeiten · Anker ziehen = ganzen Raum verschieben</small>";
+    el.innerHTML = "<b>Etagenansicht</b><small>Klick auf einen Raum = bearbeiten · Anker ziehen = Raum samt angedockter Räume verschieben</small>";
     const fit = document.createElement("button");
     fit.type = "button";
     fit.textContent = "Einpassen";
@@ -9256,7 +9847,10 @@ function ensureFloorBadge() {
 window.addEventListener("mouseup", () => { if (RoomDesigner.draggingRoom) RoomDesigner.endRoomDrag(); });
 
 // Editor schließen -> Etagenansicht verlassen
-document.getElementById("editor-close-btn")?.addEventListener("click", () => RoomDesigner.exitFloorView({ silent: true }));
+document.getElementById("editor-close-btn")?.addEventListener("click", () => {
+    RoomDesigner.exitFloorView({ silent: true });
+    RoomDesigner.closeDoorLinkPanel();
+});
 
 // Falls diese Methoden im bisherigen Code fehlten (wurden an mehreren Stellen aufgerufen):
 if (typeof RoomDesigner.clearCanvas !== "function") {
