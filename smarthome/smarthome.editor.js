@@ -1175,6 +1175,12 @@ function importToEditor() {
     RoomDesigner._floorCacheDirty = true;
     window.hit = null;   // Auswahl gehört zum vorherigen Raum
     if (RoomDesigner.closeDoorLinkPanel) RoomDesigner.closeDoorLinkPanel();
+    // Verbundene Türen: unterschiedliche Werte -> die Werte der Primärseite gelten (nur Projektdaten, still)
+    try {
+        if (typeof RoomDesigner.reconcileLinkedDoors === "function") {
+            RoomDesigner.reconcileLinkedDoors(project.rooms?.[activeRoomId]?.floorId ?? activeFloorId, { useEditor: false });
+        }
+    } catch (err) { console.warn("[Tür-Abgleich]", err); }
     try {
         
         // Designer-Modus sichern
@@ -1513,18 +1519,19 @@ function drawAnchorIcon(ctx, x, y, size, color) {
 }
 
 // ---------------------------------------------------------------------
-// Türverbindungen (Zimmertüren): Daten, Graph, Andocken
+// Türverbindungen (alle Türen ausser Dachluke): Daten, Graph, Andocken, Abgleich
 //   door.connectsToRoom  = ID des verbundenen Raums (gleiche Etage)
 //   door.primaryRoomId   = Raum, der beim Andocken stehen bleibt (leer = automatisch)
-// Eine "Verbindung" (Paar) besteht aus zwei Türen, die gegenseitig aufeinander zeigen.
+// Eine "Verbindung" (Paar) besteht aus zwei Türen, die gegenseitig aufeinander zeigen. Real ist das EINE Tür,
+// sie wird nur in beiden Räumen gespeichert. Die Werte der Primärseite gelten für beide Einträge.
 // Jeder Raum hat höchstens EINEN Andockraum (Primärraum seiner Tür). So bleibt der Verbund
 // ein Baum ohne Zyklen; weitere Verbindungen (Ringschluss) sind nur logisch.
 // ---------------------------------------------------------------------
-const LINKABLE_DOOR_TYPES = new Set(["zimmertuer"]);
 const LINK_EPS = 0.75;          // Editor-Pixel: darunter gelten zwei Türmittelpunkte als deckungsgleich
 const LINK_FMT_M = px => (Math.round(px / 40 * 100) / 100).toFixed(2).replace(".", ",") + " m";
 
-function isLinkableDoor(d) { return !!d && LINKABLE_DOOR_TYPES.has(d.type); }
+// Die Dachluke hängt an keiner Wand und kann deshalb keine Räume verbinden.
+function isLinkableDoor(d) { return !!d && d.type !== "dachluke"; }
 
 function hasLinkValue(v) { return v !== undefined && v !== null && v !== ""; }
 
@@ -1541,21 +1548,40 @@ function translateRoomData(room, dx, dy) {
     ROOM_OBJECT_LIST_NAMES.forEach(n => (Array.isArray(room[n]) ? room[n] : []).forEach(mv));
 }
 
-// Richtung der Wand, auf der die Tür liegt (nächstgelegene Wand zum Türmittelpunkt)
-function nearestWallDir(pts, closed, x, y) {
-    const n = pts.length;
-    if (n < 2) return null;
+// Wandsegmente wie im Editor (Index = wallIndex; Segmente mit Länge 0 bleiben als Platzhalter erhalten)
+function wallSegments(points, closed) {
+    const pts = (points || []).filter(p => p && Number.isFinite(+p.x) && Number.isFinite(+p.y)).map(p => ({ x: +p.x, y: +p.y }));
+    const n = pts.length, segs = [];
+    if (n < 2) return segs;
     const count = (closed && n > 2) ? n : n - 1;
-    let best = null, bestD = Infinity;
     for (let i = 0; i < count; i++) {
         const a = pts[i], b = pts[(i + 1) % n];
-        const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
-        if (!l2) continue;
-        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / l2));
-        const dist = Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t));
-        if (dist < bestD) { bestD = dist; const len = Math.sqrt(l2); best = { x: dx / len, y: dy / len }; }
+        const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+        segs.push({ a: a, b: b, len: len, ux: len ? dx / len : 0, uy: len ? dy / len : 0 });
     }
+    return segs;
+}
+
+// Nächster Punkt auf den Wänden: { index, t, x, y, dist, seg }
+function projectOnSegments(segs, x, y) {
+    let best = null;
+    segs.forEach((sg, i) => {
+        if (!sg.len) return;
+        const t = Math.max(0, Math.min(1, ((x - sg.a.x) * sg.ux + (y - sg.a.y) * sg.uy) / sg.len));
+        const px = sg.a.x + sg.ux * sg.len * t, py = sg.a.y + sg.uy * sg.len * t;
+        const dist = Math.hypot(x - px, y - py);
+        if (!best || dist < best.dist) best = { index: i, t: t, x: px, y: py, dist: dist, seg: sg };
+    });
     return best;
+}
+
+// Abstand der Türmitte zum Wandende, damit die Tür vollständig auf der Wand liegt
+function doorMargin(width, len) { return Math.min((Number(width) || 90) / 2, len / 2); }
+
+// Richtung der Wand, auf der die Tür liegt (nächstgelegene Wand zum Türmittelpunkt)
+function nearestWallDir(pts, closed, x, y) {
+    const pr = projectOnSegments(wallSegments(pts, closed), x, y);
+    return pr ? { x: pr.seg.ux, y: pr.seg.uy } : null;
 }
 
 // Auf welcher Seite (Richtung n) der Tür liegt das Rauminnere? +1 / -1, 0 = unklar
@@ -1589,9 +1615,80 @@ function pairDockQuality(conn, pair) {
     return { gap, parallel, deviation, sameSide };
 }
 
-// Baut aus den Zimmertüren einer Etage die Verbindungen (Paare) und die Andock-Hierarchie.
-// Der aktive Raum wird aus dem Editor-Zustand gelesen (aktueller als der gespeicherte).
-function buildDoorConnections(floorId) {
+// Laufen die Wände beider Türen in dieselbe Richtung? (bestimmt, ob "start"/"end" des Scharniers getauscht werden muss)
+function pairSameDir(conn, pair) {
+    const ps = conn.data[pair.P], ss = conn.data[pair.S];
+    const wP = nearestWallDir(ps.points, ps.closed, pair.dP.x, pair.dP.y);
+    const wS = nearestWallDir(ss.points, ss.closed, pair.dS.x, pair.dS.y);
+    return !(wP && wS) || (wP.x * wS.x + wP.y * wS.y) >= 0;
+}
+
+// --- Abgleich der beiden Türeinträge -------------------------------------------------
+// Raumbezogen (gehören zum jeweiligen Eintrag): Id, Position/Wand, Verbindung, Scharnier/Öffnungsrichtung (gespiegelt).
+// Alles andere (Typ, Breite, Zustand, Design, Name ...) ist gemeinsam.
+const DOOR_LOCAL_KEYS = new Set(["id", "x", "y", "wallIndex", "t", "connectsToRoom", "primaryRoomId", "linkedAt", "hinge", "side"]);
+const DOOR_PROP_LABELS = { type: "Typ", subtype: "Typ", width: "Breite", height: "Höhe", isOpen: "Zustand", design: "Design", customName: "Name", hingeAngle: "Scharnier" };
+
+function stableJson(v) {
+    if (Array.isArray(v)) return "[" + v.map(stableJson).join(",") + "]";
+    if (v && typeof v === "object") {
+        return "{" + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ":" + stableJson(v[k])).join(",") + "}";
+    }
+    return JSON.stringify(v === undefined ? null : v);
+}
+
+function doorSyncProps(d) {
+    const o = {};
+    Object.keys(d || {}).forEach(k => { if (!DOOR_LOCAL_KEYS.has(k) && d[k] !== undefined) o[k] = JSON.parse(JSON.stringify(d[k])); });
+    return o;
+}
+
+// Fingerabdrücke einer Tür zum Erkennen von Änderungen. Werte und Position getrennt: Verschiebt sich ein Raum beim Andocken,
+// ändert sich nur die Position der Tür, nicht ihre Werte (sonst würden Werte der Sekundärseite die Primärseite überschreiben).
+function doorPropSig(d) {
+    return stableJson({ p: doorSyncProps(d), h: d.hinge === undefined ? null : d.hinge, s: d.side === undefined ? null : d.side });
+}
+function doorPosSig(d) {
+    return (Math.round((Number(d.x) || 0) * 1000) / 1000) + "," + (Math.round((Number(d.y) || 0) * 1000) / 1000);
+}
+
+// Übernimmt die gemeinsamen Werte von src nach dst. sameDir = Wände laufen gleichgerichtet.
+// Scharnier: dieselbe physische Seite -> bei gegenläufigen Wänden wechselt "start" <-> "end"; die Öffnungsrichtung (side) bleibt.
+function copyDoorProps(src, dst, sameDir) {
+    const sp = doorSyncProps(src);
+    Object.keys(dst).forEach(k => { if (!DOOR_LOCAL_KEYS.has(k) && !(k in sp)) delete dst[k]; });
+    Object.keys(sp).forEach(k => { dst[k] = sp[k]; });
+    if (src.hinge === "start" || src.hinge === "end") dst.hinge = sameDir ? src.hinge : (src.hinge === "start" ? "end" : "start");
+    else if (src.hinge === undefined) delete dst.hinge;
+    else dst.hinge = src.hinge;
+    if (src.side === undefined) delete dst.side; else dst.side = src.side;
+}
+
+// Welche Werte würden sich beim Angleichen ändern? (für den Hinweis)
+function doorDiffLabels(src, dst, sameDir) {
+    const probe = JSON.parse(JSON.stringify(dst));
+    copyDoorProps(src, probe, sameDir);
+    const labels = [];
+    const add = l => { if (!labels.includes(l)) labels.push(l); };
+    new Set([...Object.keys(doorSyncProps(dst)), ...Object.keys(doorSyncProps(probe))]).forEach(k => {
+        if (stableJson(dst[k]) !== stableJson(probe[k])) add(DOOR_PROP_LABELS[k] || "Eigenschaften");
+    });
+    if ((dst.hinge === undefined ? null : dst.hinge) !== (probe.hinge === undefined ? null : probe.hinge)) add("Scharnier");
+    if ((dst.side === undefined ? null : dst.side) !== (probe.side === undefined ? null : probe.side)) add("Öffnungsrichtung");
+    return labels;
+}
+
+// Entfernt eine Tür aus den gespeicherten Daten eines Raumes (eingebettet oder per ID-Verweis)
+function removeDoorFromRoomData(roomId, doorId) {
+    const room = project.rooms?.[roomId];
+    if (!room) return;
+    room.doors = (Array.isArray(room.doors) ? room.doors : []).filter(e => (e && typeof e === "object" ? e.id : e) !== doorId);
+    if (project.doors && project.doors[doorId]) delete project.doors[doorId];
+}
+
+// Baut aus den Türen einer Etage die Verbindungen (Paare) und die Andock-Hierarchie.
+// useEditor = true: der aktive Raum wird aus dem Editor-Zustand gelesen (aktueller als der gespeicherte).
+function buildDoorConnections(floorId, useEditor) {
     const floor = project.floors?.[floorId];
     const ids = (Array.isArray(floor?.rooms) ? floor.rooms : []).map(String).filter(id => project.rooms?.[id]);
     const order = {};
@@ -1601,7 +1698,7 @@ function buildDoorConnections(floorId) {
     const data = {};
     ids.forEach(id => {
         const r = project.rooms[id];
-        if (id === act && typeof RoomDesigner !== "undefined" && Array.isArray(RoomDesigner.points)) {
+        if (useEditor !== false && id === act && typeof RoomDesigner !== "undefined" && Array.isArray(RoomDesigner.points)) {
             data[id] = { points: RoomDesigner.points, closed: !!RoomDesigner.isClosed, doors: RoomDesigner.doors.filter(isLinkableDoor) };
         } else {
             data[id] = {
@@ -1672,9 +1769,11 @@ function buildDoorConnections(floorId) {
             }
             return out;
         },
-        pairOfDoor(door) {
+        // roomId (optional) macht die Zuordnung eindeutig, falls zwei Räume gleiche Tür-IDs haben
+        pairOfDoor(door, roomId) {
             if (!door) return null;
-            return pairs.find(p => p.rooms.some(r => p.doors[r] === door || (door.id && p.doors[r].id === door.id))) || null;
+            const rid = roomId === undefined ? null : String(roomId);
+            return pairs.find(p => p.rooms.some(r => (rid === null || r === rid) && (p.doors[r] === door || (door.id && p.doors[r].id === door.id)))) || null;
         }
     };
 }
@@ -1720,10 +1819,14 @@ const RoomDesigner = {
     _floorCacheKey: "",
     _hoverAnchorId: null,
     _hoverCluster: null,
+    _hiddenDoors: null,
+    _renderConn: null,
+    _drawRoomId: "",
 
     // Türverbindungen
     _linkPanelDoorId: null,
     _noticeTimer: null,
+    _doorBase: null,
 
 hoverTarget: null,
 
@@ -2215,7 +2318,7 @@ updateEditorTitle();
                 }, true);
             }
 
-            // Zimmertür: Verbindung zu einem anderen Raum der Etage festlegen
+            // Tür: Verbindung zu einem anderen Raum der Etage festlegen
             if (isLinkableDoor(d)) {
                 this.addContextButton("🔗", () => {
                     const rc = this.canvas.getBoundingClientRect();
@@ -2603,6 +2706,8 @@ if (d.type === "dachluke") {
     d.x = proj.x;
     d.y = proj.y;
 
+    this.constrainLinkedDoor(d);   // verbundene Tür bleibt auf der Wand beider Räume
+
     this.render();
     return;
 }
@@ -2627,11 +2732,16 @@ if (d.type === "dachluke") {
         if (this.floorMode && !this.isDesignerMode) {
             const hoverAnchor = this.getAnchorAt(worldX, worldY);
             if (hoverAnchor !== null) {
+                let cursor = "move";
                 if (this._hoverAnchorId !== hoverAnchor) {
                     this._hoverAnchorId = hoverAnchor;
-                    this._hoverCluster = this.getMoveCluster(hoverAnchor);
+                    const hc = this.getConnections();
+                    this._hoverCluster = hc.descendants(String(hoverAnchor));
+                    const sl = this.getSlideConstraint(hoverAnchor, hc);
+                    this._hoverCursor = !sl ? "move" : (Math.abs(sl.ux) > 0.99 ? "ew-resize" : (Math.abs(sl.uy) > 0.99 ? "ns-resize" : "move"));
                 }
-                this.canvas.style.cursor = "move";
+                cursor = this._hoverCursor || "move";
+                this.canvas.style.cursor = cursor;
                 this.hover.x = mouseX;
                 this.hover.y = mouseY;
                 this.render();
@@ -2725,6 +2835,9 @@ saveRoom(roomId) {
 
     // Editor → Projekt (inkl. Türen/Fenster/Points/isClosed)
     this.exportFromEditor();
+
+    // Verschmolzene Türen: Änderungen an der Gegenseite nachführen (real ist es dieselbe Tür)
+    try { this.syncLinkedDoors(); } catch (err) { console.warn("[Tür-Abgleich]", err); }
 
     // Projekt persistieren
     saveProject();
@@ -3982,7 +4095,9 @@ render() {
     this.applyTransform();   // Welt-Transform aktiv
 
     this.drawGrid();         
+    this.prepareFloorRender();
     this.drawFloorContext();
+    this._drawRoomId = String(activeRoomId);
     this.drawFloor();
     this.drawPolygon();
     this.drawWalls();
@@ -4512,6 +4627,7 @@ drawAngleAtPoint(P, A, B) {
 
         const ctx = this.ctx;
         for (const d of this.doors) {
+            if (this._hiddenDoors && d.id && this._hiddenDoors.has(this._drawRoomId + "|" + d.id)) continue;   // verschmolzene Tür: nur einmal zeichnen
         
             // ⭐ Dachluke: frei im Raum, braucht keine Wandgeometrie
             if (d.type === "dachluke") {
@@ -8786,7 +8902,7 @@ Object.assign(RoomDesigner, {
         this.draggingObject = null;
     },
 
-    // Raumdaten -> Editor
+    // Raumdaten -> Editor (wird nach dem Laden von Punkten, Türen und Fenstern aufgerufen)
     loadRoomObjects(room) {
         ROOM_OBJECT_DRAW_ORDER.forEach(hit => {
             const cat = ROOM_OBJECT_CATEGORIES[hit];
@@ -8802,6 +8918,7 @@ Object.assign(RoomDesigner, {
                 });
         });
         this.draggingObject = null;
+        this.captureDoorBaseline();   // Ausgangszustand der Türen merken (Änderungen werden an die Gegenseite weitergegeben)
     },
 
     // Editor -> Raumdaten
@@ -9159,6 +9276,34 @@ Object.assign(RoomDesigner, {
         this._floorCacheDirty = false;
     },
 
+    // Verschmolzene Türen: Verbindungen berechnen und festlegen, welche Hälfte nicht gezeichnet wird
+    prepareFloorRender() {
+        this._hiddenDoors = null;
+        this._renderConn = null;
+        if (!this.floorMode) return;
+        try {
+            this._renderConn = buildDoorConnections(activeFloorId, true);
+            this._hiddenDoors = this.computeMergedHidden(this._renderConn);
+        } catch (err) {
+            console.warn("[Etagenansicht] Türverbindungen nicht berechenbar", err);
+        }
+    },
+
+    // Sichtbar bleibt die Tür des aktiven Raums; sind beide Räume im Hintergrund, die Tür des Primärraums.
+    computeMergedHidden(conn) {
+        const set = new Set();
+        const act = String(activeRoomId);
+        conn.pairs.forEach(p => {
+            if (!p.enforced) return;
+            if (Math.hypot(p.dP.x - p.dS.x, p.dP.y - p.dS.y) >= LINK_EPS) return;
+            const show = p.rooms.includes(act) ? act : p.P;
+            const hide = p.rooms.find(r => r !== show);
+            const hd = p.doors[hide];
+            if (hd && hd.id) set.add(hide + "|" + hd.id);
+        });
+        return set;
+    },
+
     // Hintergrund-Räume (alle anderen Räume der Etage) mit den normalen Zeichenfunktionen zeichnen
     drawFloorContext() {
         if (!this.floorMode || !this.ctx) return;
@@ -9169,6 +9314,7 @@ Object.assign(RoomDesigner, {
             const snap = this._floorCache[rid];
             if (!snap) continue;
             const saved = this._swapIn(snap);
+            this._drawRoomId = String(rid);
             ctx.save();
             ctx.globalAlpha = 0.55;
             try {
@@ -9195,6 +9341,7 @@ Object.assign(RoomDesigner, {
                 this._swapOut(saved);
             }
         }
+        this._drawRoomId = String(activeRoomId);
     },
 
     _floorAnchorList() {
@@ -9260,6 +9407,19 @@ Object.assign(RoomDesigner, {
         return null;
     },
 
+    // Verschmolzene Tür zwischen zwei Räumen im Hintergrund unter dem Punkt (sichtbar ist die Tür des Primärraums)
+    findMergedDoorAt(wx, wy) {
+        const conn = this.getConnections();
+        const act = String(activeRoomId);
+        const reach = 15 * this._hitScale();
+        for (const p of conn.pairs) {
+            if (!p.enforced || p.rooms.includes(act)) continue;
+            if (Math.hypot(p.dP.x - p.dS.x, p.dP.y - p.dS.y) >= LINK_EPS) continue;
+            if (Math.hypot(wx - p.dP.x, wy - p.dP.y) <= reach) return { room: p.P, doorId: p.dP.id };
+        }
+        return null;
+    },
+
     // Liefert true, wenn der Klick in der Etagenansicht behandelt wurde
     handleFloorModeDown(worldX, worldY, mouseX, mouseY) {
         if (this.isDesignerMode) return false;
@@ -9274,8 +9434,17 @@ Object.assign(RoomDesigner, {
             this._pendingNewPoint = null;
             window.hit = null;
             if (String(anchorRoom) !== String(activeRoomId)) this.switchRoomInFloor(anchorRoom);
-            const cluster = this.getMoveCluster(anchorRoom);
-            this.draggingRoom = { roomId: anchorRoom, cluster: cluster, startX: worldX, startY: worldY, appliedX: 0, appliedY: 0, moved: false };
+
+            let conn = this.getConnections();
+            let constraint = this.getSlideConstraint(anchorRoom, conn);
+            // Altbestand mit Lücke: erst sauber andocken, danach gleitet der Raum nur noch an der Wand
+            if (constraint && constraint.gap >= LINK_EPS) {
+                this.dockPair(conn, constraint.pair);
+                conn = this.getConnections();
+                constraint = this.getSlideConstraint(anchorRoom, conn);
+            }
+            const cluster = conn.descendants(String(anchorRoom));
+            this.draggingRoom = { roomId: anchorRoom, cluster: cluster, constraint: constraint, hinted: false, startX: worldX, startY: worldY, appliedX: 0, appliedY: 0, moved: false };
             this.canvas.style.cursor = "move";
             return true;
         }
@@ -9283,6 +9452,21 @@ Object.assign(RoomDesigner, {
         // 2) Klick in einen anderen Raum -> bearbeiten (nur im normalen Modus, nicht während des Zeichnens)
         if (this.mode !== "points") return false;
         if (!this.isClosed && this.points.length > 0) return false;
+
+        // 2a) verschmolzene Tür zwischen zwei Hintergrundräumen: Raum der sichtbaren Tür öffnen und Tür auswählen
+        const merged = this.findMergedDoorAt(worldX, worldY);
+        if (merged) {
+            this.hideContextMenu();
+            this._contextJustClosed = false;
+            this.switchRoomInFloor(merged.room);
+            const idx = this.doors.findIndex(d => d.id === merged.doorId);
+            if (idx >= 0) {
+                window.hit = { type: "door", index: idx };
+                this._pendingContext = { x: worldX, y: worldY, type: "door", index: idx };
+                updateEditorTitle();
+            }
+            return true;
+        }
 
         const other = this.getOtherRoomAt(worldX, worldY);
         if (other === null) return false;
@@ -9326,27 +9510,66 @@ Object.assign(RoomDesigner, {
         this.render();
     },
 
-    // Ganzen aktiven Raum (Punkte, Türen, Fenster, Objekte) verschieben
-    translateActiveRoom(dx, dy) {
+    // Ganzen aktiven Raum (Punkte, Türen, Fenster, Objekte) verschieben.
+    // fixedDoorId: Diese Tür bleibt an ihrer Weltposition stehen (verschmolzene Tür des Andockraums); ihr Wert an der Wand
+    // (t) wird von updateWalls() neu berechnet und so im Projekt aktualisiert.
+    translateActiveRoom(dx, dy, fixedDoorId) {
         const move = o => {
             if (o && Number.isFinite(o.x)) o.x += dx;
             if (o && Number.isFinite(o.y)) o.y += dy;
         };
         this.points.forEach(move);
-        this.doors.forEach(move);
+        this.doors.forEach(d => { if (fixedDoorId && d.id === fixedDoorId) return; move(d); });
         this.windows.forEach(move);
         ROOM_OBJECT_LIST_NAMES.forEach(name => (this[name] || []).forEach(move));
         this.updateWalls();
+    },
+
+    // Bewegungsbereich eines angedockten Raums: nur entlang der Wand der gemeinsamen Tür.
+    // Rückgabe: null (Raum hat keinen Andockraum -> frei beweglich) oder { ux, uy, smin, smax, ... }.
+    // Der Raum wird um s * (ux, uy) verschoben; die Tür bleibt stehen und muss vollständig auf der Wand liegen.
+    getSlideConstraint(roomId, conn) {
+        conn = conn || this.getConnections();
+        const e = conn.parent[String(roomId)];
+        if (!e) return null;
+        const dS = e.dS;
+        const data = conn.data[String(roomId)];
+        const pr = projectOnSegments(wallSegments(data.points, data.closed), Number(dS.x), Number(dS.y));
+        if (!pr || !pr.seg.len) return null;
+        const sg = pr.seg;
+        const tau0 = (dS.x - sg.a.x) * sg.ux + (dS.y - sg.a.y) * sg.uy;
+        const m = doorMargin(dS.width, sg.len);
+        let smin = tau0 - (sg.len - m), smax = tau0 - m;     // Tür liegt nach der Verschiebung bei tau0 - s
+        smin = Math.min(smin, 0);
+        smax = Math.max(smax, 0);
+        return { pair: e, doorId: dS.id, ux: sg.ux, uy: sg.uy, smin: smin, smax: smax, gap: Math.hypot(e.dP.x - e.dS.x, e.dP.y - e.dS.y) };
     },
 
     dragRoomTo(wx, wy) {
         const d = this.draggingRoom;
         if (!d) return;
         let dx = wx - d.startX, dy = wy - d.startY;
-        if (this.snapEnabled) { dx = this.snap(dx); dy = this.snap(dy); }
+        const c = d.constraint;
+        if (c) {
+            // Nur entlang der gemeinsamen Wand; senkrecht dazu (= auseinanderziehen) ist gesperrt
+            let sv = dx * c.ux + dy * c.uy;
+            const perp = Math.abs(-dx * c.uy + dy * c.ux);
+            if (!d.hinted && perp > 14) {
+                d.hinted = true;
+                const nm = id => project.rooms[id]?.name || "Raum";
+                this.showNotice("„" + nm(d.roomId) + "“ hängt an „" + nm(c.pair.P) + "“ und lässt sich nur entlang der gemeinsamen Wand verschieben.");
+            }
+            if (this.snapEnabled) sv = this.snap(sv);
+            sv = Math.max(c.smin, Math.min(c.smax, sv));
+            dx = c.ux * sv;
+            dy = c.uy * sv;
+        } else if (this.snapEnabled) {
+            dx = this.snap(dx);
+            dy = this.snap(dy);
+        }
         const stepX = dx - d.appliedX, stepY = dy - d.appliedY;
-        if (!stepX && !stepY) return;
-        this.translateActiveRoom(stepX, stepY);
+        if (Math.abs(stepX) < 1e-9 && Math.abs(stepY) < 1e-9) return;
+        this.translateActiveRoom(stepX, stepY, c ? c.doorId : null);
         // Mitwandernde (angedockte) Räume direkt in den Projektdaten verschieben
         (d.cluster || []).forEach(id => { if (project.rooms[id]) translateRoomData(project.rooms[id], stepX, stepY); });
         if (d.cluster && d.cluster.length) this._floorCacheDirty = true;
@@ -9442,6 +9665,8 @@ Object.assign(RoomDesigner, {
         this._pendingRoomSwitch = null;
         this._hoverCluster = null;
         this._hoverAnchorId = null;
+        this._hiddenDoors = null;
+        this._renderConn = null;
         if (this._zoomBeforeFloor) { this.zoom = this._zoomBeforeFloor; this._zoomBeforeFloor = null; }
         this.updateFloorBadge();
         if (!opts || !opts.silent) {
@@ -9457,10 +9682,10 @@ Object.assign(RoomDesigner, {
     },
 
     // ============================================================================
-    // Türverbindungen (Zimmertüren): Andocken, Hinweise, Verbindungs-Dialog
+    // Türverbindungen: Andocken, Abgleich der beiden Türeinträge, Dialog
     // ============================================================================
     getConnections() {
-        return buildDoorConnections(activeFloorId);
+        return buildDoorConnections(activeFloorId, true);
     },
 
     // Räume, die mit einem verschobenen Raum mitwandern (an ihn angedockte Räume, rekursiv)
@@ -9529,6 +9754,140 @@ Object.assign(RoomDesigner, {
         this._floorCacheDirty = true;
     },
 
+    // --- Abgleich verschmolzener Türen ------------------------------------------
+    // Merkt sich je Tür des aktiven Raums den Fingerabdruck und die Gegenseite (für Änderungen und Löschen).
+    captureDoorBaseline() {
+        const base = { roomId: String(activeRoomId), doors: {} };
+        try {
+            const fid = project.rooms?.[activeRoomId]?.floorId ?? activeFloorId;
+            const conn = buildDoorConnections(fid, true);
+            this.doors.forEach(d => {
+                if (!d.id) return;
+                const pair = conn.pairOfDoor(d, base.roomId);
+                let partnerRoom = null, partnerDoorId = null;
+                if (pair && pair.enforced) {
+                    partnerRoom = pair.rooms.find(r => r !== base.roomId);
+                    partnerDoorId = pair.doors[partnerRoom].id;
+                }
+                base.doors[d.id] = { psig: doorPropSig(d), xsig: doorPosSig(d), partnerRoom: partnerRoom, partnerDoorId: partnerDoorId };
+            });
+        } catch (err) {
+            console.warn("[Tür-Abgleich] Ausgangszustand nicht erfassbar", err);
+        }
+        this._doorBase = base;
+    },
+
+    // Wird bei jedem Speichern des aktiven Raums aufgerufen:
+    //  - geänderte verschmolzene Tür -> Werte (und Position) auf die Gegenseite übertragen
+    //  - gelöschte verschmolzene Tür -> Gegenseite ebenfalls entfernen (real ist es dieselbe Tür)
+    syncLinkedDoors() {
+        const base = this._doorBase;
+        const act = String(activeRoomId);
+        if (!base || base.roomId !== act || !project.rooms?.[act]) return;
+        const conn = buildDoorConnections(project.rooms[act].floorId, true);
+        const present = {};
+        this.doors.forEach(d => { if (d.id) present[d.id] = d; });
+        let touched = false;
+
+        Object.keys(base.doors).forEach(id => {
+            if (present[id]) return;
+            const b = base.doors[id];
+            if (b.partnerRoom && b.partnerDoorId && project.rooms[b.partnerRoom]) {
+                removeDoorFromRoomData(b.partnerRoom, b.partnerDoorId);
+                touched = true;
+            }
+            delete base.doors[id];
+        });
+
+        this.doors.forEach(d => {
+            if (!d.id) return;
+            const pair = conn.pairOfDoor(d, act);
+            const psig = doorPropSig(d), xsig = doorPosSig(d);
+            const prev = base.doors[d.id];
+            let partnerRoom = null, partnerDoorId = null;
+            if (pair && pair.enforced) {
+                partnerRoom = pair.rooms.find(r => r !== act);
+                const pd = pair.doors[partnerRoom];
+                partnerDoorId = pd.id;
+                if (prev && (prev.psig !== psig || prev.xsig !== xsig)) {
+                    this.propagateDoor(conn, pair, d, pd, partnerRoom, prev.psig !== psig, prev.xsig !== xsig);
+                    touched = true;
+                }
+            }
+            base.doors[d.id] = { psig: psig, xsig: xsig, partnerRoom: partnerRoom, partnerDoorId: partnerDoorId };
+        });
+        if (touched) this._floorCacheDirty = true;
+    },
+
+    // Überträgt geänderte Werte und/oder die Weltposition einer Tür auf ihre Gegenseite
+    // (Position wird auf der Wand des Partnerraums eingerastet).
+    propagateDoor(conn, pair, src, dst, dstRoom, props, pos) {
+        if (props) copyDoorProps(src, dst, pairSameDir(conn, pair));
+        if (!pos) return;
+        const data = conn.data[dstRoom];
+        const pr = projectOnSegments(wallSegments(data.points, data.closed), Number(src.x), Number(src.y));
+        if (pr && pr.dist < 2) { dst.x = pr.x; dst.y = pr.y; dst.wallIndex = pr.index; dst.t = pr.t; }
+    },
+
+    // Sind beide Türen einer Verbindung unterschiedlich definiert, gelten die Werte der Primärseite.
+    reconcileLinkedDoors(floorId, opts) {
+        const conn = buildDoorConnections(floorId, !(opts && opts.useEditor === false));
+        const changes = [];
+        conn.pairs.forEach(p => {
+            if (!p.enforced) return;
+            const same = pairSameDir(conn, p);
+            const labels = doorDiffLabels(p.dP, p.dS, same);
+            if (!labels.length) return;
+            copyDoorProps(p.dP, p.dS, same);
+            changes.push({ room: p.S, primary: p.P, labels: labels });
+        });
+        if (changes.length) this._floorCacheDirty = true;
+        return changes;
+    },
+
+    // Verbundene Tür beim Ziehen auf der Wand beider Räume halten (Tür bleibt vollständig auf beiden Wänden)
+    constrainLinkedDoor(d) {
+        try {
+            const act = String(activeRoomId);
+            const fid = project.rooms?.[act]?.floorId;
+            if (fid === undefined) return;
+            const conn = buildDoorConnections(fid, true);
+            const pair = conn.pairOfDoor(d, act);
+            if (!pair || !pair.enforced) return;
+
+            const sgO = wallSegments(this.points, this.isClosed)[d.wallIndex];
+            if (!sgO || !sgO.len) return;
+            const u = { x: sgO.ux, y: sgO.uy };
+            const tauO = (d.x - sgO.a.x) * u.x + (d.y - sgO.a.y) * u.y;
+            const mO = doorMargin(d.width, sgO.len);
+            let lo = mO - tauO, hi = sgO.len - mO - tauO;          // erlaubte Verschiebung entlang u
+
+            const partnerRoom = pair.rooms.find(r => r !== act);
+            const data = conn.data[partnerRoom];
+            const projP = projectOnSegments(wallSegments(data.points, data.closed), d.x, d.y);
+            if (projP && projP.dist < 2) {
+                const sgP = projP.seg;
+                const sigma = sgP.ux * u.x + sgP.uy * u.y;          // +-1 bei parallelen Wänden
+                if (Math.abs(Math.abs(sigma) - 1) < 0.01) {
+                    const tauP = (d.x - sgP.a.x) * sgP.ux + (d.y - sgP.a.y) * sgP.uy;
+                    const mP = doorMargin(d.width, sgP.len);
+                    const a = mP - tauP, b = sgP.len - mP - tauP;
+                    if (sigma > 0) { lo = Math.max(lo, a); hi = Math.min(hi, b); }
+                    else { lo = Math.max(lo, -b); hi = Math.min(hi, -a); }
+                }
+            }
+            if (lo > hi) return;
+            const delta = Math.max(lo, Math.min(hi, 0));
+            if (Math.abs(delta) > 1e-9) {
+                d.x += u.x * delta;
+                d.y += u.y * delta;
+                d.t = Math.max(0, Math.min(1, (tauO + delta) / sgO.len));
+            }
+        } catch (err) {
+            console.warn("[Tür] Begrenzung nicht berechenbar", err);
+        }
+    },
+
     // --- Dialog ---------------------------------------------------------------
     openDoorLinkPanel(doorIndex, sx, sy) {
         const d = this.doors[doorIndex];
@@ -9566,9 +9925,9 @@ Object.assign(RoomDesigner, {
         out.conn = conn;
         if (target === act || !conn.ids.includes(target)) { add("Der Zielraum liegt nicht auf dieser Etage.", "dlp-warn"); return out; }
 
-        const pair = conn.pairOfDoor(d);
+        const pair = conn.pairOfDoor(d, act);
         if (!pair) {
-            add("Gegenseite fehlt: Im Raum „" + nm(target) + "“ eine Zimmertür setzen und mit „" + nm(act) + "“ verbinden. Dann werden die Räume angedockt.", "dlp-warn");
+            add("Gegenseite fehlt: Im Raum „" + nm(target) + "“ eine Tür setzen und mit „" + nm(act) + "“ verbinden. Dann werden die Räume angedockt.", "dlp-warn");
             return out;
         }
         out.pair = pair;
@@ -9576,6 +9935,7 @@ Object.assign(RoomDesigner, {
         if (pair.enforced) {
             out.canDock = true;
             add("„" + nm(pair.P) + "“ bleibt stehen" + (pair.explicit ? "" : " (automatisch)") + ", „" + nm(pair.S) + "“ wird angedockt.");
+            add("Typ, Breite, Scharnier und Design der Tür kommen von „" + nm(pair.P) + "“ und gelten für beide Seiten.");
             const moving = conn.descendants(pair.S);
             if (moving.length) add("Wandert mit „" + nm(pair.S) + "“: " + moving.map(nm).join(", ") + ".");
         } else if (pair.reason === "cycle") {
@@ -9613,7 +9973,7 @@ Object.assign(RoomDesigner, {
         };
 
         el.replaceChildren();
-        el.appendChild(mk("div", "dlp-title", "Zimmertür in „" + nm(act) + "“"));
+        el.appendChild(mk("div", "dlp-title", "Tür in „" + nm(act) + "“"));
 
         el.appendChild(mk("label", "", "Verbindet mit Raum"));
         const selT = mk("select");
@@ -9687,7 +10047,7 @@ Object.assign(RoomDesigner, {
         if (!d) return;
         const v = value ? String(value) : null;
 
-        const pair = this.getConnections().pairOfDoor(d);
+        const pair = this.getConnections().pairOfDoor(d, activeRoomId);
         d.primaryRoomId = v;
         if (pair) pair.rooms.forEach(r => { const od = pair.doors[r]; if (od !== d && od.id !== d.id) od.primaryRoomId = v; });
 
@@ -9700,16 +10060,18 @@ Object.assign(RoomDesigner, {
         if (d) this.afterLinkChange(d, true);
     },
 
-    // Nach jeder Änderung: Verbindung prüfen und ggf. andocken
+    // Nach jeder Änderung: Verbindung prüfen, ggf. andocken und die Türwerte der Primärseite übernehmen
     afterLinkChange(d, explicit) {
         const nm = id => project.rooms?.[id]?.name || "Raum";
+        const act = String(activeRoomId);
         const conn = this.getConnections();
-        const pair = conn.pairOfDoor(d);
+        const pair = conn.pairOfDoor(d, act);
         let note = null, level = "";
 
         if (pair && pair.enforced) {
             const r = this.dockPair(conn, pair);
-            const q = pairDockQuality(this.getConnections(), this.getConnections().pairOfDoor(d) || pair);
+            const after = this.getConnections();
+            const q = pairDockQuality(after, after.pairOfDoor(d, act) || pair);
             if (r.moved) {
                 const extra = r.rooms.slice(1).map(nm);
                 note = "„" + nm(pair.S) + "“" + (extra.length ? " (mit " + extra.join(", ") + ")" : "") +
@@ -9719,6 +10081,15 @@ Object.assign(RoomDesigner, {
             }
             if (note && !q.parallel) { note += " Achtung: Die Wände sind nicht parallel."; level = "warn"; }
             else if (note && q.sameSide) { note += " Achtung: Die Räume überlappen sich."; level = "warn"; }
+
+            // Unterschiedliche Türwerte: die Primärseite gewinnt
+            const changes = this.reconcileLinkedDoors(project.rooms[act].floorId, { useEditor: true });
+            if (changes.length) {
+                const txt = changes.map(c => "Tür in „" + nm(c.room) + "“ an „" + nm(c.primary) + "“ angeglichen (" + c.labels.join(", ") + ")").join("; ") + ".";
+                note = (note ? note + " " : "") + txt;
+            }
+            this.captureDoorBaseline();
+            this.saveRoom(activeRoomId);
         }
 
         this._floorCacheDirty = true;
@@ -9727,38 +10098,30 @@ Object.assign(RoomDesigner, {
         if (note) this.showNotice(note, level);
     },
 
-    // Verbindungslinien in der Etagenansicht: grüner Ring = deckungsgleich, gestrichelt = Abstand
+    // Lücken zwischen verbundenen Türen in der Etagenansicht (deckungsgleiche Türen sind verschmolzen und brauchen keine Markierung)
     drawFloorLinks() {
         if (!this.floorMode || !this.ctx) return;
-        const conn = this.getConnections();
+        const conn = this._renderConn || this.getConnections();
         if (!conn.pairs.length) return;
         const ctx = this.ctx, z = this.zoom || 1;
         conn.pairs.forEach(p => {
             const a = p.dP, b = p.dS;
-            const gap = Math.hypot(a.x - b.x, a.y - b.y);
+            if (Math.hypot(a.x - b.x, a.y - b.y) < LINK_EPS) return;
             ctx.save();
-            if (gap < LINK_EPS) {
+            ctx.setLineDash([6 / z, 4 / z]);
+            ctx.strokeStyle = "#ffb86c";
+            ctx.lineWidth = 2 / z;
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            [a, b].forEach(q => {
                 ctx.beginPath();
-                ctx.arc(a.x, a.y, 6 / z, 0, Math.PI * 2);
-                ctx.strokeStyle = p.enforced ? "#6fcf97" : "#9aa0a6";
-                ctx.lineWidth = 2 / z;
-                ctx.stroke();
-            } else {
-                ctx.setLineDash([6 / z, 4 / z]);
-                ctx.strokeStyle = "#ffb86c";
-                ctx.lineWidth = 2 / z;
-                ctx.beginPath();
-                ctx.moveTo(a.x, a.y);
-                ctx.lineTo(b.x, b.y);
-                ctx.stroke();
-                ctx.setLineDash([]);
-                [a, b].forEach(q => {
-                    ctx.beginPath();
-                    ctx.arc(q.x, q.y, 4 / z, 0, Math.PI * 2);
-                    ctx.fillStyle = "#ffb86c";
-                    ctx.fill();
-                });
-            }
+                ctx.arc(q.x, q.y, 4 / z, 0, Math.PI * 2);
+                ctx.fillStyle = "#ffb86c";
+                ctx.fill();
+            });
             ctx.restore();
         });
     }
@@ -9767,6 +10130,18 @@ Object.assign(RoomDesigner, {
 function clampRoomObjectSize(v) {
     return Math.max(8, Math.min(600, v));
 }
+
+// Design-Änderungen (Farbe, Linienstärke ...) im Designer-Panel speichern den aktiven Raum nicht selbst.
+// Mit dem Speichern gelangen sie auch an die Gegenseite einer verschmolzenen Tür.
+(function () {
+    const orig = RoomDesigner.applyDesignChange;
+    if (typeof orig !== "function") return;
+    RoomDesigner.applyDesignChange = function (...args) {
+        const r = orig.apply(this, args);
+        try { if (activeRoomId) this.saveRoom(activeRoomId); } catch (err) { console.warn("[Design] Speichern fehlgeschlagen", err); }
+        return r;
+    };
+})();
 
 // Gemeinsame Oberfläche: Verbindungs-Dialog + Hinweiszeile (werden bei Bedarf einmalig angelegt)
 function ensureLinkUi() {
@@ -9827,7 +10202,7 @@ function ensureFloorBadge() {
 
     el = document.createElement("div");
     el.id = "floor-view-badge";
-    el.innerHTML = "<b>Etagenansicht</b><small>Klick auf einen Raum = bearbeiten · Anker ziehen = Raum samt angedockter Räume verschieben</small>";
+    el.innerHTML = "<b>Etagenansicht</b><small>Klick auf einen Raum = bearbeiten · Anker ziehen = Raum verschieben (angedockte Räume nur entlang der Wand)</small>";
     const fit = document.createElement("button");
     fit.type = "button";
     fit.textContent = "Einpassen";
