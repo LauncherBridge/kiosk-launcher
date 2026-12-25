@@ -1206,6 +1206,7 @@ function importToEditor() {
             RoomDesigner.points = [];
             RoomDesigner.doors = [];
             RoomDesigner.windows = [];
+            RoomDesigner.clearRoomObjects();
             RoomDesigner.isClosed = false;
             RoomDesigner.updateWalls();
             RoomDesigner.render();
@@ -1242,17 +1243,17 @@ function importToEditor() {
         //    .map(id => project.doors?.[id])
         //    .filter(Boolean)
         //    .map(d => ({ ...d }));
-        RoomDesigner.doors = (room.doors || []).map(d => {
+        RoomDesigner.doors = resolveRoomEntries(room.doors, project.doors).map(d => {
             const copy = { ...d };
             ensureDoorDesignStructure(copy);
             return copy;
         });
 
 
-        RoomDesigner.windows = (room.windows || [])
-            .map(id => project.windows?.[id])
-            .filter(Boolean)
-            .map(w => ({ ...w }));
+        // Fenster: eingebettete Objekte ODER ID-Verweise (früher gingen eingebettete Fenster hier verloren)
+        RoomDesigner.windows = resolveRoomEntries(room.windows, project.windows).map(w => ({ ...w }));
+
+        RoomDesigner.loadRoomObjects(room);
 
         RoomDesigner.updateWalls();
         RoomDesigner.centerView();
@@ -1313,6 +1314,98 @@ function loadCurrentRoom() {
 // ------------------------------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------------------------------
 
+// ======================================================================
+// Platzierbare Raumobjekte: Möbel, Elektrogeräte, Smart-Device-Container, Gartenelemente
+// Sie werden wie Türen/Fenster pro Raum gespeichert (eingebettet in project.rooms[id]).
+//   furniture -> room.furniture | device -> room.devices (Elektrogeräte)
+//   smart -> room.smartContainers | garden -> room.garden
+// ======================================================================
+const ROOM_OBJECT_CATEGORIES = {
+    furniture: { list: "furniture",       idPrefix: "furniture", label: "Möbel" },
+    device:    { list: "devices",         idPrefix: "device",    label: "Elektrogerät" },
+    smart:     { list: "smartContainers", idPrefix: "smart",     label: "Smart-Device-Container" },
+    garden:    { list: "garden",          idPrefix: "garden",    label: "Gartenelement" }
+};
+const ROOM_OBJECT_HIT_TYPES = new Set(Object.keys(ROOM_OBJECT_CATEGORIES));
+const ROOM_OBJECT_DRAW_ORDER = ["garden", "furniture", "device", "smart"];
+const ROOM_OBJECT_LIST_NAMES = ROOM_OBJECT_DRAW_ORDER.map(k => ROOM_OBJECT_CATEGORIES[k].list);
+
+// Größen in Editor-Pixeln (40 px = 1 m, wie RoomDesigner.PIXELS_PER_METER)
+const ROOM_OBJECT_CATALOG = {
+    furniture_sofa:         { cat: "furniture", type: "sofa",          label: "Sofa",                  w: 80,  h: 36, icon: "🛋️", color: "#8aafc0" },
+    furniture_tisch:        { cat: "furniture", type: "tisch",         label: "Tisch",                 w: 64,  h: 36, icon: "🍽️", color: "#c9a97a" },
+    furniture_bett:         { cat: "furniture", type: "bett",          label: "Bett",                  w: 72,  h: 80, icon: "🛏️", color: "#a99bd0" },
+    furniture_schrank:      { cat: "furniture", type: "schrank",       label: "Schrank",               w: 48,  h: 24, icon: "🗄️", color: "#b08d6a" },
+    furniture_kuechenmodul: { cat: "furniture", type: "kuechenmodul",  label: "Küchenmodul",           w: 48,  h: 26, icon: "🍳", color: "#9ec2a4" },
+    device_kuehlschrank:    { cat: "device",    type: "kuehlschrank",  label: "Kühlschrank",           w: 26,  h: 26, icon: "🧊", color: "#9fd3e6" },
+    device_herd:            { cat: "device",    type: "herd",          label: "Herd",                  w: 26,  h: 26, icon: "🔥", color: "#e59a7a" },
+    device_waschmaschine:   { cat: "device",    type: "waschmaschine", label: "Waschmaschine",         w: 26,  h: 26, icon: "🧺", color: "#b8c4e8" },
+    device_fernseher:       { cat: "device",    type: "fernseher",     label: "Fernseher",             w: 48,  h: 12, icon: "📺", color: "#8f9bb3" },
+    smart_container:        { cat: "smart",     type: "smartcontainer", label: "SmartDevice-Container", w: 26,  h: 26, icon: "📦", color: "#f0c66e", shape: "circle" },
+    smart_box:              { cat: "smart",     type: "smartbox",      label: "SmartDevice-Box",       w: 26,  h: 26, icon: "🔲", color: "#f0c66e" },
+    smart_platzhalter:      { cat: "smart",     type: "platzhalter",   label: "Virtueller Platzhalter", w: 26, h: 26, icon: "💠", color: "#f0c66e", shape: "circle", dashed: true },
+    garden_pflanze:         { cat: "garden",    type: "pflanze",       label: "Pflanze",               w: 26,  h: 26, icon: "🌿", color: "#83b68a", shape: "circle" },
+    garden_markise:         { cat: "garden",    type: "markise",       label: "Markise",               w: 120, h: 40, icon: "⛱️", color: "#e8b4b4" },
+    garden_gartenmoebel:    { cat: "garden",    type: "gartenmoebel",  label: "Gartenmöbel",           w: 64,  h: 36, icon: "🪑", color: "#c4b48a" },
+    garden_zaun:            { cat: "garden",    type: "zaun",          label: "Zaun",                  w: 120, h: 8,  icon: "▦", color: "#b9a37c" }
+};
+const ROOM_OBJECT_BY_TYPE = {};
+Object.values(ROOM_OBJECT_CATALOG).forEach(d => { ROOM_OBJECT_BY_TYPE[d.type] = d; });
+
+function roomObjectDef(typeOrKey) {
+    return ROOM_OBJECT_CATALOG[typeOrKey] || ROOM_OBJECT_BY_TYPE[typeOrKey] || null;
+}
+
+// Türen/Fenster liegen je nach Projektalter eingebettet (Objekte) oder als ID-Verweise vor.
+function resolveRoomEntries(entries, table) {
+    return (Array.isArray(entries) ? entries : [])
+        .map(e => (typeof e === "string" || typeof e === "number") ? table?.[e] : e)
+        .filter(e => e && typeof e === "object");
+}
+
+function createRoomObject(key, x, y, roomId) {
+    const def = ROOM_OBJECT_CATALOG[key];
+    if (!def) return null;
+    const o = {
+        id: createId(ROOM_OBJECT_CATEGORIES[def.cat].idPrefix),
+        type: def.type,
+        x: x,
+        y: y,
+        rotation: 0,
+        width: def.w,
+        height: def.h,
+        color: def.color,
+        customName: null,
+        roomId: roomId || null
+    };
+    if (def.cat === "device") { o.model = null; o.deviceId = null; o.state = {}; }
+    if (def.cat === "smart") { o.linkedObjectId = null; o.capabilities = []; o.deviceBindings = []; }
+    return o;
+}
+
+// Tiefe Kopie der Raumobjekte mit neuen IDs (für Raum-/Etagen-Duplikate).
+function cloneRoomObjects(srcRoom, newRoomId) {
+    const out = {};
+    const idMap = {};
+    ROOM_OBJECT_DRAW_ORDER.forEach(hit => {
+        const cat = ROOM_OBJECT_CATEGORIES[hit];
+        out[cat.list] = (Array.isArray(srcRoom?.[cat.list]) ? srcRoom[cat.list] : [])
+            .filter(o => o && typeof o === "object")
+            .map(o => {
+                const c = JSON.parse(JSON.stringify(o));
+                const newId = createId(cat.idPrefix);
+                if (c.id) idMap[c.id] = newId;
+                c.id = newId;
+                if (newRoomId) c.roomId = newRoomId;
+                return c;
+            });
+    });
+    (out.smartContainers || []).forEach(c => {
+        if (c.linkedObjectId) c.linkedObjectId = idMap[c.linkedObjectId] || null;
+    });
+    return out;
+}
+
 const RoomDesigner = {
     canvas: null,
     ctx: null,
@@ -1321,6 +1414,14 @@ const RoomDesigner = {
     walls: [],
     doors: [],
     windows: [],
+
+    // Platzierbare Raumobjekte (siehe ROOM_OBJECT_CATALOG)
+    furniture: [],
+    devices: [],
+    smartContainers: [],
+    garden: [],
+    currentObjectKey: null,
+    draggingObject: null,
 
 hoverTarget: null,
 
@@ -1867,6 +1968,46 @@ updateEditorTitle();
     }
 
     // ------------------------------------------------------------
+    // ⭐ RAUMOBJEKTE (Möbel, Elektrogeräte, Smart-Container, Garten)
+    // ------------------------------------------------------------
+    if (ROOM_OBJECT_HIT_TYPES.has(type)) {
+        const objList = this.getRoomObjectList(type);
+        const obj = objList[index];
+
+        if (obj) {
+            // Um 90° drehen
+            this.addContextButton("⟳", () => {
+                obj.rotation = (((obj.rotation || 0) + 90) % 360);
+                this.render();
+            }, false);
+
+            // Größer / Kleiner
+            this.addContextButton("＋", () => this.scaleRoomObject(obj, 1.1), false);
+            this.addContextButton("－", () => this.scaleRoomObject(obj, 1 / 1.1), false);
+
+            // Umbenennen
+            this.addContextButton("✎", () => {
+                const def = roomObjectDef(obj.type);
+                const answer = prompt("Name:", obj.customName || def?.label || obj.type);
+                if (answer !== null) obj.customName = answer.trim() || null;
+                updateEditorTitle();
+                this.render();
+            }, true);
+
+            // Löschen
+            this.addContextButton("🗑", () => {
+                const at = objList.indexOf(obj);
+                if (at >= 0) objList.splice(at, 1);
+                // Smart-Container, die auf das gelöschte Objekt verweisen, lösen
+                (this.smartContainers || []).forEach(c => { if (c.linkedObjectId === obj.id) c.linkedObjectId = null; });
+                window.hit = null;
+                updateEditorTitle();
+                this.render();
+            }, true);
+        }
+    }
+
+    // ------------------------------------------------------------
     // ⭐ Menü anzeigen + korrekt positionieren
     // ------------------------------------------------------------
     menu.style.display = "flex";
@@ -2006,6 +2147,10 @@ addContextButton(label, fn, closeMenu = false) {
                 if (c.type === "point") this.selectedPoint = this.points[c.index];
                 if (c.type === "door") this.draggingDoorIndex = c.index;
                 if (c.type === "window") this.draggingWindowIndex = c.index;
+                if (ROOM_OBJECT_HIT_TYPES.has(c.type)) {
+                    const dragged = this.getRoomObjectList(c.type)[c.index];
+                    if (dragged) this.draggingObject = { type: c.type, index: c.index, offX: dragged.x - c.x, offY: dragged.y - c.y };
+                }
 
                 this._pendingContext = null;
                 this.isDragging = true;
@@ -2054,6 +2199,11 @@ addContextButton(label, fn, closeMenu = false) {
 
                 this.updateWalls();
             }
+
+// Raumobjekte bewegen
+if (this.draggingObject) {
+    this.moveRoomObjectTo(worldX, worldY);
+}
 
 // Türen bewegen
 if (this.draggingDoorIndex !== null) {
@@ -2190,6 +2340,9 @@ if (d.type === "dachluke") {
 
         const point = this.getPointAt(worldX, worldY);
         if (point) return { type: "point", index: this.points.indexOf(point) };
+
+        const objectHit = this.getRoomObjectAt(worldX, worldY);
+        if (objectHit) return objectHit;
 
         const wall = this.getWallAt(worldX, worldY);
         if (wall) return { type: "wall", data: wall };
@@ -2559,7 +2712,8 @@ if (this.mode === "dachluke") {
     const clickingObject =
         hit.type === "point" ||
         hit.type === "door" ||
-        hit.type === "window";
+        hit.type === "window" ||
+        ROOM_OBJECT_HIT_TYPES.has(hit.type);
 
     const menuWasOpen =
         this.contextMenuEl &&
@@ -2603,6 +2757,14 @@ if (this.mode === "dachluke") {
 
             return;
         }
+    }
+
+    // ------------------------------------------------------------
+    // ⭐ OBJEKT-MODUS (Möbel, Elektrogeräte, Smart-Container, Garten)
+    // ------------------------------------------------------------
+    if (this.mode === "objects") {
+        this.placeRoomObjectAt(worldX, worldY);
+        return;
     }
 
     // ------------------------------------------------------------
@@ -2745,6 +2907,14 @@ if (this.mode === "dachluke") {
     }
 
     // ------------------------------------------------------------
+    // ⭐ Kontextmenü / Verschieben für Raumobjekte
+    // ------------------------------------------------------------
+    if (ROOM_OBJECT_HIT_TYPES.has(hit.type)) {
+        this._pendingContext = { x: worldX, y: worldY, type: hit.type, index: hit.index };
+        return;
+    }
+
+    // ------------------------------------------------------------
     // ⭐ Kontextmenü für Türen
     // ------------------------------------------------------------
     if (hit.type === "door") {
@@ -2871,6 +3041,7 @@ onUp(e) {
         this.selectedPoint = null;
         this.draggingDoorIndex = null;
         this.draggingWindowIndex = null;
+        this.draggingObject = null;
         this._pendingContext = null;
 
         // ⭐ Autosave: Punkt/Tür/Fenster final verschoben
@@ -3445,6 +3616,7 @@ render() {
     this.drawWalls();
     this.drawWindows();
     this.drawDoors();
+    this.drawRoomObjects();
 
     // ------------------------------------------------------------
     // 2) Unterstrich für aktives Objekt (Glow)
@@ -5467,6 +5639,14 @@ setTool(tool, subtype = null) {
     this.currentTool = tool;
 
     // ------------------------------------------------------------
+    // ⭐ Raumobjekt platzieren (Möbel, Elektrogeräte, Smart-Container, Garten)
+    // ------------------------------------------------------------
+    if (tool === "object") {
+        this.beginRoomObjectPlacement(subtype);
+        return;
+    }
+
+    // ------------------------------------------------------------
     // ⭐ Dachluke
     // ------------------------------------------------------------    
     if (tool === "dachluke") {
@@ -5844,6 +6024,9 @@ room.windows = RoomDesigner.windows.map(w => {
     if (!w.id) w.id = createId("window");
     return { ...w };
 });
+
+// Möbel, Elektrogeräte, Smart-Container, Gartenelemente speichern
+RoomDesigner.saveRoomObjectsTo(room);
 
 
 
@@ -6581,6 +6764,7 @@ RoomDesigner.loadRoom = function(roomId) {
         RoomDesigner.points = [];
         RoomDesigner.doors = [];
         RoomDesigner.windows = [];
+        RoomDesigner.clearRoomObjects();
         RoomDesigner.isClosed = false;
 
         RoomDesigner.updateWalls();
@@ -6593,19 +6777,11 @@ RoomDesigner.loadRoom = function(roomId) {
         ? room.points.map(p => ({ x: p.x, y: p.y }))
         : [];
 
-    RoomDesigner.doors = Array.isArray(room.doors)
-        ? room.doors
-            .map(id => project.doors?.[id])
-            .filter(Boolean)
-            .map(d => ({ ...d }))
-        : [];
+    RoomDesigner.doors = resolveRoomEntries(room.doors, project.doors).map(d => ({ ...d }));
 
-    RoomDesigner.windows = Array.isArray(room.windows)
-        ? room.windows
-            .map(id => project.windows?.[id])
-            .filter(Boolean)
-            .map(w => ({ ...w }))
-        : [];
+    RoomDesigner.windows = resolveRoomEntries(room.windows, project.windows).map(w => ({ ...w }));
+
+    RoomDesigner.loadRoomObjects(room);
 
     RoomDesigner.isClosed = !!room.isClosed;
 
@@ -6705,6 +6881,9 @@ function updateEditorTitle() {
         default: "❖"
     };
 
+    // Raumobjekte (Möbel, Elektrogeräte, Smart-Container, Garten)
+    Object.values(ROOM_OBJECT_CATALOG).forEach(d => { niceNames[d.type] = d.label; iconMap[d.type] = d.icon; });
+
     // ⭐ 1) Platziermodus hat Vorrang
     if (window.placeMode) {
         const subtype = window.placeSubtype || "default";
@@ -6745,6 +6924,7 @@ function updateEditorTitle() {
     // ⭐ 4) Normale Objektanzeige
     const roomData = project.rooms[activeRoomId];
     let sub = null;
+    let objIcon = null;
 
 if (h.type === "door") {
     const d = roomData.doors[h.index];
@@ -6773,13 +6953,22 @@ if (h.type === "point") {
     sub = niceNames["punkt"];
 }
 
+if (ROOM_OBJECT_HIT_TYPES.has(h.type)) {
+    const ro = roomData?.[ROOM_OBJECT_CATEGORIES[h.type].list]?.[h.index];
+    if (ro) {
+        const rd = roomObjectDef(ro.type);
+        sub = ro.customName || rd?.label || ro.type;
+        objIcon = rd?.icon || null;
+    }
+}
+
 
     if (!sub) {
         object.textContent = "";
         return;
     }
 
-    const icon = iconMap[sub] || iconMap.default;
+    const icon = objIcon || iconMap[sub] || iconMap.default;
     const id = h.index !== undefined ? `#${h.index}` : "";
 
     object.textContent = `${icon} ${sub} ${id}`;
@@ -6856,12 +7045,12 @@ function deleteFloor(floorId) {
         if (!room) return;
 
         // Türen löschen
-        room.doors.forEach(doorId => {
+        if (project.doors) (room.doors || []).forEach(doorId => {
             delete project.doors[doorId];
         });
 
         // Fenster löschen
-        room.windows.forEach(winId => {
+        if (project.windows) (room.windows || []).forEach(winId => {
             delete project.windows[winId];
         });
 
@@ -7536,30 +7725,23 @@ function duplicateFloor(floorId) {
             windows: []
         };
 
-        oldRoom.doors.forEach(doorId => {
-            const oldDoor = project.doors[doorId];
-            if (!oldDoor) return;
-
-            const newDoorId = createId("door");
-            project.doors[newDoorId] = {
-                ...oldDoor,
-                id: newDoorId,
+        // Türen/Fenster liegen eingebettet im Raum (früher wurden sie hier nicht kopiert)
+        resolveRoomEntries(oldRoom.doors, project.doors).forEach(oldDoor => {
+            project.rooms[newRoomId].doors.push({
+                ...structuredClone(oldDoor),
+                id: createId("door"),
                 design: oldDoor.design ? structuredClone(oldDoor.design) : undefined
-            };
-            project.rooms[newRoomId].doors.push(newDoorId);
+            });
         });
 
-        oldRoom.windows.forEach(winId => {
-            const oldWin = project.windows[winId];
-            if (!oldWin) return;
-
-            const newWinId = createId("window");
-            project.windows[newWinId] = {
-                ...oldWin,
-                id: newWinId
-            };
-            project.rooms[newRoomId].windows.push(newWinId);
+        resolveRoomEntries(oldRoom.windows, project.windows).forEach(oldWin => {
+            project.rooms[newRoomId].windows.push({
+                ...structuredClone(oldWin),
+                id: createId("window")
+            });
         });
+
+        Object.assign(project.rooms[newRoomId], cloneRoomObjects(oldRoom, newRoomId));
 
         project.floors[newFloorId].rooms.push(newRoomId);
     });
@@ -7590,12 +7772,12 @@ function deleteFloor(floorId) {
         if (!room) return;
 
         // Türen löschen
-        room.doors.forEach(doorId => {
+        if (project.doors) (room.doors || []).forEach(doorId => {
             delete project.doors[doorId];
         });
 
         // Fenster löschen
-        room.windows.forEach(winId => {
+        if (project.windows) (room.windows || []).forEach(winId => {
             delete project.windows[winId];
         });
 
@@ -7793,15 +7975,16 @@ function duplicateRoom(roomId) {
         floorId: room.floorId,
         points: room.points.map(p => ({ x: p.x, y: p.y })),
         isClosed: room.isClosed,
-        windows: room.windows.map(w => ({
+        windows: resolveRoomEntries(room.windows, project.windows).map(w => ({
             ...structuredClone(w),
             id: createId("window")
         })),
-        doors: room.doors.map(d => ({
+        doors: resolveRoomEntries(room.doors, project.doors).map(d => ({
             ...structuredClone(d),
             id: createId("door"),
             design: d.design ? structuredClone(d.design) : undefined
-        }))
+        })),
+        ...cloneRoomObjects(room, newId)
     };
 
     project.rooms[newId] = newRoom;
@@ -8209,4 +8392,294 @@ document.querySelectorAll(".tool-button").forEach(btn => {
             RoomDesigner.setTool(tool, subtype);
         }
     });
+});
+
+
+
+// ============================================================================
+// Raumobjekte: Methoden des RoomDesigner
+// ============================================================================
+Object.assign(RoomDesigner, {
+
+    getRoomObjectList(hitType) {
+        const name = ROOM_OBJECT_CATEGORIES[hitType]?.list;
+        if (!name) return [];
+        if (!Array.isArray(this[name])) this[name] = [];
+        return this[name];
+    },
+
+    clearRoomObjects() {
+        ROOM_OBJECT_LIST_NAMES.forEach(name => { this[name] = []; });
+        this.draggingObject = null;
+    },
+
+    // Raumdaten -> Editor
+    loadRoomObjects(room) {
+        ROOM_OBJECT_DRAW_ORDER.forEach(hit => {
+            const cat = ROOM_OBJECT_CATEGORIES[hit];
+            const src = Array.isArray(room?.[cat.list]) ? room[cat.list] : [];
+            this[cat.list] = src
+                .filter(o => o && typeof o === "object")
+                .map(o => {
+                    const c = JSON.parse(JSON.stringify(o));
+                    c.x = Number.isFinite(+c.x) ? +c.x : 0;
+                    c.y = Number.isFinite(+c.y) ? +c.y : 0;
+                    if (!c.id) c.id = createId(cat.idPrefix);
+                    return c;
+                });
+        });
+        this.draggingObject = null;
+    },
+
+    // Editor -> Raumdaten
+    saveRoomObjectsTo(room) {
+        ROOM_OBJECT_DRAW_ORDER.forEach(hit => {
+            const cat = ROOM_OBJECT_CATEGORIES[hit];
+            room[cat.list] = this.getRoomObjectList(hit).map(o => {
+                if (!o.id) o.id = createId(cat.idPrefix);
+                o.roomId = activeRoomId;
+                return JSON.parse(JSON.stringify(o));
+            });
+        });
+    },
+
+    // --- Platzierung ------------------------------------------------------
+    beginRoomObjectPlacement(key) {
+        const def = ROOM_OBJECT_CATALOG[key];
+        if (!def) return;
+
+        this.hideContextMenu();
+        this.mode = "objects";
+        this.currentObjectKey = key;
+        this._placingDoor = false;
+        this._placingWindow = false;
+        this._pendingContext = null;
+        this._pendingNewPoint = null;
+
+        window.hit = null;
+        window.placeMode = def.cat;       // "furniture" | "device" | "smart" | "garden"
+        window.placeSubtype = def.type;
+        updateEditorTitle();
+        this.render();
+    },
+
+    cancelRoomObjectPlacement() {
+        if (this.mode === "objects") this.mode = "points";
+        this.currentObjectKey = null;
+        window.placeMode = null;
+        window.placeSubtype = null;
+        document.querySelectorAll(".item.active").forEach(i => i.classList.remove("active"));
+        updateEditorTitle();
+    },
+
+    placeRoomObjectAt(wx, wy) {
+        const def = ROOM_OBJECT_CATALOG[this.currentObjectKey];
+        if (!def || !activeRoomId) {
+            this.cancelRoomObjectPlacement();
+            return;
+        }
+
+        let x = wx, y = wy;
+        if (this.snapEnabled) { x = this.snap(x); y = this.snap(y); }
+
+        // Gartenelemente dürfen außerhalb des Hauses stehen, alles andere nur im geschlossenen Raum.
+        if (def.cat !== "garden") {
+            if (!this.isClosed) {
+                alert("Bitte zuerst den Raum schließen, bevor Objekte platziert werden.");
+                return;
+            }
+            if (!this.isPointInsideRoom(x, y)) {
+                alert("Objekte müssen innerhalb des Raumes platziert werden.");
+                return;
+            }
+        }
+
+        const obj = createRoomObject(this.currentObjectKey, x, y, activeRoomId);
+        const list = this.getRoomObjectList(def.cat);
+        list.push(obj);
+
+        this.cancelRoomObjectPlacement();      // wie Türen/Fenster: Platzierung endet nach einem Objekt
+        window.hit = { type: def.cat, index: list.length - 1 };
+
+        this.render();
+        this.saveRoom(activeRoomId);
+        updateEditorTitle();
+    },
+
+    // --- Auswahl / Bewegen / Größe -----------------------------------------
+    getRoomObjectAt(wx, wy) {
+        for (let k = ROOM_OBJECT_DRAW_ORDER.length - 1; k >= 0; k--) {
+            const hit = ROOM_OBJECT_DRAW_ORDER[k];
+            const list = this.getRoomObjectList(hit);
+            for (let i = list.length - 1; i >= 0; i--) {
+                const o = list[i];
+                if (!Number.isFinite(o.x) || !Number.isFinite(o.y)) continue;
+                const a = -((o.rotation || 0) * Math.PI / 180);
+                const dx = wx - o.x, dy = wy - o.y;
+                const lx = dx * Math.cos(a) - dy * Math.sin(a);
+                const ly = dx * Math.sin(a) + dy * Math.cos(a);
+                const hw = Math.max(o.width || 24, 14) / 2;
+                const hh = Math.max(o.height || 24, 14) / 2;
+                if (Math.abs(lx) <= hw && Math.abs(ly) <= hh) return { type: hit, index: i };
+            }
+        }
+        return null;
+    },
+
+    moveRoomObjectTo(wx, wy) {
+        const d = this.draggingObject;
+        if (!d) return;
+        const o = this.getRoomObjectList(d.type)[d.index];
+        if (!o) return;
+
+        let x = wx + d.offX, y = wy + d.offY;
+        if (this.snapEnabled) { x = this.snap(x); y = this.snap(y); }
+
+        // Innerhalb des Raumes bleiben (Garten ausgenommen)
+        if (d.type !== "garden" && this.isClosed && !this.isPointInsideRoom(x, y)) return;
+
+        o.x = x;
+        o.y = y;
+    },
+
+    scaleRoomObject(o, factor) {
+        const w = clampRoomObjectSize((o.width || 24) * factor);
+        const h = clampRoomObjectSize((o.height || 24) * factor);
+        o.width = Math.round(w * 10) / 10;
+        o.height = Math.round(h * 10) / 10;
+        this.render();
+    },
+
+    // --- Zeichnen -------------------------------------------------------------
+    drawRoomObjects() {
+        const ctx = this.ctx;
+        if (!ctx) return;
+
+        const sel = (window.hit && ROOM_OBJECT_HIT_TYPES.has(window.hit.type)) ? window.hit : null;
+        const findById = id => {
+            for (const hit of ROOM_OBJECT_DRAW_ORDER) {
+                const f = this.getRoomObjectList(hit).find(o => o.id === id);
+                if (f) return f;
+            }
+            return null;
+        };
+
+        ROOM_OBJECT_DRAW_ORDER.forEach(hit => {
+            this.getRoomObjectList(hit).forEach((o, index) => {
+                if (!Number.isFinite(o.x) || !Number.isFinite(o.y)) return;
+
+                const def = roomObjectDef(o.type);
+                const w = o.width || def?.w || 24;
+                const h = o.height || def?.h || 24;
+                const rot = (o.rotation || 0) * Math.PI / 180;
+                const selected = !!sel && sel.type === hit && sel.index === index;
+
+                // Verknüpfung eines Smart-Containers mit einem Raumobjekt
+                if (hit === "smart" && o.linkedObjectId) {
+                    const target = findById(o.linkedObjectId);
+                    if (target) {
+                        ctx.save();
+                        ctx.setLineDash([4, 4]);
+                        ctx.strokeStyle = "rgba(240,198,110,0.9)";
+                        ctx.lineWidth = 1.5;
+                        ctx.beginPath();
+                        ctx.moveTo(o.x, o.y);
+                        ctx.lineTo(target.x, target.y);
+                        ctx.stroke();
+                        ctx.restore();
+                    }
+                }
+
+                // Körper
+                ctx.save();
+                ctx.translate(o.x, o.y);
+                ctx.rotate(rot);
+                ctx.beginPath();
+                if (def?.shape === "circle") {
+                    ctx.ellipse(0, 0, w / 2, h / 2, 0, 0, Math.PI * 2);
+                } else {
+                    const r = Math.min(4, w / 4, h / 4);
+                    ctx.moveTo(-w / 2 + r, -h / 2);
+                    ctx.arcTo(w / 2, -h / 2, w / 2, h / 2, r);
+                    ctx.arcTo(w / 2, h / 2, -w / 2, h / 2, r);
+                    ctx.arcTo(-w / 2, h / 2, -w / 2, -h / 2, r);
+                    ctx.arcTo(-w / 2, -h / 2, w / 2, -h / 2, r);
+                    ctx.closePath();
+                }
+                ctx.globalAlpha = 0.38;
+                ctx.fillStyle = o.color || def?.color || "#999999";
+                ctx.fill();
+                ctx.globalAlpha = 1;
+                ctx.lineWidth = selected ? 2.5 : 1.5;
+                ctx.strokeStyle = selected ? "#66aaff" : "rgba(255,255,255,0.85)";
+                if (def?.dashed) ctx.setLineDash([4, 3]);
+                ctx.stroke();
+                ctx.restore();
+
+                // Symbol (immer aufrecht)
+                ctx.save();
+                ctx.translate(o.x, o.y);
+                const fs = Math.max(10, Math.min(26, Math.min(w, h) * 0.7));
+                ctx.font = fs + "px 'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillStyle = "#ffffff";
+                ctx.fillText(def?.icon || "❖", 0, 1);
+
+                // Name nur bei Auswahl
+                if (selected) {
+                    ctx.font = "12px sans-serif";
+                    ctx.fillStyle = "#ffffff";
+                    ctx.fillText(o.customName || def?.label || o.type || "", 0, Math.max(w, h) / 2 + 12);
+                }
+                ctx.restore();
+            });
+        });
+    }
+});
+
+function clampRoomObjectSize(v) {
+    return Math.max(8, Math.min(600, v));
+}
+
+// Falls diese Methoden im bisherigen Code fehlten (wurden an mehreren Stellen aufgerufen):
+if (typeof RoomDesigner.clearCanvas !== "function") {
+    RoomDesigner.clearCanvas = function () {
+        this.points = [];
+        this.walls = [];
+        this.doors = [];
+        this.windows = [];
+        this.clearRoomObjects();
+        this.isClosed = false;
+        this.selectedPoint = null;
+        this.isDragging = false;
+        window.hit = null;
+        this.render();
+    };
+}
+if (typeof RoomDesigner.clear !== "function") {
+    RoomDesigner.clear = function () { this.clearCanvas(); };
+}
+
+// ------------------------------------------------------------
+// Sidebar "Elemente & Werkzeuge": Möbel, Elektrogeräte, Smart-Container, Garten
+// (data-type="furniture_sofa" usw. in index.html)
+// ------------------------------------------------------------
+document.querySelectorAll(".item[data-type]").forEach(item => {
+    const key = item.getAttribute("data-type");
+    if (!ROOM_OBJECT_CATALOG[key]) return;
+
+    item.addEventListener("click", () => {
+        document.querySelectorAll(".item").forEach(i => i.classList.remove("active"));
+        item.classList.add("active");
+        RoomDesigner.setTool("object", key);
+    });
+});
+
+// Escape bricht eine begonnene Platzierung ab
+document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && RoomDesigner.mode === "objects") {
+        RoomDesigner.cancelRoomObjectPlacement();
+        RoomDesigner.render();
+    }
 });
