@@ -331,7 +331,9 @@
         const addMarker = (m, kind, roomHint) => {
             if (!isObj(m)) return;
             const id = sid(m.id) || sid(m.deviceId);
-            const roomId = sid(m.roomId) || roomHint;
+            // Der Raum, in dem der Container gespeichert ist, hat Vorrang vor einem evtl. veralteten m.roomId
+            // (z. B. nach "Projekt kopieren", wo sich die Raum-IDs ändern).
+            const roomId = roomHint || sid(m.roomId);
             const x = num(m.x), y = num(m.y);
             if (!id || seen[id] || !model.byRoom[roomId] || !Number.isFinite(x) || !Number.isFinite(y)) return;
             seen[id] = true;
@@ -361,7 +363,7 @@
     // View
     // ------------------------------------------------------------------
     const View = {
-        version: '1.1',
+        version: '1.2',
 
         // öffentlicher Zustand
         activeFloor: null,
