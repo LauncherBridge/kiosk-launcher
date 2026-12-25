@@ -14,6 +14,8 @@
  *
  * Zustände (Anzeige):
  *   - Türen und Fenster: isOpen (fehlt der Wert: geschlossen)
+ *   - Fenster: hinge ("start"/"end" = Anschlagseite bzw. Schieberichtung) und side (1/-1 = Öffnungsrichtung),
+ *     gleiche Rechenregel wie bei Türen; fehlen die Werte: Anschlag "start", Öffnung zum Rauminneren
  *   - Elektrogeräte (inkl. Lampen): state.on, optional state.brightness (0-100) -> leuchtender Schein
  *   - Diese Werte stellt der Editor von Hand ein und speichert sie im Projekt.
  *   - Live-Zustände (z. B. von Shelly-Sensoren) kommen über window.SmartHomeLiveState und überlagern die gespeicherten
@@ -142,6 +144,19 @@
         };
     })();
     if (!global.SmartHomeLiveState) global.SmartHomeLiveState = LiveState;
+
+    // Fenster: Anschlagseite (hinge) und Öffnungsrichtung (side), gleiche Rechenregel wie im Editor.
+    // Liefert Einheitsvektoren: n = vom Anschlag zur freien Seite, o = Öffnungsrichtung, s = Vorzeichen.
+    // nI = Normale zum Rauminneren (nur für Fenster ohne gespeicherte Werte: Standard = zum Rauminneren)
+    function windowOpening(it, tx, ty, nI) {
+        const endH = it.hinge === 'end';
+        const n = endH ? { x: -tx, y: -ty } : { x: tx, y: ty };
+        const p = { x: -n.y, y: n.x };
+        let s = 1;
+        if (it.side === 1 || it.side === -1) s = it.side;
+        else if (nI && (nI.x * p.x + nI.y * p.y) < 0) s = -1;
+        return { endH: endH, n: n, p: p, s: s, o: { x: p.x * s, y: p.y * s } };
+    }
 
     function palette() {
         const c = (global.SmartHomeTheme && global.SmartHomeTheme.colors) || {};
@@ -450,7 +465,7 @@
     // View
     // ------------------------------------------------------------------
     const View = {
-        version: '1.3',
+        version: '1.4',
 
         // öffentlicher Zustand
         activeFloor: null,
@@ -735,7 +750,7 @@
                 c.globalAlpha = 1;
             });
 
-            // 3) Fenster (je Typ und Zustand)
+            // 3) Fenster (je Typ, Zustand, Anschlag und Öffnungsrichtung)
             rooms.forEach(r => {
                 c.globalAlpha = hasActive && r.id !== this.activeRoom ? 0.45 : 1;
                 r.windows.forEach(wd => this._drawWindow(c, S, cam.k, wd, wallW, r));
@@ -848,8 +863,12 @@
             }
         },
 
-        // Fenster je Typ und Zustand. Geschlossen = blau; offen = orange: Flügel schwingen nach innen, Kippfenster gekippt,
-        // Schiebefenster auseinandergeschoben. Rolladen als gestrichelte Linie außen.
+        // Fenster je Typ, Zustand, Anschlag und Öffnungsrichtung (gleiche Regeln wie im Editor).
+        // Geschlossen = blau, Öffnungsrichtung nur blass angedeutet; offen = orange.
+        //   Fenster / Rund: Drehflügel am Anschlag (hinge), schwingt zur Seite o
+        //   Doppelfenster: beide Flügel schwingen zur Seite o;  Kippfenster: kippt zur Seite o
+        //   Schiebefenster: beweglicher Flügel schiebt zum Ende hinge, Laufschiene = Seite o;  Dachfenster: Klappe zur Seite o
+        // Rolladen als gestrichelte Linie außen.
         _drawWindow(c, S, k, wd, wallW, room) {
             const it = wd.item, type = sid(it.type);
             const open = LiveState.isOpen(it);
@@ -857,55 +876,81 @@
             const A = S(wd.cx - wd.tx * hw, wd.cy - wd.ty * hw), B = S(wd.cx + wd.tx * hw, wd.cy + wd.ty * hw);
             const C = S(wd.cx, wd.cy);
 
-            // Normale in Richtung Rauminneres (Bildschirmkoordinaten)
-            let nx = -wd.ty, ny = wd.tx;
-            if (room.closed && room.pts.length >= 3 && !pointInPoly(wd.cx + nx * 8, wd.cy + ny * 8, room.pts)) { nx = -nx; ny = -ny; }
+            // Normale in Richtung Rauminneres
+            let nxI = -wd.ty, nyI = wd.tx;
+            if (room.closed && room.pts.length >= 3 && !pointInPoly(wd.cx + nxI * 8, wd.cy + nyI * 8, room.pts)) { nxI = -nxI; nyI = -nyI; }
+            const g = windowOpening(it, wd.tx, wd.ty, { x: nxI, y: nyI });
+            const n = g.n, o = g.o;
+            const H = g.endH ? B : A;
+            const L = hw * 2 * k;                                   // Fensterbreite in Bildschirmpixeln
 
             const COL = open ? OPEN_COLOR : WINDOW_BLUE;
-            const line = (a, b, lw, color) => {
-                c.strokeStyle = color || COL; c.lineWidth = lw;
-                c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke();
+            const at = (P, v, d) => [P[0] + v.x * d, P[1] + v.y * d];
+            const line = (P, Q, lw, color, alpha, dash) => {
+                c.save(); c.strokeStyle = color || COL; c.lineWidth = lw; c.lineCap = 'butt';
+                if (alpha !== undefined) c.globalAlpha *= alpha;
+                if (dash) c.setLineDash(dash);
+                c.beginPath(); c.moveTo(P[0], P[1]); c.lineTo(Q[0], Q[1]); c.stroke(); c.restore();
             };
-            const off = (p, d) => [p[0] + nx * d, p[1] + ny * d];
-            const lerp = f => [A[0] + (B[0] - A[0]) * f, A[1] + (B[1] - A[1]) * f];
+            const arc = (P, r, from, to, alpha) => {
+                const a0 = Math.atan2(from.y, from.x), a1 = Math.atan2(to.y, to.x);
+                const dA = Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
+                c.save(); c.strokeStyle = COL; c.lineWidth = 1; c.globalAlpha *= alpha;
+                c.beginPath(); c.arc(P[0], P[1], r, a0, a1, dA < 0); c.stroke(); c.restore();
+            };
+            const dot = P => { c.save(); c.fillStyle = COL; c.globalAlpha *= 0.9; c.beginPath(); c.arc(P[0], P[1], Math.max(2, wallW * 0.5), 0, Math.PI * 2); c.fill(); c.restore(); };
             const thin = Math.max(1.2, wallW * 0.3);
             const sash = Math.max(2, wallW * 0.6);
+            const FAINT = 0.32, DASH = [4, 3];
 
             c.save();
-            c.lineCap = 'butt';
             if (type === 'fenster_doppelt') {
+                const wing = L / 2;
                 if (open) {
-                    c.save(); c.globalAlpha *= 0.6; line(A, B, thin); c.restore();
-                    const L = hw * k;                                   // beide Flügel schwingen nach innen
-                    line(A, off(A, L), sash); line(B, off(B, L), sash);
+                    line(A, B, thin, COL, 0.6);
+                    line(A, at(A, o, wing), sash); line(B, at(B, o, wing), sash);
                 } else {
                     const d = Math.max(1.5, wallW * 0.35);
-                    line(off(A, d), off(B, d), Math.max(1.5, wallW * 0.5));
-                    line(off(A, -d), off(B, -d), Math.max(1.5, wallW * 0.5));
-                    line(off(C, d * 1.6), off(C, -d * 1.6), 1.5);
+                    line(at(A, g.p, d), at(B, g.p, d), Math.max(1.5, wallW * 0.5));
+                    line(at(A, g.p, -d), at(B, g.p, -d), Math.max(1.5, wallW * 0.5));
+                    line(at(C, g.p, d * 1.6), at(C, g.p, -d * 1.6), 1.5);
+                    line(A, at(A, o, wing), 1.2, COL, FAINT, DASH); line(B, at(B, o, wing), 1.2, COL, FAINT, DASH);
                 }
             } else if (type === 'fenster_kipp') {
                 line(A, B, wallW + 1);
-                const tip = off(C, open ? Math.max(12, 22 * k) : Math.max(6, 12 * k));
-                c.save(); c.globalAlpha *= open ? 1 : 0.9;
-                line(A, tip, open ? 1.8 : 1.3); line(B, tip, open ? 1.8 : 1.3);
-                c.restore();
+                const apex = at(C, o, open ? Math.max(12, 22 * k) : Math.max(6, 12 * k));
+                line(A, apex, open ? 1.8 : 1.3, COL, open ? 1 : 0.9);
+                line(B, apex, open ? 1.8 : 1.3, COL, open ? 1 : 0.9);
             } else if (type === 'fenster_schiebe') {
-                const d = Math.max(1.5, wallW * 0.5);
-                const cutA = open ? 0.45 : 0.6, cutB = open ? 0.55 : 0.4;   // offen: Flügel auseinandergeschoben
-                line(off(lerp(0), -d), off(lerp(cutA), -d), Math.max(2, wallW * 0.6));
-                line(off(lerp(cutB), d), off(lerp(1), d), Math.max(2, wallW * 0.6));
+                const ov = 0.08 * L, lane = Math.max(1.5, wallW * 0.5);
+                const P = s => at(H, n, s);
+                const lw = Math.max(2, wallW * 0.6);
+                line(at(P(0), o, -lane), at(P(L / 2 + ov), o, -lane), lw);                 // fester Flügel am Anschlag-Ende
+                if (open) {
+                    line(at(P(0), o, lane), at(P(L / 2 + ov), o, lane), lw);               // beweglicher Flügel über dem festen
+                } else {
+                    line(at(P(L / 2 - ov), o, lane), at(P(L), o, lane), lw);               // beweglicher Flügel schließt die freie Hälfte
+                    const a0 = at(P(L * 0.78), o, lane + 7), a1 = at(P(L * 0.3), o, lane + 7);
+                    line(a0, a1, 1.2, COL, 0.45);                                           // Pfeil: Schieberichtung (blass)
+                    const d = { x: -n.x, y: -n.y };
+                    [-1, 1].forEach(sg => {
+                        const cs = Math.cos(0.5 * sg), sn = Math.sin(0.5 * sg);
+                        line(a1, [a1[0] - (d.x * cs - d.y * sn) * 5, a1[1] - (d.x * sn + d.y * cs) * 5], 1.2, COL, 0.45);
+                    });
+                }
             } else if (type === 'fenster_rund') {
                 const r = Math.max(4, hw * k);
-                c.strokeStyle = COL; c.lineWidth = Math.max(2, wallW * 0.7);
+                c.save(); c.strokeStyle = COL; c.lineWidth = Math.max(2, wallW * 0.7);
                 c.beginPath(); c.arc(C[0], C[1], r, 0, Math.PI * 2); c.stroke();
-                c.save(); c.lineWidth = 1; c.globalAlpha *= 0.6;
+                c.lineWidth = 1; c.globalAlpha *= 0.6;
                 c.beginPath(); c.arc(C[0], C[1], Math.max(2, r - 4), 0, Math.PI * 2); c.stroke();
                 c.restore();
-                if (open) line(C, off(C, r * 0.9), sash);                 // aufgeschwenkter Flügel
+                const tip = at(H, o, L);
+                if (open) line(H, tip, sash);
+                else { line(H, tip, 1.2, COL, FAINT, DASH); dot(H); }
             } else if (type === 'dachfenster') {
                 const dep = Math.max(8, 14 * k);
-                const P3 = off(B, dep), P4 = off(A, dep);
+                const P3 = at(B, o, dep), P4 = at(A, o, dep);
                 c.strokeStyle = COL; c.lineWidth = 2;
                 c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(B[0], B[1]); c.lineTo(P3[0], P3[1]); c.lineTo(P4[0], P4[1]); c.closePath();
                 if (open) { c.save(); c.globalAlpha *= 0.28; c.fillStyle = COL; c.fill(); c.restore(); }
@@ -913,24 +958,25 @@
                 c.save(); c.lineWidth = 1; c.globalAlpha *= 0.7;
                 c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(P3[0], P3[1]); c.moveTo(B[0], B[1]); c.lineTo(P4[0], P4[1]); c.stroke();
                 c.restore();
-            } else if (open) {
-                c.save(); c.globalAlpha *= 0.6; line(A, B, thin); c.restore();   // Rahmen
-                const L = hw * 2 * k;
-                line(A, off(A, L), sash);                                          // Flügel schwingt nach innen
-                const a0 = Math.atan2(B[1] - A[1], B[0] - A[0]), a1 = Math.atan2(ny, nx);
-                const dA = Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
-                c.save(); c.strokeStyle = COL; c.globalAlpha *= 0.5; c.lineWidth = 1;
-                c.beginPath(); c.arc(A[0], A[1], L, a0, a1, dA < 0); c.stroke();
-                c.restore();
             } else {
-                line(A, B, wallW + 1);
-                line(A, B, Math.max(1, wallW / 3), '#d6ebff');
+                // Drehflügel (Fenster)
+                const tip = at(H, o, L);
+                if (open) {
+                    line(A, B, thin, COL, 0.6);
+                    line(H, tip, sash);
+                    arc(H, L, n, o, 0.5);
+                } else {
+                    line(A, B, wallW + 1);
+                    line(A, B, Math.max(1, wallW / 3), '#d6ebff');
+                    line(H, tip, 1.2, COL, FAINT, DASH);                                     // Öffnungsrichtung nur angedeutet
+                    arc(H, L, n, o, FAINT);
+                    dot(H);                                                                  // Anschlagseite
+                }
             }
 
             if (it.hasRolladen) {
-                c.setLineDash([5, 3]);
-                line(off(A, -Math.max(6, 8 * k)), off(B, -Math.max(6, 8 * k)), 2.5, '#d9a066');
-                c.setLineDash([]);
+                const d = Math.max(6, 8 * k);
+                line([A[0] - nxI * d, A[1] - nyI * d], [B[0] - nxI * d, B[1] - nyI * d], 2.5, '#d9a066', undefined, [5, 3]);
             }
             c.restore();
         },
@@ -1269,7 +1315,7 @@
             // aktuelle Zustände (nur wenn etwas an/offen ist)
             const st = roomStates(room), parts = [];
             if (st.devicesOn) parts.push(st.devicesOn + ' ' + (st.devicesOn === 1 ? 'Gerät' : 'Geräte') + ' an');
-            if (st.windowsOpen) parts.push(st.windowsOpen + ' ' + (st.windowsOpen === 1 ? 'Fenster' : 'Fenster') + ' offen');
+            if (st.windowsOpen) parts.push(st.windowsOpen + ' Fenster offen');
             if (st.doorsOpen) parts.push(st.doorsOpen + ' ' + (st.doorsOpen === 1 ? 'Tür' : 'Türen') + ' offen');
             if (parts.length) info += ' · ' + parts.join(', ');
             bar.appendChild(make('span', 'shv-info', info));
