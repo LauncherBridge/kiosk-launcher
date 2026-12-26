@@ -51,7 +51,9 @@ window.SmartHomeModule = {
         const viewCanvas = document.getElementById("smarthome-canvas");
         const editorCanvas = document.getElementById("roomdesigner");
 
-        if (!viewCanvas || !editorCanvas) {
+        // Die Kiosk-Seite enthält nur die Ansicht (#smarthome-canvas) und keinen Editor-Canvas (#roomdesigner):
+        // im Modus "view" wird nur die Ansicht gebraucht, der Editor-Canvas nur im Modus "editor".
+        if (!viewCanvas || (mode === "editor" && !editorCanvas)) {
             console.error("SmartHomeModule: Canvas elements missing");
             return;
         }
@@ -59,7 +61,7 @@ window.SmartHomeModule = {
         if (mode === "view") {
             // SmartHomeView aktivieren
             viewCanvas.style.display = "block";
-            editorCanvas.style.display = "none";
+            if (editorCanvas) editorCanvas.style.display = "none";
 
             this._startView();
         }
