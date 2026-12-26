@@ -1,0 +1,1438 @@
+/* ============================================================================
+ * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.0)
+ *
+ * Einbindung: genau EINE Zeile in index.html, NACH smarthome.3d.js und smarthome.help.js:
+ *     <script src="smarthome.designer.js"></script>
+ * Es werden keine bestehenden Dateien verändert; das Modul hängt sich zur Laufzeit ein und ersetzt den alten Tür-Designer.
+ *
+ * Idee: EIN Stilmodell für alles. Editor (2D), SmartHome-Ansicht und 3D lesen dieselben Stile.
+ *   Was gestalte ich?  Boden · Wände · Türen · Fenster · Möbel · Geräte/Lampen · Smart-Container · Garten
+ *   Wo soll es gelten? Nur dieses Element · dieser Raum · diese Etage · ganzes Projekt  (gleiche Art oder alle der Kategorie)
+ *   Vorrang (stark → schwach): Element › Raum › Etage › Projekt › Standard  –  innerhalb einer Ebene schlägt "Art" die "Kategorie".
+ *
+ * Datenmodell (alles im Projekt-JSON, alte Projekte laden unverändert; ohne Stile sieht alles aus wie vorher):
+ *   project.style = { scene:{bg,gridColor,gridAlpha,view}, defaults:{ "door":{…}, "door:zimmertuer":{…}, "wall":{…} … }, preset, mig }
+ *   floor.style   = { defaults:{ … } }
+ *   room.style    = { defaults:{ … }, walls:[{i,m:[x,y],s:{…}}], wn }       (walls = Überschreibungen einzelner Wände)
+ *   element.style = { … }                                                   (Türen, Fenster, Möbel, Geräte, Smart, Garten)
+ *   Nur gesetzte Werte werden gespeichert (dünn). "Zurücksetzen" entfernt den Wert, dann gilt wieder die nächste Ebene.
+ *
+ * Eigenschaften je Kategorie
+ *   floor    color, alpha, pattern, patternColor, patternAlpha, patternScale, noise
+ *   wall     color, width, alpha, dash, cap, glow, glowColor
+ *   door     blatt.* schwelle.* arc.* hinge.*  (color, strokeWidth, blatt: effect, effectStrength, effectColor)   ← wie der alte Designer
+ *   window   closedColor, openColor, lineScale
+ *   objekte  color, alpha, outlineColor
+ *
+ * API: SmartHomeDesigner.open()/close()/toggle()/isOpen()/version · SmartHomeStyle.resolve(…) · SmartHomeDesigner.export()/import()
+ * ========================================================================== */
+(function (global) {
+    'use strict';
+    if (global.SmartHomeDesigner) return;
+
+    const VERSION = '1.0';
+    const doc = global.document;
+    const $ = id => doc.getElementById(id);
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const clone = o => (o === undefined ? undefined : JSON.parse(JSON.stringify(o)));
+    const isObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
+    const safe = (fn, fb) => { try { const v = fn(); return v === undefined ? fb : v; } catch (e) { return fb; } };
+    const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const keysOf = o => (isObj(o) ? Object.keys(o) : []);
+    const LOG = [];
+    const note = (k, m) => { LOG.push(k + ': ' + String(m).slice(0, 200)); if (LOG.length > 20) LOG.shift(); };
+
+    // ------------------------------------------------------------------
+    // Farben
+    // ------------------------------------------------------------------
+    function parseColor(s) {
+        if (typeof s !== 'string') return null;
+        s = s.trim().toLowerCase();
+        let m = /^#([0-9a-f]{3})$/.exec(s);
+        if (m) { const t = m[1]; return [parseInt(t[0] + t[0], 16), parseInt(t[1] + t[1], 16), parseInt(t[2] + t[2], 16), 1]; }
+        m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/.exec(s);
+        if (m) { const n = parseInt(m[1], 16); return [n >> 16 & 255, n >> 8 & 255, n & 255, m[2] ? parseInt(m[2], 16) / 255 : 1]; }
+        m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+%?))?\s*\)$/.exec(s);
+        if (m) { let a = 1; if (m[4] !== undefined) a = m[4].slice(-1) === '%' ? parseFloat(m[4]) / 100 : parseFloat(m[4]); return [+m[1], +m[2], +m[3], a]; }
+        return null;
+    }
+    const hex2 = n => ('0' + clamp(Math.round(n), 0, 255).toString(16)).slice(-2);
+    const hex6 = s => { const c = parseColor(s); return c ? '#' + hex2(c[0]) + hex2(c[1]) + hex2(c[2]) : null; };
+    const rgbaOf = (s, a) => { const c = parseColor(s) || [255, 255, 255, 1]; return 'rgba(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' + Math.round(c[2]) + ',' + (a === undefined ? c[3] : a) + ')'; };
+
+    // ------------------------------------------------------------------
+    // Kategorien
+    // ------------------------------------------------------------------
+    const KINDS = [
+        { k: 'floor', label: 'Boden', plural: 'Böden', icon: '▦' },
+        { k: 'wall', label: 'Wand', plural: 'Wände', icon: '▭' },
+        { k: 'door', label: 'Tür', plural: 'Türen', icon: '🚪' },
+        { k: 'window', label: 'Fenster', plural: 'Fenster', icon: '🪟' },
+        { k: 'furniture', label: 'Möbel', plural: 'Möbel', icon: '🛋️' },
+        { k: 'device', label: 'Gerät / Lampe', plural: 'Geräte & Lampen', icon: '💡' },
+        { k: 'smart', label: 'Smart-Container', plural: 'Smart-Container', icon: '📦' },
+        { k: 'garden', label: 'Garten', plural: 'Gartenelemente', icon: '🌿' }
+    ];
+    const kindInfo = k => KINDS.find(x => x.k === k) || KINDS[0];
+    const OBJ_KINDS = ['furniture', 'device', 'smart', 'garden'];
+    const LIST_OF = { furniture: 'furniture', device: 'devices', smart: 'smartContainers', garden: 'garden' };
+    const isObjKind = k => OBJ_KINDS.indexOf(k) >= 0;
+    const LEVEL_NO = { project: 1, floor: 2, room: 3, element: 4 };
+    const LEVEL_LABEL = { project: 'Projekt', floor: 'Etage', room: 'Raum', element: 'Element', default: 'Standard' };
+
+    const TYPE_LABELS = {
+        zimmertuer: 'Zimmertür', haustuer: 'Haustür', terrassentuer: 'Terrassentür', falttuer: 'Falttür', schiebetuer: 'Schiebetür', garagentor: 'Garagentor', gartentor: 'Gartentor', durchgang: 'Offener Durchgang', dachluke: 'Dachluke',
+        fenster: 'Fenster', fenster_doppelt: 'Doppelfenster', fenster_kipp: 'Kippfenster', fenster_schiebe: 'Schiebefenster', fenster_rund: 'Rundes Fenster', dachfenster: 'Dachfenster'
+    };
+    function typeLabel(kind, type) {
+        if (!type) return kindInfo(kind).label;
+        if (TYPE_LABELS[type]) return TYPE_LABELS[type];
+        const od = safe(() => (typeof roomObjectDef === 'function') ? roomObjectDef(type) : null, null);
+        return (od && od.label) || String(type).replace(/_/g, ' ');
+    }
+
+    // ------------------------------------------------------------------
+    // Eigenschaften (Schema) und Standardwerte
+    // ------------------------------------------------------------------
+    const DOOR_FALLBACK = { blatt: { color: '#ffffff', strokeWidth: 4, effect: 'none', effectStrength: 0, effectColor: '#ffffff' }, schwelle: { color: '#cccccc', strokeWidth: 2 }, arc: { color: '#ffffff', strokeWidth: 2 }, hinge: { color: '#ffffff', strokeWidth: 2 } };
+    const DOOR_COMPS = ['blatt', 'schwelle', 'arc', 'hinge'];
+    const DOOR_COMP_LABEL = { blatt: 'Türblatt', schwelle: 'Schwelle', arc: 'Öffnungsbogen', hinge: 'Scharnier' };
+    const doorComponents = type => safe(() => global.getDoorComponents({ type: type }), DOOR_COMPS).filter(c => DOOR_COMPS.indexOf(c) >= 0);
+
+    function flatDoor(design) {
+        const o = {};
+        DOOR_COMPS.forEach(c => { if (design && isObj(design[c])) Object.keys(design[c]).forEach(k => { o[c + '.' + k] = design[c][k]; }); });
+        return o;
+    }
+    function unflatDoor(flat, legacy) {
+        const d = {};
+        Object.keys(flat).forEach(k => { const i = k.indexOf('.'); if (i < 0) return; const c = k.slice(0, i), p = k.slice(i + 1); (d[c] = d[c] || {})[p] = flat[k]; });
+        if (legacy) { if (legacy.viewModes) d.viewModes = legacy.viewModes; if (legacy.scope) d.scope = legacy.scope; }
+        return d;
+    }
+    const DEF_CACHE = {};
+    function defaultsFor(kind, type) {
+        const ck = kind + ':' + (kind === 'door' ? type || '' : '');
+        if (DEF_CACHE[ck]) return DEF_CACHE[ck];
+        let d;
+        switch (kind) {
+            case 'floor': d = { color: '#787878', alpha: 10, pattern: 'none', patternColor: '#ffffff', patternAlpha: 14, patternScale: 100, noise: true }; break;
+            case 'wall': d = { color: '#ffffff', width: 4, alpha: 100, dash: 'solid', cap: 'butt', glow: 0, glowColor: '#ff5a5a' }; break;
+            case 'door': d = flatDoor(safe(() => global.createDoorDesign(type), null) || DOOR_FALLBACK); break;
+            case 'window': d = { closedColor: '#4aa3ff', openColor: '#ffa94d', lineScale: 100 }; break;
+            default: d = { color: null, alpha: 100, outlineColor: null };
+        }
+        DEF_CACHE[ck] = d;
+        return d;
+    }
+
+    const OPT = {
+        pattern: [['none', 'Kein Muster'], ['dots', 'Punkte'], ['grid', 'Gitter'], ['hatch', 'Schraffur'], ['planks', 'Dielen'], ['tiles', 'Fliesen'], ['checker', 'Schachbrett']],
+        dash: [['solid', 'Durchgezogen'], ['dashed', 'Gestrichelt'], ['dotted', 'Gepunktet'], ['dashdot', 'Strich-Punkt']],
+        cap: [['butt', 'Gerade'], ['round', 'Rund'], ['square', 'Eckig']],
+        effect: [['none', 'Keiner'], ['shadow', 'Schatten'], ['glow', 'Leuchten'], ['outline', 'Umrandung'], ['blur', 'Weichzeichnen']]
+    };
+
+    // Schema: Gruppen → Zeilen. type: color | range | select | seg | toggle ; nullable: "Original" erlaubt; showIf: Sichtbarkeitsregel
+    function schemaFor(kind, type) {
+        switch (kind) {
+            case 'floor': return [
+                { g: 'Fläche', items: [{ k: 'color', t: 'color', l: 'Bodenfarbe' }, { k: 'alpha', t: 'range', l: 'Deckkraft', min: 0, max: 100, unit: '%' }] },
+                { g: 'Muster', items: [{ k: 'pattern', t: 'select', l: 'Muster', opt: OPT.pattern },
+                    { k: 'patternColor', t: 'color', l: 'Musterfarbe', showIf: p => p.pattern !== 'none' }, { k: 'patternAlpha', t: 'range', l: 'Musterstärke', min: 0, max: 100, unit: '%', showIf: p => p.pattern !== 'none' },
+                    { k: 'patternScale', t: 'range', l: 'Mustergröße', min: 30, max: 300, unit: '%', showIf: p => p.pattern !== 'none' }] },
+                { g: 'Oberfläche', items: [{ k: 'noise', t: 'toggle', l: 'Körnung (feines Rauschen)' }] }];
+            case 'wall': return [
+                { g: 'Linie', items: [{ k: 'color', t: 'color', l: 'Wandfarbe' }, { k: 'width', t: 'range', l: 'Stärke', min: 1, max: 24, unit: ' px' }, { k: 'alpha', t: 'range', l: 'Deckkraft', min: 10, max: 100, unit: '%' },
+                    { k: 'dash', t: 'select', l: 'Linienart', opt: OPT.dash }, { k: 'cap', t: 'seg', l: 'Enden', opt: OPT.cap }] },
+                { g: 'Leuchteffekt', items: [{ k: 'glow', t: 'range', l: 'Leuchten', min: 0, max: 100, unit: '%' }, { k: 'glowColor', t: 'color', l: 'Leuchtfarbe', showIf: p => p.glow > 0 }] }];
+            case 'door': return doorComponents(type).map(c => ({ g: DOOR_COMP_LABEL[c], items: [{ k: c + '.color', t: 'color', l: 'Farbe' }, { k: c + '.strokeWidth', t: 'range', l: 'Strichstärke', min: 1, max: 20, unit: ' px' }].concat(c === 'blatt' ? [
+                { k: 'blatt.effect', t: 'select', l: 'Effekt', opt: OPT.effect }, { k: 'blatt.effectStrength', t: 'range', l: 'Effektstärke', min: 0, max: 100, unit: '%', showIf: p => p['blatt.effect'] !== 'none' },
+                { k: 'blatt.effectColor', t: 'color', l: 'Effektfarbe', showIf: p => p['blatt.effect'] !== 'none' }] : []) }));
+            case 'window': return [
+                { g: 'Farben', items: [{ k: 'closedColor', t: 'color', l: 'Geschlossen' }, { k: 'openColor', t: 'color', l: 'Offen' }] },
+                { g: 'Linie', items: [{ k: 'lineScale', t: 'range', l: 'Strichstärke', min: 50, max: 300, unit: '%' }] }];
+            default: return [
+                { g: 'Darstellung', items: [{ k: 'color', t: 'color', l: 'Farbe', nullable: true }, { k: 'alpha', t: 'range', l: 'Deckkraft', min: 10, max: 100, unit: '%' }, { k: 'outlineColor', t: 'color', l: 'Umrissfarbe', nullable: true }] }];
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Projekt / Orte
+    // ------------------------------------------------------------------
+    let STORED = { raw: null, data: null };
+    function readStored() {
+        try {
+            const id = global.localStorage.getItem('last_project');
+            const raw = id ? global.localStorage.getItem('project_' + id) : null;
+            if (!raw) return null;
+            if (raw !== STORED.raw) { STORED = { raw: raw, data: JSON.parse(raw) }; }
+            return STORED.data;
+        } catch (e) { return null; }
+    }
+    function getProject() {
+        const live = safe(() => (typeof project !== 'undefined' && project && project.meta && project.rooms) ? project : null, null);
+        return live || readStored();
+    }
+    const getRD = () => (typeof RoomDesigner !== 'undefined' ? RoomDesigner : null);
+    function locOf(proj) {
+        const rid = safe(() => activeRoomId, null), room = proj && proj.rooms ? proj.rooms[rid] : null;
+        return { roomId: rid, floorId: room ? room.floorId : safe(() => activeFloorId, null) };
+    }
+    function ensure(obj, path) { let o = obj; path.forEach(k => { if (!isObj(o[k])) o[k] = {}; o = o[k]; }); return o; }
+    function ensureStyle(proj) { if (!isObj(proj.style)) proj.style = {}; return proj.style; }
+
+    // ------------------------------------------------------------------
+    // Auflösung (Vererbung)
+    // ------------------------------------------------------------------
+    let REV = 1;
+    const ANY = { p: null, rev: 0, v: false };
+    const touch = () => { REV++; ANY.p = null; };
+
+    function bagsAt(root, kind, type) {
+        const out = [], d = root && root.defaults;
+        if (!isObj(d)) return out;
+        if (isObj(d[kind]) && keysOf(d[kind]).length) out.push(d[kind]);
+        if (type && isObj(d[kind + ':' + type]) && keysOf(d[kind + ':' + type]).length) out.push(d[kind + ':' + type]);
+        return out;
+    }
+    function wallItems(room, walls) {                                  // Überschreibungen einzelner Wände → { index: bag }
+        const ws = room && room.style && room.style.walls;
+        if (!Array.isArray(ws) || !ws.length || !walls) return null;
+        const map = {};
+        if (room.style.wn === walls.length) { ws.forEach(it => { if (walls[it.i]) map[it.i] = it.s; }); return map; }
+        const used = {};
+        ws.forEach(it => {
+            let best = -1, bd = 1e9;
+            walls.forEach((w, i) => { if (used[i]) return; const m = [(w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2], d = Math.hypot(m[0] - it.m[0], m[1] - it.m[1]); if (d < bd) { bd = d; best = i; } });
+            if (best >= 0 && bd < 120) { used[best] = true; map[best] = it.s; }
+        });
+        return map;
+    }
+    // proj/loc: Projekt, {floorId, roomId}.  elBag: Elementstil (oder Wand-Bag).  opts.upTo: höchste Ebene, die einbezogen wird.
+    function resolve(proj, loc, kind, type, elBag, opts) {
+        const def = defaultsFor(kind, type), out = Object.assign({}, def), src = {};
+        Object.keys(def).forEach(k => { src[k] = 'default'; });
+        const lim = opts && opts.upTo ? LEVEL_NO[opts.upTo] : 9, layers = [];
+        if (proj) {
+            const fl = proj.floors && proj.floors[loc.floorId], rm = proj.rooms && proj.rooms[loc.roomId];
+            bagsAt(proj.style, kind, type).forEach(b => layers.push(['project', b]));
+            bagsAt(fl && fl.style, kind, type).forEach(b => layers.push(['floor', b]));
+            bagsAt(rm && rm.style, kind, type).forEach(b => layers.push(['room', b]));
+        }
+        if (isObj(elBag) && keysOf(elBag).length) layers.push(['element', elBag]);
+        layers.forEach(l => {
+            if (LEVEL_NO[l[0]] > lim) return;
+            Object.keys(l[1]).forEach(k => { if (k.charAt(0) !== '_' && k in def) { out[k] = l[1][k]; src[k] = l[0]; } });
+        });
+        return { props: out, src: src };
+    }
+    const isDefaultProps = (kind, type, props) => eq(props, defaultsFor(kind, type));
+
+    function anyStyle(proj) {                                           // gibt es überhaupt Stile? (Schnellprüfung: ohne Stile bleibt alles beim Alten)
+        if (!proj) return false;
+        if (ANY.p === proj && ANY.rev === REV) return ANY.v;
+        let v = false;
+        const s = proj.style;
+        if (s && (keysOf(s.scene).length || keysOf(s.defaults).length)) v = true;
+        if (!v) keysOf(proj.floors).forEach(id => { const f = proj.floors[id]; if (f && f.style && keysOf(f.style.defaults).length) v = true; });
+        if (!v) keysOf(proj.rooms).forEach(id => {
+            const r = proj.rooms[id]; if (!r) return;
+            if (r.style && (keysOf(r.style.defaults).length || (r.style.walls && r.style.walls.length))) v = true;
+            if (!v) {
+                const els = [].concat(r.doors || [], Array.isArray(r.windows) ? r.windows : [], r.furniture || [], r.devices || [], r.smartContainers || [], r.garden || []);
+                for (let i = 0; i < els.length && !v; i++) if (isObj(els[i]) && isObj(els[i].style) && keysOf(els[i].style).length) v = true;
+            }
+        });
+        ANY.p = proj; ANY.rev = REV; ANY.v = v;
+        return v;
+    }
+
+    // ------------------------------------------------------------------
+    // Schreiben
+    // ------------------------------------------------------------------
+    // Ziel: { level, kind, type, key, el, wallIdx }
+    function bagOf(proj, loc, t, create) {
+        const RD = getRD();
+        if (t.level === 'element') {
+            if (t.kind === 'wall') {
+                const room = proj.rooms[loc.roomId]; if (!room) return null;
+                const walls = RD ? RD.walls : null; if (!walls || !walls[t.wallIdx]) return null;
+                const w = walls[t.wallIdx], mid = [(w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2];
+                if (room.style && room.style.wn !== walls.length) normalizeWalls(room, walls);
+                let it = (room.style && room.style.walls || []).find(x => x.i === t.wallIdx);
+                if (!it && create) { ensure(room, ['style']); if (!Array.isArray(room.style.walls)) room.style.walls = []; it = { i: t.wallIdx, m: mid, s: {} }; room.style.walls.push(it); room.style.wn = walls.length; }
+                if (it) it.m = mid;
+                return it ? it.s : null;
+            }
+            if (!t.el) return null;
+            if (!isObj(t.el.style)) { if (!create) return null; t.el.style = {}; }
+            return t.el.style;
+        }
+        let root = null;
+        if (t.level === 'project') root = create ? ensureStyle(proj) : proj.style;
+        else if (t.level === 'floor') { const f = proj.floors && proj.floors[loc.floorId]; if (!f) return null; if (create && !isObj(f.style)) f.style = {}; root = f.style; }
+        else { const r = proj.rooms && proj.rooms[loc.roomId]; if (!r) return null; if (create && !isObj(r.style)) r.style = {}; root = r.style; }
+        if (!root) return null;
+        if (!isObj(root.defaults)) { if (!create) return null; root.defaults = {}; }
+        if (!isObj(root.defaults[t.key])) { if (!create) return null; root.defaults[t.key] = {}; }
+        return root.defaults[t.key];
+    }
+    function normalizeWalls(room, walls) {                                // nach Änderung der Punktzahl neu zuordnen
+        const map = wallItems(room, walls) || {}, items = [];
+        Object.keys(map).forEach(i => { const w = walls[i]; items.push({ i: +i, m: [(w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2], s: map[i] }); });
+        room.style.walls = items; room.style.wn = walls.length;
+    }
+    function tidy(proj, loc, t) {                                         // leere Hüllen entfernen
+        if (t.level === 'element') {
+            if (t.kind === 'wall') {
+                const room = proj.rooms[loc.roomId]; if (!room || !room.style || !room.style.walls) return;
+                room.style.walls = room.style.walls.filter(it => keysOf(it.s).length);
+                if (!room.style.walls.length) { delete room.style.walls; delete room.style.wn; }
+                if (!keysOf(room.style).length) delete room.style;
+            } else if (t.el && isObj(t.el.style) && !keysOf(t.el.style).length) delete t.el.style;
+            return;
+        }
+        const holder = t.level === 'project' ? proj : t.level === 'floor' ? (proj.floors || {})[loc.floorId] : (proj.rooms || {})[loc.roomId];
+        if (!holder || !isObj(holder.style)) return;
+        const d = holder.style.defaults;
+        if (isObj(d)) { if (isObj(d[t.key]) && !keysOf(d[t.key]).length) delete d[t.key]; if (!keysOf(d).length) delete holder.style.defaults; }
+        if (!keysOf(holder.style).length) delete holder.style;
+    }
+
+    // ------------------------------------------------------------------
+    // Vorlagen
+    // ------------------------------------------------------------------
+    const D = (c, w) => ({ 'blatt.color': c, 'arc.color': c, 'hinge.color': c, 'schwelle.color': w || c });
+    const PRESETS = [
+        { id: 'standard', name: 'Standard', desc: 'So sah es bisher aus', scene: {}, defaults: {} },
+        { id: 'modern', name: 'Modern dunkel', desc: 'Klar, kühl, zurückhaltend', scene: { bg: '#0d0f12', gridColor: '#2a2f36', gridAlpha: 25 },
+          defaults: { floor: { color: '#2b3038', alpha: 55, noise: false }, wall: { color: '#e6e9ee', width: 5, cap: 'square' }, door: D('#9fb3c8', '#4c5a69'), window: { closedColor: '#59c3ff', openColor: '#ffb454' }, furniture: { color: '#5d6b7b' }, device: { color: '#4cc9a0' }, smart: { color: '#c792ea' }, garden: { color: '#5fae6b' } } },
+        { id: 'blueprint', name: 'Blaupause', desc: 'Technischer Bauplan in Blau', scene: { bg: '#0a2540', gridColor: '#2f6fa8', gridAlpha: 50 },
+          defaults: { floor: { color: '#0e3b66', alpha: 60, pattern: 'grid', patternColor: '#6db3ff', patternAlpha: 25, patternScale: 60, noise: false }, wall: { color: '#d6ecff', width: 3 }, door: D('#bfe3ff'), window: { closedColor: '#7fd1ff', openColor: '#ffd479' },
+            furniture: { color: '#1b5c96', outlineColor: '#bfe3ff' }, device: { color: '#2a7bbd', outlineColor: '#bfe3ff' }, smart: { color: '#3b8fd6', outlineColor: '#bfe3ff' }, garden: { color: '#1f7a6a', outlineColor: '#bfe3ff' } } },
+        { id: 'paper', name: 'Papier hell', desc: 'Heller Plan wie gezeichnet', scene: { bg: '#f2efe8', gridColor: '#c9c3b6', gridAlpha: 60 },
+          defaults: { floor: { color: '#e8dfcc', alpha: 70, pattern: 'dots', patternColor: '#b5a98e', patternAlpha: 50, noise: false }, wall: { color: '#2d2a26', width: 6 }, door: D('#3b2f2f', '#6b5b45'), window: { closedColor: '#2c7be5', openColor: '#d9822b' },
+            furniture: { color: '#c9b99a', outlineColor: '#6b5b45' }, device: { color: '#e0c36a', outlineColor: '#6b5b45' }, smart: { color: '#b9a0d8', outlineColor: '#6b5b45' }, garden: { color: '#9cc48a', outlineColor: '#6b5b45' } } },
+        { id: 'wood', name: 'Warmes Holz', desc: 'Dielenboden, helle Wände', scene: { bg: '#1a1410', gridColor: '#3a2e24', gridAlpha: 30 },
+          defaults: { floor: { color: '#b9854e', alpha: 45, pattern: 'planks', patternColor: '#6e4a25', patternAlpha: 40, noise: false }, wall: { color: '#f5e6cf', width: 6 }, door: D('#7a4a21', '#3b2614'), window: { closedColor: '#8ec5ff', openColor: '#ffbb66' },
+            furniture: { color: '#d8b48a' }, device: { color: '#f0cf7a' }, smart: { color: '#b59adf' }, garden: { color: '#7fae66' } } },
+        { id: 'neon', name: 'Neon', desc: 'Leuchtende Linien auf Schwarz', scene: { bg: '#05050c', gridColor: '#1a1a3a', gridAlpha: 40 },
+          defaults: { floor: { color: '#0b0b1e', alpha: 80, pattern: 'grid', patternColor: '#7b2cff', patternAlpha: 25, noise: false }, wall: { color: '#00e5ff', width: 4, glow: 70, glowColor: '#00e5ff' }, door: Object.assign(D('#ff2bd6'), { 'blatt.effect': 'glow', 'blatt.effectStrength': 60, 'blatt.effectColor': '#ff2bd6' }), window: { closedColor: '#00ffa3', openColor: '#ffe14d' },
+            furniture: { color: '#2a1a5e', outlineColor: '#ff2bd6' }, device: { color: '#1a3a5e', outlineColor: '#00e5ff' }, smart: { color: '#3a1a5e', outlineColor: '#b26bff' }, garden: { color: '#0e4a3a', outlineColor: '#00ffa3' } } },
+        { id: 'sketch', name: 'Skizze', desc: 'Schraffur und runde Linien', scene: { bg: '#fbfaf6', gridColor: '#e2ded2', gridAlpha: 70 },
+          defaults: { floor: { color: '#ffffff', alpha: 0, pattern: 'hatch', patternColor: '#9a948a', patternAlpha: 35, patternScale: 140, noise: false }, wall: { color: '#222222', width: 3, cap: 'round' }, door: D('#333333', '#555555'), window: { closedColor: '#3a6ea5', openColor: '#b5651d' },
+            furniture: { color: '#ffffff', outlineColor: '#333333', alpha: 90 }, device: { color: '#fff3c4', outlineColor: '#333333', alpha: 90 }, smart: { color: '#efe3ff', outlineColor: '#333333', alpha: 90 }, garden: { color: '#e4f2da', outlineColor: '#333333', alpha: 90 } } }
+    ];
+    const LIB_KEY = 'smarthome_designer_presets';
+    const loadLib = () => safe(() => JSON.parse(global.localStorage.getItem(LIB_KEY) || '[]'), []).filter(p => p && p.id && isObj(p.defaults));
+    const saveLib = arr => { try { global.localStorage.setItem(LIB_KEY, JSON.stringify(arr.slice(0, 40))); } catch (e) { note('Bibliothek', e.message); } };
+
+    // ==================================================================
+    // Zeichen-Hilfen
+    // ==================================================================
+    const CTXP = global.CanvasRenderingContext2D && global.CanvasRenderingContext2D.prototype;
+    // Setzt Eigenschaften der Zeichenfläche abgefangen: map = { stroke, fill, shadow, width, alpha } (Funktionen: Wert → neuer Wert)
+    function intercept(ctx, map) {
+        const done = [];
+        const def = (prop, fn) => {
+            if (!fn || !CTXP) return;
+            const d = Object.getOwnPropertyDescriptor(CTXP, prop); if (!d || !d.set) return;
+            Object.defineProperty(ctx, prop, { configurable: true, get() { return d.get.call(ctx); }, set(v) { let nv = v; try { nv = fn(v); } catch (e) { nv = v; } d.set.call(ctx, nv); } });
+            done.push(prop);
+        };
+        def('strokeStyle', map.stroke); def('fillStyle', map.fill); def('shadowColor', map.shadow); def('lineWidth', map.width); def('globalAlpha', map.alpha);
+        return () => { done.forEach(p => { try { delete ctx[p]; } catch (e) { /* ignore */ } }); };
+    }
+    // Erfasst Linien, die fn zeichnen würde (ohne zu zeichnen): → [{a:[x,y], b:[x,y]}]
+    function capture(ctx, fn) {
+        const segs = []; let cur = null, last = null;
+        const own = {
+            beginPath() { cur = []; last = null; }, closePath() { /* ignorieren */ },
+            moveTo(x, y) { last = [x, y]; },
+            lineTo(x, y) { if (last) { cur = cur || []; cur.push({ a: last, b: [x, y] }); } last = [x, y]; },
+            stroke() { if (cur) cur.forEach(s => segs.push(s)); cur = null; }
+        };
+        Object.keys(own).forEach(k => Object.defineProperty(ctx, k, { configurable: true, writable: true, value: own[k] }));
+        try { fn(); } finally { Object.keys(own).forEach(k => { try { delete ctx[k]; } catch (e) { /* ignore */ } }); }
+        return segs;
+    }
+    function dashArr(dash, w) {
+        switch (dash) {
+            case 'dashed': return [w * 3, w * 2];
+            case 'dotted': return [0.1, w * 2];
+            case 'dashdot': return [w * 3, w * 1.4, 0.1, w * 1.4];
+            default: return [];
+        }
+    }
+    function strokeSeg(ctx, a, b, p, wScale) {
+        const w = Math.max(0.5, p.width * (wScale || 1));
+        ctx.save();
+        ctx.strokeStyle = rgbaOf(p.color, clamp(p.alpha, 0, 100) / 100);
+        ctx.lineWidth = w; ctx.lineCap = p.dash === 'dotted' ? 'round' : p.cap; ctx.setLineDash(dashArr(p.dash, w));
+        if (p.glow > 0) { ctx.shadowColor = p.glowColor; ctx.shadowBlur = p.glow * 0.35 * Math.max(1, w / 4); }
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+        ctx.restore();
+    }
+    const nearSeg = (px, py, w) => {
+        const dx = w.x2 - w.x1, dy = w.y2 - w.y1, L2 = dx * dx + dy * dy; if (!L2) return 1e9;
+        const t = clamp(((px - w.x1) * dx + (py - w.y1) * dy) / L2, 0, 1);
+        return Math.hypot(px - (w.x1 + dx * t), py - (w.y1 + dy * t));
+    };
+    function matchWall(walls, sg) {
+        const mx = (sg.a[0] + sg.b[0]) / 2, my = (sg.a[1] + sg.b[1]) / 2;
+        let best = -1, bd = 2.5;
+        (walls || []).forEach((w, i) => { const d = nearSeg(mx, my, w); if (d < bd) { bd = d; best = i; } });
+        return best;
+    }
+
+    // Bodenmuster (Welt-Koordinaten, Aufrufer hat bereits auf den Raum geclippt)
+    function paintPattern(ctx, bb, p) {
+        const s = clamp(p.patternScale, 20, 400) / 100;
+        const W = bb.x1 - bb.x0, Hh = bb.y1 - bb.y0;
+        let step = 1;
+        const capStep = base => { const n = (W / base) * (Hh / base); return n > 5000 ? base * Math.sqrt(n / 5000) : base; };
+        ctx.save();
+        ctx.globalAlpha = clamp(p.patternAlpha, 0, 100) / 100; ctx.strokeStyle = p.patternColor; ctx.fillStyle = p.patternColor; ctx.lineWidth = 1;
+        switch (p.pattern) {
+            case 'dots': step = capStep(24 * s); for (let y = Math.floor(bb.y0 / step) * step; y <= bb.y1; y += step) for (let x = Math.floor(bb.x0 / step) * step; x <= bb.x1; x += step) { ctx.beginPath(); ctx.arc(x + step / 2, y + step / 2, Math.max(1, 2 * s), 0, 6.2832); ctx.fill(); } break;
+            case 'grid': step = capStep(40 * s); ctx.beginPath(); for (let x = Math.floor(bb.x0 / step) * step; x <= bb.x1; x += step) { ctx.moveTo(x, bb.y0); ctx.lineTo(x, bb.y1); } for (let y = Math.floor(bb.y0 / step) * step; y <= bb.y1; y += step) { ctx.moveTo(bb.x0, y); ctx.lineTo(bb.x1, y); } ctx.stroke(); break;
+            case 'hatch': step = capStep(16 * s) * 1.4; ctx.beginPath(); for (let k = bb.x0 - Hh - step; k <= bb.x1 + step; k += step) { ctx.moveTo(k, bb.y0); ctx.lineTo(k + Hh, bb.y1); } ctx.stroke(); break;
+            case 'planks': {
+                const ph = capStep(26 * s), len = ph * 6.2; let r = 0;
+                for (let y = Math.floor(bb.y0 / ph) * ph; y <= bb.y1; y += ph, r++) {
+                    ctx.beginPath(); ctx.moveTo(bb.x0, y); ctx.lineTo(bb.x1, y); ctx.stroke();
+                    const off = ((r * 0.37) % 1) * len;
+                    ctx.beginPath(); for (let x = Math.floor((bb.x0 - off) / len) * len + off; x <= bb.x1; x += len) { ctx.moveTo(x, y); ctx.lineTo(x, y + ph); } ctx.stroke();
+                }
+                break;
+            }
+            case 'tiles': { const sz = capStep(56 * s); ctx.lineWidth = 1.2; for (let y = Math.floor(bb.y0 / sz) * sz; y <= bb.y1; y += sz) for (let x = Math.floor(bb.x0 / sz) * sz; x <= bb.x1; x += sz) ctx.strokeRect(x + 1.5, y + 1.5, sz - 3, sz - 3); break; }
+            case 'checker': { const sz = capStep(48 * s); let ry = 0; for (let y = Math.floor(bb.y0 / sz) * sz; y <= bb.y1; y += sz, ry++) { let rx = 0; for (let x = Math.floor(bb.x0 / sz) * sz; x <= bb.x1; x += sz, rx++) if ((rx + ry) % 2 === 0) ctx.fillRect(x, y, sz, sz); } break; }
+            default: break;
+        }
+        ctx.restore();
+    }
+    const bboxOf = pts => { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; pts.forEach(p => { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }); return { x0: x0, y0: y0, x1: x1, y1: y1 }; };
+
+    // Fensterfarben: Blau (geschlossen) und Orange (offen) werden auf die Stilfarben abgebildet; funktioniert unabhängig von der Editor-Version
+    function mapWinColor(v, p) {
+        const c = parseColor(v); if (!c) return v;
+        if (c[2] >= c[0] + 40 && c[2] >= c[1]) return rgbaOf(p.closedColor, c[3]);
+        if (c[0] >= c[2] + 80 && c[0] > c[1]) return rgbaOf(p.openColor, c[3]);
+        return v;
+    }
+    const nearWhite = c => c && c[0] >= 200 && c[1] >= 200 && c[2] >= 200;
+
+    // ------------------------------------------------------------------
+    // Szene (Hintergrund, Raster)
+    // ------------------------------------------------------------------
+    let THEME_BAK = null;
+    function sceneOf(proj) { return (proj && proj.style && isObj(proj.style.scene)) ? proj.style.scene : {}; }
+    function applyScene() {
+        const proj = getProject(), sc = sceneOf(proj), RD = getRD();
+        if (RD && RD.canvas) RD.canvas.style.background = sc.bg || '';
+        const th = global.SmartHomeTheme && global.SmartHomeTheme.colors;
+        if (th) { if (THEME_BAK === null) THEME_BAK = th.background; th.background = (sc.bg && sc.view !== false) ? sc.bg : THEME_BAK; }
+        const V = global.SmartHomeView;
+        if (V && V.canvas && V.root) { try { V.draw(); } catch (e) { /* ignore */ } }
+    }
+
+    // ------------------------------------------------------------------
+    // 3D: Wandfarbe (die 3D-Wände sind die einzigen Flächen, die mit fill('evenodd') gezeichnet werden)
+    // ------------------------------------------------------------------
+    const WALL3D = { cfg: null, installed: false, inWall: null };
+    function ensureWall3D() {
+        if (WALL3D.installed || !CTXP) return;
+        WALL3D.installed = true;
+        const of = CTXP.fill, os = CTXP.stroke, or = CTXP.restore;
+        const tint = (ctx, prop) => {
+            const c = parseColor(ctx[prop]); if (!c) return;
+            if (c[0] === 255 && c[1] === 184 && c[2] === 108) return;              // aktiver Raum bleibt orange hervorgehoben
+            ctx[prop] = rgbaOf(WALL3D.cfg.color, Math.min(1, c[3] * WALL3D.cfg.alpha));
+        };
+        CTXP.fill = function (a) { if (a === 'evenodd' && WALL3D.cfg) { try { tint(this, 'fillStyle'); } catch (e) { /* ignore */ } WALL3D.inWall = this; } return of.apply(this, arguments); };
+        CTXP.stroke = function () { if (WALL3D.inWall === this && WALL3D.cfg) { try { tint(this, 'strokeStyle'); } catch (e) { /* ignore */ } } return os.apply(this, arguments); };
+        CTXP.restore = function () { if (WALL3D.inWall === this) WALL3D.inWall = null; return or.apply(this, arguments); };
+    }
+    function setWall3D(p) {
+        if (p && (p.color !== '#ffffff' || p.alpha !== 100)) { ensureWall3D(); WALL3D.cfg = { color: p.color, alpha: clamp(p.alpha, 10, 100) / 100 }; } else WALL3D.cfg = null;
+    }
+
+    // ==================================================================
+    // EDITOR (2D und 3D)
+    // ==================================================================
+    function editorState(RD) {
+        const proj = getProject();
+        if (!proj || !proj.rooms || !RD) return null;
+        const loc = locOf(proj), room = proj.rooms[loc.roomId];
+        const els = [].concat(RD.doors || [], RD.windows || [], RD.furniture || [], RD.devices || [], RD.smartContainers || [], RD.garden || []);
+        let any = anyStyle(proj);
+        if (!any) any = els.some(e => isObj(e) && isObj(e.style) && keysOf(e.style).length);
+        if (!any) return null;
+        const st = { proj: proj, loc: loc, room: room, scene: sceneOf(proj) };
+        if (room && room.style && room.style.walls && RD.walls && room.style.wn !== RD.walls.length) { try { normalizeWalls(room, RD.walls); } catch (e) { /* ignore */ } }
+        const wb = room ? wallItems(room, RD.walls) : null, wc = {};
+        st.floor = resolve(proj, loc, 'floor', null, null).props;
+        st.floorOn = !isDefaultProps('floor', null, st.floor);
+        st.wallProps = i => { const key = i; if (wc[key]) return wc[key]; return (wc[key] = resolve(proj, loc, 'wall', null, i >= 0 && wb ? wb[i] : null).props); };
+        st.wallOn = !isDefaultProps('wall', null, st.wallProps(-1)) || !!(wb && keysOf(wb).length);
+        st.winProps = w => resolve(proj, loc, 'window', w.type, w.style).props;
+        st.winOn = (RD.windows || []).some(w => !isDefaultProps('window', w.type, st.winProps(w)));
+        st.objProps = (kind, el) => resolve(proj, loc, kind, el.type, el.style).props;
+        st.objOn = OBJ_KINDS.some(k => (RD[LIST_OF[k]] || []).some(el => !isDefaultProps(k, el.type, st.objProps(k, el))));
+        return st;
+    }
+
+    let DEPTH = 0;
+    function installEditor() {
+        const RD = getRD();
+        if (!RD || typeof RD.render !== 'function') return false;
+        if (!RD.__dsHooks) {
+            RD.__dsHooks = true;
+            const oFloor = RD.drawFloor, oWalls = RD.drawWalls, oWin = RD.drawWindows, oObj = RD.drawRoomObjects, oPoly = RD.drawPolygon;
+
+            if (typeof oFloor === 'function') RD.drawFloor = function () {
+                const st = this.__ds;
+                if (!st || !st.floorOn || !this.points || this.points.length < 3) return oFloor.apply(this, arguments);
+                const ctx = this.ctx, p = st.floor, pts = this.points;
+                const path = () => { ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y); if (this.isClosed) ctx.closePath(); };
+                ctx.fillStyle = rgbaOf(p.color, clamp(p.alpha, 0, 100) / 100); path(); ctx.fill();
+                ctx.save(); path(); ctx.clip();
+                if (p.pattern !== 'none') paintPattern(ctx, bboxOf(pts), p);
+                if (p.noise && this.floorNoiseCanvas) ctx.drawImage(this.floorNoiseCanvas, 0, 0);
+                ctx.restore();
+            };
+
+            if (typeof oWalls === 'function') RD.drawWalls = function () {
+                const st = this.__ds;
+                if (!st || !st.wallOn) return oWalls.apply(this, arguments);
+                const ctx = this.ctx;
+                let segs = null;
+                try { segs = capture(ctx, () => oWalls.call(this)); } catch (e) { note('Wände', e.message); return oWalls.apply(this, arguments); }
+                segs.forEach(sg => strokeSeg(ctx, sg.a, sg.b, st.wallProps(matchWall(this.walls, sg)), 1));
+            };
+
+            // Der Raum-Umriss (dünne Linie unter den Wänden) folgt der Wandfarbe; bei gestrichelten/gepunkteten, sehr dünnen oder transparenten Wänden entfällt er
+            if (typeof oPoly === 'function') RD.drawPolygon = function () {
+                const st = this.__ds;
+                if (!st || !st.wallOn) return oPoly.apply(this, arguments);
+                const ctx = this.ctx, p = st.wallProps(-1);
+                if (p.dash !== 'solid' || p.width <= 2 || p.alpha < 100) {
+                    Object.defineProperty(ctx, 'stroke', { configurable: true, writable: true, value() { /* Umriss unterdrückt */ } });
+                    try { return oPoly.apply(this, arguments); } finally { try { delete ctx.stroke; } catch (e) { /* ignore */ } }
+                }
+                const un = intercept(ctx, { stroke: v => (v === '#ffffff' ? rgbaOf(p.color, clamp(p.alpha, 0, 100) / 100) : v) });
+                try { return oPoly.apply(this, arguments); } finally { un(); }
+            };
+
+            if (typeof oWin === 'function') RD.drawWindows = function () {
+                const st = this.__ds;
+                if (!st || !st.winOn) return oWin.apply(this, arguments);
+                const ctx = this.ctx, all = this.windows || [], hit = global.hit;
+                try {
+                    all.forEach((w, i) => {
+                        const p = st.winProps(w);
+                        this.windows = [w];
+                        global.hit = (hit && hit.type === 'window') ? (hit.index === i ? Object.assign({}, hit, { index: 0 }) : { type: 'none' }) : hit;
+                        const un = intercept(ctx, { stroke: v => mapWinColor(v, p), fill: v => mapWinColor(v, p), shadow: v => mapWinColor(v, p), width: v => v * p.lineScale / 100 });
+                        try { oWin.call(this); } finally { un(); }
+                    });
+                } finally { this.windows = all; global.hit = hit; }
+            };
+
+            if (typeof oObj === 'function') RD.drawRoomObjects = function () {
+                const st = this.__ds;
+                if (!st || !st.objOn) return oObj.apply(this, arguments);
+                const self = this, ctx = this.ctx, hit = global.hit;
+                const lists = {}; OBJ_KINDS.forEach(k => { lists[k] = this[LIST_OF[k]] || []; });
+                const special = [], rest = {};
+                OBJ_KINDS.forEach(k => { rest[k] = lists[k].filter(el => { const p = st.objProps(k, el); if (p.alpha !== 100 || p.outlineColor) { special.push({ k: k, el: el, p: p }); return false; } return true; }); });
+                const remap = (k, subset) => (hit && hit.type === k) ? (subset.indexOf(lists[k][hit.index]) >= 0 ? Object.assign({}, hit, { index: subset.indexOf(lists[k][hit.index]) }) : { type: 'none' }) : hit;
+                const assign = sets => { OBJ_KINDS.forEach(k => { self[LIST_OF[k]] = sets[k]; }); };
+                try {
+                    if (OBJ_KINDS.some(k => rest[k].length)) { assign(rest); global.hit = (hit && rest[hit.type]) ? remap(hit.type, rest[hit.type]) : hit; oObj.call(this); }
+                    special.forEach(sp => {
+                        const sets = {}; OBJ_KINDS.forEach(k => { sets[k] = k === sp.k ? [sp.el] : []; });
+                        assign(sets); global.hit = (hit && hit.type === sp.k) ? (lists[sp.k][hit.index] === sp.el ? Object.assign({}, hit, { index: 0 }) : { type: 'none' }) : hit;
+                        const un = intercept(ctx, { alpha: v => v * sp.p.alpha / 100, stroke: v => { const c = parseColor(v); return (sp.p.outlineColor && nearWhite(c)) ? rgbaOf(sp.p.outlineColor, c[3]) : v; } });
+                        try { oObj.call(this); } finally { un(); }
+                    });
+                } finally { OBJ_KINDS.forEach(k => { self[LIST_OF[k]] = lists[k]; }); global.hit = hit; }
+            };
+
+            const oGrid = RD.drawGrid;
+            if (typeof oGrid === 'function') RD.drawGrid = function () {
+                const st = this.__ds;
+                if (!st || !st.scene || (!st.scene.gridColor && st.scene.gridAlpha === undefined)) return oGrid.apply(this, arguments);
+                const bak = [this.gridColor, this.gridAlpha, this.gridAlphaSnap], a = st.scene.gridAlpha === undefined ? null : st.scene.gridAlpha / 100;
+                if (st.scene.gridColor) this.gridColor = st.scene.gridColor;
+                if (a !== null) { this.gridAlpha = a; this.gridAlphaSnap = Math.min(1, a * 1.8); }
+                try { return oGrid.apply(this, arguments); } finally { this.gridColor = bak[0]; this.gridAlpha = bak[1]; this.gridAlphaSnap = bak[2]; }
+            };
+        }
+        wrapRender(RD);
+        return true;
+    }
+    // Der Render-Wrapper muss der äußerste sein (damit auch die 3D-Szene die Stilfarben sieht): bei Bedarf erneut umhüllen
+    function wrapRender(RD) {
+        const inner = RD.render;
+        if (inner.__dsw) return;
+        const w = function () {
+            if (DEPTH > 0) return inner.apply(this, arguments);
+            let st = null;
+            try { st = editorState(this); } catch (e) { note('Zustand', e.message); }
+            this.__ds = st;
+            if (!st) { setWall3D(null); return inner.apply(this, arguments); }
+            DEPTH++;
+            const undo = [];
+            try {
+                (this.doors || []).forEach(d => { const p = resolve(st.proj, st.loc, 'door', d.type, d.style).props, bak = d.design; d.design = unflatDoor(p, bak); undo.push(() => { d.design = bak; }); });
+                OBJ_KINDS.forEach(k => (this[LIST_OF[k]] || []).forEach(el => { const p = st.objProps(k, el); if (p.color) { const bak = el.color; el.color = p.color; undo.push(() => { el.color = bak; }); } }));
+                setWall3D(st.wallProps(-1));
+                return inner.apply(this, arguments);
+            } finally { DEPTH--; undo.forEach(f => f()); this.__ds = null; setWall3D(null); }
+        };
+        w.__dsw = true; w.__inner = inner;
+        RD.render = w;
+    }
+
+    // ==================================================================
+    // SMARTHOME-ANSICHT
+    // ==================================================================
+    const VC = { model: null, rev: 0, proj: null, map: {} };
+    function projElem(proj, pr, kind, id) {
+        if (!pr) return null;
+        if (kind === 'window') { const arr = Array.isArray(pr.windows) ? pr.windows : []; for (const w of arr) { const o = typeof w === 'object' ? w : (proj.windows && proj.windows[w]); if (o && o.id === id) return o; } return null; }
+        return (pr[kind === 'door' ? 'doors' : LIST_OF[kind]] || []).find(x => x && x.id === id) || null;
+    }
+    function polyWalls(pr) {
+        const P = (pr && pr.points) || [], n = P.length, out = [];
+        if (n < 2) return out;
+        const cnt = (pr.isClosed && n > 2) ? n : n - 1;
+        for (let i = 0; i < cnt; i++) { const a = P[i], b = P[(i + 1) % n]; out.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y }); }
+        return out;
+    }
+    function viewWalls(V, r, proj, loc, pr) {
+        const base = r.walls; if (!Array.isArray(base)) return base;
+        const wb = wallItems(pr, polyWalls(pr)), props = base.map((w, i) => resolve(proj, loc, 'wall', null, wb && wb[i]).props);
+        if (props.every(p => isDefaultProps('wall', null, p))) return base;
+        const w2 = base.slice();
+        Object.defineProperty(w2, 'forEach', { enumerable: false, value: function (cb, ta) {
+            const c = V.ctx, active = V.activeRoom === r.id, lw0 = c.lineWidth;
+            for (let i = 0; i < w2.length; i++) {
+                if (!active) {
+                    const p = props[i];
+                    c.strokeStyle = rgbaOf(p.color, clamp(p.alpha, 0, 100) / 100); c.lineWidth = Math.max(1, lw0 * p.width / 4);
+                    c.lineCap = p.dash === 'dotted' ? 'round' : p.cap; c.setLineDash(dashArr(p.dash, c.lineWidth));
+                    if (p.glow > 0) { c.shadowColor = p.glowColor; c.shadowBlur = p.glow * 0.25; } else c.shadowBlur = 0;
+                }
+                cb.call(ta, w2[i], i, w2);
+            }
+            if (!active) { c.setLineDash([]); c.shadowBlur = 0; c.lineCap = 'butt'; c.lineWidth = lw0; }
+        } });
+        return w2;
+    }
+    function cloneViewRoom(V, proj, r) {
+        const loc = { roomId: r.id, floorId: r.floorId }, pr = proj.rooms && proj.rooms[r.id], c = Object.assign({}, r);
+        if (!pr) return r;
+        const fl = resolve(proj, loc, 'floor', null, null);
+        if (fl.src.color !== 'default') c.color = hex6(fl.props.color) || r.color;
+        c.doors = (r.doors || []).map(d => { const it = d.item || {}, rd = projElem(proj, pr, 'door', it.id), p = resolve(proj, loc, 'door', it.type, rd && rd.style).props; return Object.assign({}, d, { item: Object.assign({}, it, { design: unflatDoor(p, it.design) }) }); });
+        c.scenery = (r.scenery || []).map(o => {
+            const kind = isObjKind(o.kind) ? o.kind : 'furniture', el = projElem(proj, pr, kind, o.id), p = resolve(proj, loc, kind, o.type, el && el.style);
+            const s = Object.assign({}, o); if (p.src.color !== 'default' && p.props.color) s.color = p.props.color;
+            s.__a = p.props.alpha / 100; s.__o = p.props.outlineColor; return s;
+        });
+        c.walls = viewWalls(V, r, proj, loc, pr);
+        return c;
+    }
+    function styleViewRooms(V, rooms) {
+        const proj = getProject();
+        if (!proj || !proj.rooms || !anyStyle(proj) || sceneOf(proj).view === false) return rooms;
+        if (VC.model !== V.model || VC.rev !== REV || VC.proj !== proj) { VC.model = V.model; VC.rev = REV; VC.proj = proj; VC.map = {}; }
+        return rooms.map(r => VC.map[r.id] || (VC.map[r.id] = cloneViewRoom(V, proj, r)));
+    }
+    function installView() {
+        const V = global.SmartHomeView;
+        if (!V) return false;
+        if (V.__ds) return true;
+        if (typeof V._floorRooms !== 'function' || typeof V.draw !== 'function') return false;
+        V.__ds = true;
+        const oFR = V._floorRooms;
+        V._floorRooms = function () { const rooms = oFR.apply(this, arguments); try { return styleViewRooms(this, rooms); } catch (e) { note('Ansicht', e.message); return rooms; } };
+        const oObj = V._drawObject;
+        if (typeof oObj === 'function') V._drawObject = function (c, S, k, o, alpha, hl) {
+            if (o && (o.__a !== undefined && o.__a !== 1 || o.__o)) {
+                const un = intercept(c, { stroke: v => { const col = parseColor(v); return (o.__o && nearWhite(col)) ? rgbaOf(o.__o, col[3]) : v; } });
+                try { return oObj.call(this, c, S, k, o, alpha * (o.__a === undefined ? 1 : o.__a), hl); } finally { un(); }
+            }
+            return oObj.apply(this, arguments);
+        };
+        const oDraw = V.draw;
+        V.draw = function () {
+            const proj = getProject();
+            if (proj && anyStyle(proj) && sceneOf(proj).view !== false) {
+                const act = this.activeRoom || (this.model && this.model.rooms && this.model.rooms[0] && this.model.rooms[0].id), pr = proj.rooms && proj.rooms[act];
+                if (pr) setWall3D(resolve(proj, { roomId: act, floorId: pr.floorId }, 'wall', null, null).props);
+            }
+            try { return oDraw.apply(this, arguments); } finally { setWall3D(null); }
+        };
+        return true;
+    }
+
+    // ==================================================================
+    // Hooks auf Projekt-Laden / Wiederherstellen (Undo)
+    // ==================================================================
+    const LISTENERS = [];
+    const onChange = fn => LISTENERS.push(fn);
+    const fire = () => LISTENERS.forEach(f => { try { f(); } catch (e) { /* ignore */ } });
+    function hookGlobals() {
+        ['importToEditor', 'loadProject'].forEach(n => {
+            const o = global[n];
+            if (typeof o !== 'function' || o.__ds) return;
+            const w = function () { const r = o.apply(this, arguments); try { touch(); migrate(); applyScene(); fire(); } catch (e) { note('Hook ' + n, e.message); } return r; };
+            w.__ds = true; global[n] = w;
+        });
+        const V = global.SmartHomeView;
+        if (V && typeof V.refresh === 'function' && !V.refresh.__ds) { const o = V.refresh; V.refresh = function () { touch(); const r = o.apply(this, arguments); try { applyScene(); } catch (e) { /* ignore */ } return r; }; V.refresh.__ds = true; }
+    }
+
+    // Alte Tür-Designs (design) werden einmalig in sparsame Element-Stile überführt, damit sie vererbbar überschreibbar bleiben
+    function migrateDoor(d) {
+        if (!d || d.style || !d.design) return false;
+        const cur = flatDoor(d.design), def = defaultsFor('door', d.type), diff = {};
+        Object.keys(cur).forEach(k => { if (k in def && String(cur[k]) !== String(def[k])) diff[k] = typeof def[k] === 'number' ? Number(cur[k]) : cur[k]; });
+        if (!keysOf(diff).length) return false;
+        d.style = diff; return true;
+    }
+    function migrate() {
+        const proj = getProject();
+        if (!proj || !proj.rooms || (proj.style && proj.style.mig)) return;
+        let n = 0;
+        keysOf(proj.rooms).forEach(id => (proj.rooms[id].doors || []).forEach(d => { if (migrateDoor(d)) n++; }));
+        const RD = getRD(); if (RD) (RD.doors || []).forEach(d => { if (migrateDoor(d)) n++; });
+        ensureStyle(proj).mig = 1;
+        if (n) { touch(); note('Migration', n + ' Tür-Designs übernommen'); }
+    }
+
+    // ==================================================================
+    // DOM-Baukasten
+    // ==================================================================
+    function h(tag, attrs) {
+        const el = doc.createElement(tag);
+        if (attrs) Object.keys(attrs).forEach(k => {
+            const v = attrs[k];
+            if (v === null || v === undefined || v === false) return;
+            if (k === 'class') el.className = v; else if (k === 'text') el.textContent = v;
+            else if (k.indexOf('on') === 0 && typeof v === 'function') el.addEventListener(k.slice(2), v);
+            else el.setAttribute(k, v === true ? '' : v);
+        });
+        for (let i = 2; i < arguments.length; i++) add(el, arguments[i]);
+        return el;
+    }
+    function add(el, c) {
+        if (c === null || c === undefined || c === false) return;
+        if (Array.isArray(c)) c.forEach(x => add(el, x));
+        else if (typeof c === 'string' || typeof c === 'number') el.appendChild(doc.createTextNode(String(c)));
+        else el.appendChild(c);
+    }
+    function toast(msg) {
+        const old = $('ds-toast'); if (old) old.remove();
+        const t = h('div', { id: 'ds-toast', class: 'ds-toast', role: 'status' }, msg); doc.body.appendChild(t);
+        setTimeout(() => { if (t.parentNode) t.remove(); }, 3600);
+    }
+
+    // ==================================================================
+    // Schreib-Pipeline
+    // ==================================================================
+    let SAVE_T = 0; const DIRTY = { room: false, proj: false };
+    function queueSave(t) { if (t.level === 'element' && t.kind !== 'wall') DIRTY.room = true; else DIRTY.proj = true; if (t.level === 'element' && t.kind === 'wall') DIRTY.proj = true; clearTimeout(SAVE_T); SAVE_T = setTimeout(flushSave, 350); }
+    function flushSave() {
+        clearTimeout(SAVE_T); SAVE_T = 0;
+        const RD = getRD();
+        try {
+            if (DIRTY.room && RD && typeof RD.saveRoom === 'function' && safe(() => activeRoomId, null)) RD.saveRoom(activeRoomId);
+            else if (DIRTY.proj && typeof saveProject === 'function') saveProject();
+        } catch (e) { note('Speichern', e.message); }
+        DIRTY.room = DIRTY.proj = false;
+    }
+    const redraw = () => { const RD = getRD(); try { if (RD && RD.render) RD.render(); } catch (e) { /* ignore */ } const V = global.SmartHomeView; try { if (V && V.canvas && V.root && V.model) V.draw(); } catch (e) { /* ignore */ } };
+    function applyProp(t, key, value) {
+        const proj = getProject(); if (!proj) return;
+        const loc = locOf(proj), bag = bagOf(proj, loc, t, true); if (!bag) return;
+        if (value === undefined) delete bag[key]; else bag[key] = value;
+        tidy(proj, loc, t); touch(); redraw(); queueSave(t);
+    }
+    function clearBag(t) {
+        const proj = getProject(); if (!proj) return;
+        const loc = locOf(proj), bag = bagOf(proj, loc, t, false); if (!bag) return;
+        Object.keys(bag).forEach(k => { delete bag[k]; });
+        tidy(proj, loc, t); touch(); redraw(); queueSave(t);
+    }
+    function setScene(key, value) {
+        const proj = getProject(); if (!proj) return;
+        const s = ensureStyle(proj); if (!isObj(s.scene)) s.scene = {};
+        if (value === undefined) delete s.scene[key]; else s.scene[key] = value;
+        if (!keysOf(s.scene).length) delete s.scene;
+        touch(); applyScene(); redraw(); queueSave({ level: 'project' });
+    }
+
+    // ==================================================================
+    // Zustand der Oberfläche
+    // ==================================================================
+    const PALETTE = ['#ffffff', '#e6e9ee', '#9fb3c8', '#4aa3ff', '#59c3ff', '#46d28a', '#ffcc00', '#ffa94d', '#ff5a5a', '#c792ea', '#8b4513', '#222222'];
+    const UI = { open: false, tab: 'design', root: null, sel: null, subject: null, scope: 'element', mode: 'type', rows: [], res: null, prevSidebar: '', clearOver: false };
+    const TABS = [['design', 'Gestalten', '✎'], ['scene', 'Szene', '◐'], ['styles', 'Stile', '✦'], ['overview', 'Übersicht', '☰']];
+
+    function subjectFromSel(sel) {
+        if (!sel) return null;
+        const c = sel.category, d = sel.data;
+        if (c === 'door' || c === 'window' || isObjKind(c)) return { kind: c, type: d && d.type, el: d, idx: sel.index };
+        if (c === 'wall') { const wi = d && d.index !== undefined ? d.index : sel.index; return { kind: 'wall', type: null, el: null, wallIdx: wi }; }
+        return null;
+    }
+    function hasEl(s) { return !!(s && (s.el || (s.kind === 'wall' && s.wallIdx != null))); }
+    function fixScope() { if (UI.subject && UI.scope === 'element' && !hasEl(UI.subject)) UI.scope = 'room'; }
+    function targetNow() {
+        const s = UI.subject; if (!s) return null;
+        let level = UI.scope; if (level === 'element' && !hasEl(s)) level = 'room';
+        const typed = s.type && UI.mode === 'type' && s.kind !== 'floor' && s.kind !== 'wall';
+        return { level: level, kind: s.kind, type: typed ? s.type : null, key: typed ? s.kind + ':' + s.type : s.kind, el: s.el, wallIdx: s.wallIdx, subject: s };
+    }
+    function resolveUI(t) {
+        const proj = getProject(); if (!proj || !t) return null;
+        const loc = locOf(proj), s = t.subject;
+        let elBag = null;
+        if (t.kind === 'wall') { const b = t.wallIdx != null ? bagOf(proj, loc, { level: 'element', kind: 'wall', wallIdx: t.wallIdx }, false) : null; elBag = b; }
+        else if (s.el && isObj(s.el.style)) elBag = s.el.style;
+        const own = bagOf(proj, loc, t, false);
+        return { level: t.level, proj: proj, loc: loc, upTo: resolve(proj, loc, s.kind, s.type, elBag, { upTo: t.level }), full: resolve(proj, loc, s.kind, s.type, elBag), own: own || {} };
+    }
+    function nativeColor(s) {
+        if (!s || !isObjKind(s.kind)) return null;
+        const el = s.el, od = el ? safe(() => (typeof roomObjectDef === 'function') ? roomObjectDef(el.type) : null, null) : null;
+        return hex6((el && el.color) || (od && od.color)) || '#8aafc0';
+    }
+    function roomName() { const proj = getProject(), loc = locOf(proj); return (proj && proj.rooms && proj.rooms[loc.roomId] && proj.rooms[loc.roomId].name) || 'Raum'; }
+    function floorName() { const proj = getProject(), loc = locOf(proj); return (proj && proj.floors && proj.floors[loc.floorId] && proj.floors[loc.floorId].name) || 'Etage'; }
+
+    // Anzahl betroffener Elemente (für die Fußzeile)
+    function elementsIn(proj, rid, kind) {
+        const RD = getRD(), live = RD && rid === safe(() => activeRoomId, null), pr = proj.rooms[rid]; if (!pr) return [];
+        if (kind === 'door') return live ? (RD.doors || []) : (pr.doors || []);
+        if (kind === 'window') return live ? (RD.windows || []) : (Array.isArray(pr.windows) ? pr.windows : []).map(w => typeof w === 'object' ? w : (proj.windows && proj.windows[w])).filter(Boolean);
+        if (isObjKind(kind)) return live ? (RD[LIST_OF[kind]] || []) : (pr[LIST_OF[kind]] || []);
+        return [];
+    }
+    function countAffected(t) {
+        const proj = getProject(); if (!proj || !t) return 0;
+        if (t.level === 'element') return 1;
+        const loc = locOf(proj);
+        const rooms = t.level === 'room' ? [loc.roomId] : t.level === 'floor' ? ((proj.floors[loc.floorId] || {}).rooms || []) : keysOf(proj.rooms);
+        let n = 0;
+        rooms.forEach(rid => {
+            if (!proj.rooms[rid]) return;
+            if (t.kind === 'floor') n++;
+            else if (t.kind === 'wall') n += polyWalls(proj.rooms[rid]).length;
+            else n += elementsIn(proj, rid, t.kind).filter(e => !t.type || e.type === t.type).length;
+        });
+        return n;
+    }
+
+    // ==================================================================
+    // Vorschau
+    // ==================================================================
+    function sizeCanvas(cv) {
+        const dpr = Math.min(2, global.devicePixelRatio || 1), W = cv.clientWidth || cv.width || 300, Hh = cv.clientHeight || cv.height || 120;
+        cv.width = Math.round(W * dpr); cv.height = Math.round(Hh * dpr);
+        const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { c: c, W: W, H: Hh };
+    }
+    function drawPreview(cv, kind, type, p, bg) {
+        const o = sizeCanvas(cv), c = o.c, W = o.W, H = o.H;
+        c.fillStyle = bg || '#0b0b0b'; c.fillRect(0, 0, W, H);
+        c.strokeStyle = 'rgba(255,255,255,.06)'; c.lineWidth = 1; c.beginPath();
+        for (let x = 10; x < W; x += 20) { c.moveTo(x, 0); c.lineTo(x, H); } for (let y = 10; y < H; y += 20) { c.moveTo(0, y); c.lineTo(W, y); } c.stroke();
+        const sc = 1.5;
+        if (kind === 'floor') {
+            const rect = [{ x: 22, y: 16 }, { x: W - 22, y: 16 }, { x: W - 22, y: H - 16 }, { x: 22, y: H - 16 }];
+            c.fillStyle = rgbaOf(p.color, clamp(p.alpha, 0, 100) / 100); c.fillRect(22, 16, W - 44, H - 32);
+            c.save(); c.beginPath(); c.rect(22, 16, W - 44, H - 32); c.clip();
+            if (p.pattern !== 'none') paintPattern(c, bboxOf(rect), p);
+            if (p.noise) { for (let i = 0; i < 160; i++) { const g = Math.floor(Math.random() * 120); c.fillStyle = 'rgba(' + g + ',' + g + ',' + g + ',.3)'; c.fillRect(22 + Math.random() * (W - 44), 16 + Math.random() * (H - 32), 1.4, 1.4); } }
+            c.restore(); c.strokeStyle = 'rgba(255,255,255,.35)'; c.lineWidth = 1.5; c.strokeRect(22, 16, W - 44, H - 32);
+        } else if (kind === 'wall') {
+            strokeSeg(c, [26, H - 26], [W - 26, H - 26], p, sc); strokeSeg(c, [W - 26, H - 26], [W - 26, 26], p, sc); strokeSeg(c, [26, H - 26], [26, 44], p, sc);
+        } else if (kind === 'door') {
+            const y = H - 34, gx0 = W / 2 - 36, gx1 = W / 2 + 36, wp = Object.assign({}, defaultsFor('wall'), { width: 5 });
+            strokeSeg(c, [16, y], [gx0, y], wp, 1); strokeSeg(c, [gx1, y], [W - 16, y], wp, 1);
+            const L = 72;
+            c.save(); c.lineCap = 'round';
+            c.strokeStyle = p['schwelle.color']; c.lineWidth = Number(p['schwelle.strokeWidth']); c.beginPath(); c.moveTo(gx0, y); c.lineTo(gx1, y); c.stroke();
+            if (p['arc.color'] !== undefined) { c.strokeStyle = p['arc.color']; c.lineWidth = Number(p['arc.strokeWidth']); c.beginPath(); c.arc(gx0, y, L, -Math.PI / 2, 0); c.stroke(); }
+            c.strokeStyle = p['blatt.color']; c.lineWidth = Number(p['blatt.strokeWidth']);
+            const ef = p['blatt.effect'], es = Number(p['blatt.effectStrength']) || 0;
+            if (ef === 'shadow' || ef === 'glow') { c.shadowColor = p['blatt.effectColor']; c.shadowBlur = es * (ef === 'glow' ? 0.4 : 0.25); if (ef === 'shadow') { c.shadowOffsetX = 2; c.shadowOffsetY = 2; } }
+            c.beginPath(); c.moveTo(gx0, y); c.lineTo(gx0, y - L); c.stroke();
+            if (ef === 'outline') { c.shadowBlur = 0; c.strokeStyle = p['blatt.effectColor']; c.lineWidth = Number(p['blatt.strokeWidth']) + es / 20; c.globalAlpha = .5; c.beginPath(); c.moveTo(gx0, y); c.lineTo(gx0, y - L); c.stroke(); }
+            c.restore();
+            if (p['hinge.color'] !== undefined) { c.fillStyle = p['hinge.color']; c.beginPath(); c.arc(gx0, y, Number(p['hinge.strokeWidth']) + 1.5, 0, 6.2832); c.fill(); }
+        } else if (kind === 'window') {
+            const y = H - 36, wp = Object.assign({}, defaultsFor('wall'), { width: 5 });
+            strokeSeg(c, [16, y], [W * 0.2, y], wp, 1); strokeSeg(c, [W * 0.4, y], [W * 0.6, y], wp, 1); strokeSeg(c, [W * 0.8, y], [W - 16, y], wp, 1);
+            const lw = 4 * p.lineScale / 100;
+            c.save(); c.lineWidth = lw; c.lineCap = 'butt';
+            c.strokeStyle = p.closedColor; c.beginPath(); c.moveTo(W * 0.2, y); c.lineTo(W * 0.4, y); c.stroke();
+            c.strokeStyle = p.openColor; c.beginPath(); c.moveTo(W * 0.6, y); c.lineTo(W * 0.8, y); c.stroke(); c.beginPath(); c.moveTo(W * 0.6, y); c.lineTo(W * 0.6, y - 34); c.stroke();
+            c.restore(); c.fillStyle = 'rgba(255,255,255,.55)'; c.font = '11px sans-serif'; c.textAlign = 'center'; c.fillText('geschlossen', W * 0.3, y - 10); c.fillText('offen', W * 0.7, y + 18);
+        } else {
+            const w = 96, hh = 58, x = (W - w) / 2, y = (H - hh) / 2, native = nativeColor(UI.subject) || '#8aafc0';
+            c.save(); c.globalAlpha = clamp(p.alpha, 0, 100) / 100;
+            c.fillStyle = p.color || native; c.beginPath(); (c.roundRect ? c.roundRect(x, y, w, hh, 8) : c.rect(x, y, w, hh)); c.fill();
+            c.lineWidth = 2; c.strokeStyle = p.outlineColor || 'rgba(255,255,255,.85)'; c.stroke(); c.restore();
+            c.font = '24px "Segoe UI Emoji","Apple Color Emoji",sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; c.fillText(kindInfo(kind).icon, W / 2, H / 2 + 1);
+        }
+    }
+    function paintPreview() {
+        const cv = $('ds-prev'); if (!cv || !UI.res || !UI.subject) return;
+        try { drawPreview(cv, UI.subject.kind, UI.subject.type, UI.res.upTo.props, sceneOf(UI.res.proj).bg || '#0b0b0b'); } catch (e) { note('Vorschau', e.message); }
+    }
+
+    // ==================================================================
+    // Steuerelemente
+    // ==================================================================
+    function ctlColor(def, live, commit) {
+        const sw = h('input', { type: 'color', class: 'ds-sw', 'aria-label': def.l }), hex = h('input', { type: 'text', class: 'ds-hex', maxlength: '9', spellcheck: 'false', 'aria-label': def.l + ' (Hex-Wert)', autocomplete: 'off' });
+        let cur = null;
+        const pal = h('div', { class: 'ds-pal' }, PALETTE.map(c => h('button', { type: 'button', class: 'ds-chip', style: 'background:' + c, title: c, 'aria-label': c, onclick: () => { cur = c; sw.value = c; hex.value = c; commit(c); } })));
+        sw.addEventListener('input', () => { cur = sw.value; hex.value = sw.value; live(sw.value); });
+        sw.addEventListener('change', () => commit(sw.value));
+        hex.addEventListener('change', () => { const v = hex6(hex.value.trim()); if (v) { sw.value = v; hex.value = v; cur = v; commit(v); } else hex.value = cur || ''; });
+        return { el: h('div', { class: 'ds-color' }, h('div', { class: 'ds-colrow' }, sw, hex), pal), set(v, native) { cur = v; const s = hex6(v || native || '#888888') || '#888888'; sw.value = s; hex.value = v ? (hex6(v) || v) : ''; hex.placeholder = v ? '' : 'Original'; } };
+    }
+    function ctlRange(def, live, commit) {
+        const r = h('input', { type: 'range', class: 'ds-range', min: def.min, max: def.max, step: def.step || 1, 'aria-label': def.l });
+        const n = h('input', { type: 'number', class: 'ds-num', min: def.min, max: def.max, step: def.step || 1, 'aria-label': def.l + ' (Zahl)' });
+        r.addEventListener('input', () => { n.value = r.value; live(+r.value); });
+        r.addEventListener('change', () => commit(+r.value));
+        n.addEventListener('change', () => { const v = clamp(+n.value || 0, def.min, def.max); r.value = v; n.value = v; commit(v); });
+        return { el: h('div', { class: 'ds-rangerow' }, r, n, h('span', { class: 'ds-unit' }, (def.unit || '').trim())), set(v) { r.value = v; n.value = Math.round(v * 100) / 100; } };
+    }
+    function ctlSelect(def, live, commit) {
+        const s = h('select', { class: 'ds-select', 'aria-label': def.l }, def.opt.map(o => h('option', { value: o[0] }, o[1])));
+        s.addEventListener('change', () => commit(s.value));
+        return { el: s, set(v) { s.value = v; } };
+    }
+    function ctlSeg(def, live, commit) {
+        const btns = def.opt.map(o => h('button', { type: 'button', class: 'ds-segb', 'data-v': o[0], onclick: () => commit(o[0]) }, o[1]));
+        return { el: h('div', { class: 'ds-seg', role: 'group', 'aria-label': def.l }, btns), set(v) { btns.forEach(b => { const on = b.getAttribute('data-v') === String(v); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }); } };
+    }
+    function ctlToggle(def, live, commit) {
+        let cur = false;
+        const b = h('button', { type: 'button', class: 'ds-switch', role: 'switch', 'aria-label': def.l, onclick: () => { cur = !cur; b.classList.toggle('on', cur); b.setAttribute('aria-checked', cur ? 'true' : 'false'); commit(cur); } }, h('i'));
+        return { el: b, set(v) { cur = !!v; b.classList.toggle('on', cur); b.setAttribute('aria-checked', cur ? 'true' : 'false'); } };
+    }
+    const MAKE = { color: ctlColor, range: ctlRange, select: ctlSelect, seg: ctlSeg, toggle: ctlToggle };
+
+    // Zeile = Beschriftung + Herkunft + Steuerelement + Zurücksetzen
+    function buildRow(def, onApply, getInfo) {
+        const badge = h('span', { class: 'ds-src' }), rst = h('button', { type: 'button', class: 'ds-rst', title: 'Gesetzten Wert entfernen (geerbten Wert verwenden)', 'aria-label': def.l + ' zurücksetzen' }, '↺');
+        const ctl = MAKE[def.t](def, v => onApply(def.k, v, true), v => onApply(def.k, v, false));
+        const el = h('div', { class: 'ds-row t-' + def.t }, h('div', { class: 'ds-rowhead' }, h('span', { class: 'ds-lab' }, def.l), badge, rst), ctl.el);
+        rst.addEventListener('click', () => onApply(def.k, undefined, false));
+        return { def: def, el: el, badge: badge, rst: rst, ctl: ctl, update() {
+            const I = getInfo(); if (!I) return;
+            const p = I.upTo.props, v = p[def.k], src = I.upTo.src[def.k], here = Object.prototype.hasOwnProperty.call(I.own, def.k);
+            el.hidden = !!(def.showIf && !def.showIf(p));
+            ctl.set(v, I.native);
+            el.classList.toggle('set', here);
+            rst.hidden = !here;
+            const fs = I.full.src[def.k], over = fs !== 'default' && LEVEL_NO[fs] > LEVEL_NO[I.level] && !eq(I.full.props[def.k], v);
+            badge.textContent = here ? '● hier gesetzt' : (src === 'default' ? 'Standard' : '↑ ' + LEVEL_LABEL[src]);
+            badge.className = 'ds-src' + (here ? ' here' : (src === 'default' ? '' : ' inh'));
+            if (over) { badge.textContent += ' · ⚠ in ' + LEVEL_LABEL[I.full.src[def.k]] + ' überschrieben'; badge.classList.add('warn'); }
+        } };
+    }
+
+    // ==================================================================
+    // Reiter: Gestalten
+    // ==================================================================
+    const infoNow = () => { const t = targetNow(); if (!t) return null; const r = resolveUI(t); if (r) { r.native = nativeColor(t.subject); } UI.res = r; return r; };
+    function refreshRows() { const I = infoNow(); UI.rows.forEach(r => r.update()); paintPreview(); renderFooter(); return I; }
+    function onApplyRow(k, v, liveFlag) {
+        const t = targetNow(); if (!t) return;
+        applyProp(t, k, v);
+        if (liveFlag) { infoNow(); paintPreview(); UI.rows.forEach(r => { if (r.def.k === k) { r.el.classList.toggle('set', true); r.rst.hidden = false; r.badge.textContent = '● hier gesetzt'; r.badge.className = 'ds-src here'; } else if (r.def.showIf) r.el.hidden = !r.def.showIf(UI.res.upTo.props); }); return; }
+        refreshRows();
+    }
+    function subjectTitle() {
+        const s = UI.subject; if (!s) return 'Nichts ausgewählt';
+        if (s.kind === 'floor') return 'Boden';
+        if (s.kind === 'wall') return s.wallIdx != null ? 'Wand ' + (s.wallIdx + 1) : 'Wände';
+        return s.type ? typeLabel(s.kind, s.type) : kindInfo(s.kind).plural;
+    }
+    function buildDesign() {
+        const body = h('div', { class: 'ds-pane' });
+        const chips = h('div', { class: 'ds-kinds', role: 'group', 'aria-label': 'Was gestalten?' }, KINDS.map(k => h('button', { type: 'button', class: 'ds-kind' + (UI.subject && UI.subject.kind === k.k ? ' on' : ''), 'aria-pressed': UI.subject && UI.subject.kind === k.k ? 'true' : 'false', title: k.plural, onclick: () => { UI.sel = null; UI.subject = { kind: k.k, type: null, el: null }; fixScope(); renderAll(); } }, h('span', { class: 'i', 'aria-hidden': 'true' }, k.icon), h('span', { class: 't' }, k.label))));
+        body.appendChild(chips);
+        const s = UI.subject;
+        if (!s) { body.appendChild(h('div', { class: 'ds-empty' }, 'Wähle oben, was du gestalten möchtest – oder klicke ein Element im Plan an.')); return body; }
+        const selTxt = hasEl(s) ? (s.kind === 'wall' ? 'Ausgewählt: Wand ' + (s.wallIdx + 1) + ' · ' + roomName() : 'Ausgewählt: ' + typeLabel(s.kind, s.type) + ' · ' + roomName()) : (s.kind === 'floor' ? 'Gestaltet wird der Boden – gilt für ' : 'Gestaltet werden alle ') + (hasEl(s) ? '' : (s.kind === 'floor' ? 'Räume.' : kindInfo(s.kind).plural + '.'));
+        body.appendChild(h('div', { class: 'ds-selinfo' + (hasEl(s) ? ' has' : '') }, h('span', null, selTxt), hasEl(s) ? h('button', { type: 'button', class: 'ds-link', onclick: () => { UI.sel = null; UI.subject = { kind: s.kind, type: null, el: null }; const RD = getRD(); if (RD) RD.designerSelection = null; global.hit = null; fixScope(); renderAll(); redraw(); } }, 'Auswahl aufheben') : h('span', { class: 'ds-hint' }, 'Tipp: Ein Klick im Plan wählt ein einzelnes Element.')));
+        body.appendChild(h('div', { class: 'ds-card prev' }, h('div', { class: 'ds-prevt' }, h('b', null, subjectTitle()), h('span', { class: 'ds-dim' }, 'Vorschau')), h('canvas', { id: 'ds-prev', class: 'ds-prev', 'aria-label': 'Vorschau' })));
+        UI.rows = [];
+        infoNow();
+        const getInfo = () => UI.res;
+        schemaFor(s.kind, s.type).forEach(g => {
+            const det = h('details', { class: 'ds-group', open: true }, h('summary', null, g.g));
+            g.items.forEach(def => { const row = buildRow(def, onApplyRow, getInfo); UI.rows.push(row); det.appendChild(row.el); });
+            body.appendChild(det);
+        });
+        if (s.kind === 'door' && s.type && !schemaFor(s.kind, s.type).length) body.appendChild(h('div', { class: 'ds-empty' }, 'Dieser Türtyp hat keine gestaltbaren Bauteile.'));
+        if (isObjKind(s.kind)) body.appendChild(h('div', { class: 'ds-note' }, 'Ohne eigene Farbe gilt die Originalfarbe des Objekts. „Deckkraft“ und „Umriss“ wirken im Plan und in der Ansicht.'));
+        if (s.kind === 'window') body.appendChild(h('div', { class: 'ds-note' }, 'Fensterfarben wirken im Plan. In 3D zeigen Fenster ihr Glas in den Standardfarben.'));
+        UI.rows.forEach(r => r.update());
+        return body;
+    }
+    function renderFooter() {
+        const f = $('ds-foot'); if (!f) return;
+        f.replaceChildren();
+        if (UI.tab !== 'design' || !UI.subject) { f.hidden = true; return; }
+        f.hidden = false;
+        const s = UI.subject, t = targetNow(), el = hasEl(s);
+        const seg = (opts, cur, onPick) => h('div', { class: 'ds-seg wide', role: 'group' }, opts.map(o => h('button', { type: 'button', class: 'ds-segb' + (o[0] === cur ? ' on' : ''), 'aria-pressed': o[0] === cur ? 'true' : 'false', disabled: o[2] ? true : null, onclick: () => onPick(o[0]) }, o[1])));
+        f.appendChild(h('div', { class: 'ds-foot-t' }, 'Wo soll es gelten?'));
+        f.appendChild(seg([['element', s.kind === 'wall' ? 'Diese Wand' : 'Dieses', !el], ['room', 'Raum'], ['floor', 'Etage'], ['project', 'Projekt']], t.level, v => { UI.scope = v; renderAll(); }));
+        if (s.type && s.kind !== 'floor' && s.kind !== 'wall' && t.level !== 'element') f.appendChild(seg([['type', 'Nur ' + typeLabel(s.kind, s.type)], ['kind', 'Alle ' + kindInfo(s.kind).plural]], UI.mode, v => { UI.mode = v; renderAll(); }));
+        const n = countAffected(t), where = t.level === 'element' ? 'nur dieses Element' : t.level === 'room' ? 'im Raum „' + roomName() + '“' : t.level === 'floor' ? 'in der Etage „' + floorName() + '“' : 'im ganzen Projekt';
+        const what = t.level === 'element' ? '' : (s.kind === 'floor' ? 'Böden' : s.kind === 'wall' ? 'Wände' : (t.type ? typeLabel(s.kind, t.type) : kindInfo(s.kind).plural));
+        f.appendChild(h('div', { class: 'ds-foot-s' }, t.level === 'element' ? 'Gilt ' + where + '.' : 'Betrifft ' + n + ' ' + what + ' ' + where + '.'));
+        const own = UI.res && keysOf(UI.res.own).length;
+        f.appendChild(h('button', { type: 'button', class: 'ds-btn', disabled: own ? null : true, onclick: () => { clearBag(t); refreshRows(); toast('Auf dieser Ebene zurückgesetzt.'); } }, '↺ Diese Ebene zurücksetzen'));
+    }
+
+    // ==================================================================
+    // Reiter: Szene
+    // ==================================================================
+    function buildScene() {
+        const body = h('div', { class: 'ds-pane' });
+        const defs = [
+            { k: 'bg', t: 'color', l: 'Hintergrund', nullable: true, def: '#000000' },
+            { k: 'gridColor', t: 'color', l: 'Rasterfarbe', nullable: true, def: '#444444' },
+            { k: 'gridAlpha', t: 'range', l: 'Rasterstärke', min: 0, max: 100, unit: '%', def: 25 },
+            { k: 'view', t: 'toggle', l: 'Stil auch in Ansicht und 3D anwenden', def: true }];
+        const rows = [];
+        const card = h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Bühne'), h('p', { class: 'ds-p' }, 'Hintergrund und Raster des Plans. Gilt für das ganze Projekt.'));
+        const upd = () => rows.forEach(r => r.update());
+        defs.forEach(def => {
+            const row = buildRow(def, (k, v) => { setScene(k, v); upd(); }, () => null);
+            row.update = () => {
+                const s2 = sceneOf(getProject()), has = Object.prototype.hasOwnProperty.call(s2, def.k), v = has ? s2[def.k] : def.def;
+                row.ctl.set(def.t === 'color' ? (has ? v : null) : v, def.def); row.rst.hidden = !has; row.el.classList.toggle('set', has);
+                row.badge.textContent = has ? '● gesetzt' : 'Standard'; row.badge.className = 'ds-src' + (has ? ' here' : '');
+            };
+            rows.push(row); card.appendChild(row.el);
+        });
+        upd();
+        body.appendChild(card);
+        body.appendChild(h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Gut zu wissen'),
+            h('ul', { class: 'ds-ul' }, h('li', null, 'Böden, Wände und Elemente gestaltest du im Reiter „Gestalten“.'), h('li', null, 'Fertige Looks findest du im Reiter „Stile“.'), h('li', null, 'Ist „Stil auch in Ansicht und 3D“ aus, bleibt die Ansicht im Standard-Look.'))));
+        return body;
+    }
+
+    // ==================================================================
+    // Reiter: Stile
+    // ==================================================================
+    function presetProps(p, kind, type) { const o = Object.assign({}, defaultsFor(kind, type)); const d = p.defaults && p.defaults[kind]; if (d) Object.keys(d).forEach(k => { o[k] = d[k]; }); return o; }
+    function drawPresetThumb(cv, p) {
+        const o = sizeCanvas(cv), c = o.c, W = o.W, Hh = o.H, bg = (p.scene && p.scene.bg) || '#0b0b0b';
+        c.fillStyle = bg; c.fillRect(0, 0, W, Hh);
+        if (p.scene && p.scene.gridColor) { c.strokeStyle = rgbaOf(p.scene.gridColor, (p.scene.gridAlpha === undefined ? 25 : p.scene.gridAlpha) / 100); c.lineWidth = 1; c.beginPath(); for (let x = 8; x < W; x += 16) { c.moveTo(x, 0); c.lineTo(x, Hh); } for (let y = 8; y < Hh; y += 16) { c.moveTo(0, y); c.lineTo(W, y); } c.stroke(); }
+        const fl = presetProps(p, 'floor'), wl = presetProps(p, 'wall'), dr = presetProps(p, 'door', 'zimmertuer'), fu = presetProps(p, 'furniture'), de = presetProps(p, 'device');
+        const x0 = 12, y0 = 10, x1 = W - 12, y1 = Hh - 12, rect = [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+        c.fillStyle = rgbaOf(fl.color, clamp(fl.alpha, 0, 100) / 100); c.fillRect(x0, y0, x1 - x0, y1 - y0);
+        c.save(); c.beginPath(); c.rect(x0, y0, x1 - x0, y1 - y0); c.clip(); if (fl.pattern !== 'none') paintPattern(c, bboxOf(rect), Object.assign({}, fl, { patternScale: fl.patternScale * 0.45 })); c.restore();
+        const w2 = Object.assign({}, wl, { width: Math.max(1.5, wl.width * 0.6) });
+        strokeSeg(c, [x0, y0], [x1, y0], w2, 1); strokeSeg(c, [x1, y0], [x1, y1], w2, 1); strokeSeg(c, [x1, y1], [x0, y1], w2, 1); strokeSeg(c, [x0, y1], [x0, y0], w2, 1);
+        const dx = x0 + 22, dy = y1;
+        c.save(); c.lineCap = 'round'; c.strokeStyle = dr['blatt.color']; c.lineWidth = Math.max(1.5, Number(dr['blatt.strokeWidth']) * 0.6); c.beginPath(); c.moveTo(dx, dy); c.lineTo(dx, dy - 20); c.stroke();
+        c.strokeStyle = dr['arc.color'] !== undefined ? dr['arc.color'] : dr['blatt.color']; c.lineWidth = 1; c.beginPath(); c.arc(dx, dy, 20, -Math.PI / 2, 0); c.stroke(); c.restore();
+        const sq = (x, y, w, hh, col, ol) => { c.fillStyle = col || '#8aafc0'; c.fillRect(x, y, w, hh); c.strokeStyle = ol || 'rgba(255,255,255,.7)'; c.lineWidth = 1; c.strokeRect(x, y, w, hh); };
+        sq(x1 - 46, y0 + 12, 32, 18, fu.color, fu.outlineColor); sq(x1 - 30, y1 - 30, 16, 16, de.color || '#ffd76a', de.outlineColor);
+    }
+    function applyPreset(p, clearOver) {
+        const proj = getProject(); if (!proj) return;
+        const s = ensureStyle(proj);
+        if (keysOf(p.scene).length) s.scene = clone(p.scene); else delete s.scene;
+        if (keysOf(p.defaults).length) s.defaults = clone(p.defaults); else delete s.defaults;
+        s.preset = p.id;
+        if (clearOver) clearOverrides(proj);
+        touch(); applyScene(); redraw(); DIRTY.proj = true; DIRTY.room = true; flushSave();
+    }
+    function allElements(proj) {
+        const RD = getRD(), out = [];
+        keysOf(proj.rooms).forEach(id => { const r = proj.rooms[id]; [].concat(r.doors || [], Array.isArray(r.windows) ? r.windows : [], r.furniture || [], r.devices || [], r.smartContainers || [], r.garden || []).forEach(e => { if (isObj(e)) out.push(e); }); });
+        if (RD) [].concat(RD.doors || [], RD.windows || [], RD.furniture || [], RD.devices || [], RD.smartContainers || [], RD.garden || []).forEach(e => out.push(e));
+        keysOf(proj.windows).forEach(id => out.push(proj.windows[id]));
+        return out;
+    }
+    function clearOverrides(proj) {
+        keysOf(proj.floors).forEach(id => { if (proj.floors[id]) delete proj.floors[id].style; });
+        keysOf(proj.rooms).forEach(id => { if (proj.rooms[id]) delete proj.rooms[id].style; });
+        allElements(proj).forEach(e => { if (isObj(e) && e.style) delete e.style; });
+    }
+    function resetAll() { const proj = getProject(); if (!proj) return; clearOverrides(proj); const s = ensureStyle(proj); delete s.scene; delete s.defaults; delete s.preset; touch(); applyScene(); redraw(); DIRTY.proj = DIRTY.room = true; flushSave(); }
+    function exportStyle(name) {
+        const proj = getProject(), s = (proj && proj.style) || {};
+        const data = { type: 'smarthome-style', v: 1, name: name || 'Mein Stil', scene: clone(s.scene || {}), defaults: clone(s.defaults || {}) };
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), a = h('a', { href: URL.createObjectURL(blob), download: 'smarthome_stil_' + String(data.name).replace(/[^\w\-äöüÄÖÜß]+/g, '_') + '.json' });
+        doc.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    }
+    function parseStyleJson(text) {
+        let d; try { d = JSON.parse(text); } catch (e) { return { err: 'Das ist kein gültiges JSON.' }; }
+        if (!isObj(d) || d.type !== 'smarthome-style' || !isObj(d.defaults)) return { err: 'Das ist keine SmartHome-Stildatei.' };
+        const defaults = {};
+        Object.keys(d.defaults).forEach(key => {
+            const kind = key.split(':')[0]; if (!KINDS.some(k => k.k === kind) || !isObj(d.defaults[key])) return;
+            const type = key.indexOf(':') > 0 ? key.split(':')[1] : null, def = defaultsFor(kind, type), bag = {};
+            Object.keys(d.defaults[key]).forEach(pk => { if (pk in def) bag[pk] = d.defaults[key][pk]; });
+            if (keysOf(bag).length) defaults[key] = bag;
+        });
+        const scene = {}; if (isObj(d.scene)) ['bg', 'gridColor', 'gridAlpha', 'view'].forEach(k => { if (d.scene[k] !== undefined) scene[k] = d.scene[k]; });
+        return { preset: { id: 'imp_' + Date.now(), name: String(d.name || 'Importierter Stil').slice(0, 40), desc: 'Importiert', scene: scene, defaults: defaults } };
+    }
+    function buildStyles() {
+        const body = h('div', { class: 'ds-pane' }), proj = getProject(), cur = proj && proj.style && proj.style.preset;
+        const lib = loadLib(), all = PRESETS.concat(lib.map(p => Object.assign({}, p, { custom: true })));
+        const clearCb = h('input', { type: 'checkbox', id: 'ds-clearov', checked: UI.clearOver ? true : null, onchange: e => { UI.clearOver = e.target.checked; } });
+        body.appendChild(h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Fertige Stile'), h('p', { class: 'ds-p' }, 'Ein Klick stellt Boden, Wände, Türen, Fenster, Objekte und Bühne für das ganze Projekt um.'),
+            h('label', { class: 'ds-check' }, clearCb, ' Einzelne Anpassungen in Räumen, Etagen und Elementen dabei entfernen')));
+        const grid = h('div', { class: 'ds-presets' });
+        all.forEach(p => {
+            const cv = h('canvas', { class: 'ds-thumb', 'aria-hidden': 'true' });
+            const card = h('div', { class: 'ds-preset' + (cur === p.id ? ' on' : '') }, h('button', { type: 'button', class: 'ds-pbtn', 'aria-label': 'Stil ' + p.name + ' anwenden', onclick: () => { applyPreset(p, UI.clearOver); toast('Stil „' + p.name + '“ angewendet.'); renderAll(); } }, cv, h('span', { class: 'n' }, p.name), h('span', { class: 'd' }, p.desc || '')));
+            if (p.custom) card.appendChild(h('button', { type: 'button', class: 'ds-pdel', title: 'Aus meiner Bibliothek löschen', 'aria-label': 'Stil ' + p.name + ' löschen', onclick: () => { saveLib(loadLib().filter(x => x.id !== p.id)); renderAll(); } }, '✕'));
+            grid.appendChild(card); setTimeout(() => { try { drawPresetThumb(cv, p); } catch (e) { /* ignore */ } }, 0);
+        });
+        body.appendChild(grid);
+        const nameIn = h('input', { type: 'text', class: 'ds-text', id: 'ds-pname', maxlength: '40', placeholder: 'Name für den aktuellen Stil', 'aria-label': 'Name des Stils' });
+        const fileIn = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: e => { const f = e.target.files[0]; if (!f) return; const rd = new FileReader(); rd.onload = () => { const r = parseStyleJson(String(rd.result)); if (r.err) toast(r.err); else { saveLib([r.preset].concat(loadLib())); toast('Stil „' + r.preset.name + '“ importiert.'); renderAll(); } }; rd.readAsText(f); e.target.value = ''; } });
+        body.appendChild(h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Meine Stile'),
+            h('p', { class: 'ds-p' }, 'Speichert die Projekt-Standards und die Bühne als eigene Vorlage. Sie steht in allen Projekten dieses Browsers zur Verfügung.'),
+            h('div', { class: 'ds-inline' }, nameIn, h('button', { type: 'button', class: 'ds-btn primary', onclick: () => {
+                const proj2 = getProject(), s = (proj2 && proj2.style) || {}, nm = (nameIn.value || '').trim();
+                if (!nm) { toast('Bitte einen Namen eingeben.'); nameIn.focus(); return; }
+                if (!keysOf(s.defaults).length && !keysOf(s.scene).length) { toast('Es gibt noch keine Projekt-Standards zum Speichern. Stelle sie im Reiter „Gestalten“ auf „Projekt“.'); return; }
+                saveLib([{ id: 'u_' + Date.now(), name: nm, desc: 'Eigener Stil', scene: clone(s.scene || {}), defaults: clone(s.defaults || {}) }].concat(loadLib())); toast('Stil „' + nm + '“ gespeichert.'); renderAll();
+            } }, 'Speichern')),
+            h('div', { class: 'ds-btnrow' }, h('button', { type: 'button', class: 'ds-btn', onclick: () => exportStyle((nameIn.value || '').trim() || (cur && ((PRESETS.find(p => p.id === cur) || {}).name)) || 'Mein Stil') }, '⭳ Stil exportieren'), h('button', { type: 'button', class: 'ds-btn', onclick: () => fileIn.click() }, '⭱ Stil importieren'), fileIn)));
+        body.appendChild(h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Alles zurücksetzen'), h('p', { class: 'ds-p' }, 'Entfernt alle Stile des Projekts (Standards, Etagen, Räume, Elemente, Bühne). Das Projekt sieht danach aus wie vor dem Designer. Rückgängig machen kannst du es mit „Undo“.'),
+            h('button', { type: 'button', class: 'ds-btn danger', onclick: () => { if (global.confirm('Wirklich alle Stile dieses Projekts entfernen?')) { resetAll(); toast('Alle Stile entfernt.'); renderAll(); } } }, 'Alle Stile entfernen')));
+        return body;
+    }
+
+    // ==================================================================
+    // Reiter: Übersicht
+    // ==================================================================
+    function bagSummary(b) { return keysOf(b).filter(k => k.charAt(0) !== '_').length; }
+    function labelOfKey(key) { const kind = key.split(':')[0], type = key.indexOf(':') > 0 ? key.split(':')[1] : null; return type ? 'Alle ' + typeLabel(kind, type) : 'Alle ' + kindInfo(kind).plural; }
+    function buildOverview() {
+        const body = h('div', { class: 'ds-pane' }), proj = getProject();
+        if (!proj) { body.appendChild(h('div', { class: 'ds-empty' }, 'Kein Projekt geladen.')); return body; }
+        flushSave();
+        const RD0 = getRD(), actId = safe(() => activeRoomId, null), rows = [];
+        const s = proj.style || {};
+        keysOf(s.defaults).forEach(key => rows.push({ lvl: 'Projekt', name: labelOfKey(key), n: bagSummary(s.defaults[key]), clear: () => { delete s.defaults[key]; if (!keysOf(s.defaults).length) delete s.defaults; } }));
+        if (keysOf(s.scene).length) rows.push({ lvl: 'Projekt', name: 'Bühne (Hintergrund, Raster)', n: keysOf(s.scene).length, clear: () => { delete s.scene; } });
+        keysOf(proj.floors).forEach(id => { const f = proj.floors[id]; if (f && f.style && f.style.defaults) keysOf(f.style.defaults).forEach(key => rows.push({ lvl: 'Etage', name: (f.name || id) + ' · ' + labelOfKey(key), n: bagSummary(f.style.defaults[key]), clear: () => { delete f.style.defaults[key]; if (!keysOf(f.style.defaults).length) delete f.style; } })); });
+        keysOf(proj.rooms).forEach(id => {
+            const r = proj.rooms[id]; if (!r) return;
+            if (r.style && r.style.defaults) keysOf(r.style.defaults).forEach(key => rows.push({ lvl: 'Raum', name: (r.name || id) + ' · ' + labelOfKey(key), n: bagSummary(r.style.defaults[key]), clear: () => { delete r.style.defaults[key]; if (!keysOf(r.style.defaults).length) delete r.style.defaults; if (!keysOf(r.style).length) delete r.style; } }));
+            if (r.style && r.style.walls && r.style.walls.length) rows.push({ lvl: 'Raum', name: (r.name || id) + ' · einzelne Wände (' + r.style.walls.length + ')', n: r.style.walls.length, clear: () => { delete r.style.walls; delete r.style.wn; if (!keysOf(r.style).length) delete r.style; } });
+            const L = (k, a) => ((id === actId && RD0 && Array.isArray(RD0[a])) ? RD0[a] : (r[a] || [])).map(e => [k, e]);
+            const els = [].concat(L('door', 'doors'), L('furniture', 'furniture'), L('device', 'devices'), L('smart', 'smartContainers'), L('garden', 'garden'));
+            els.forEach(x => { const e = x[1]; if (isObj(e) && isObj(e.style) && keysOf(e.style).length) rows.push({ lvl: 'Element', name: (r.name || id) + ' · ' + typeLabel(x[0], e.type), n: bagSummary(e.style), clear: () => { delete e.style; } }); });
+        });
+        const head = h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Gesetzte Anpassungen', h('span', { class: 'ds-count' }, String(rows.length))));
+        if (!rows.length) head.appendChild(h('p', { class: 'ds-p' }, 'Es gibt noch keine Anpassungen – alles sieht aus wie bisher.'));
+        const list = h('div', { class: 'ds-list' });
+        rows.forEach(rw => list.appendChild(h('div', { class: 'ds-li' }, h('span', { class: 'ds-lvl l-' + rw.lvl }, rw.lvl), h('span', { class: 'nm' }, rw.name), h('span', { class: 'ds-dim' }, rw.n + (rw.n === 1 ? ' Wert' : ' Werte')),
+            h('button', { type: 'button', class: 'ds-x', title: 'Entfernen', 'aria-label': 'Anpassung entfernen', onclick: () => { rw.clear(); touch(); applyScene(); redraw(); DIRTY.proj = DIRTY.room = true; flushSave(); renderAll(); } }, '✕'))));
+        head.appendChild(list); body.appendChild(head);
+        const RD = getRD(), V = global.SmartHomeView;
+        const chk = [['Plan: Boden', RD && typeof RD.drawFloor === 'function'], ['Plan: Wände', RD && typeof RD.drawWalls === 'function'], ['Plan: Türen', typeof global.createDoorDesign === 'function'], ['Plan: Fenster', RD && typeof RD.drawWindows === 'function'], ['Plan: Möbel, Geräte, Garten', !!(RD && typeof RD.drawRoomObjects === 'function')],
+            ['SmartHome-Ansicht', !!(V && V.__ds)], ['3D-Modul', !!(global.Smarthome3D)], ['Hilfe-Modul', !!global.SmartHomeHelp]];
+        body.appendChild(h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Verbindung zu Plan, Ansicht und 3D'), h('div', { class: 'ds-checks' }, chk.map(c => h('div', { class: 'ds-chk ' + (c[1] ? 'ok' : 'no') }, h('span', null, c[1] ? '✓' : '–'), c[0]))),
+            h('p', { class: 'ds-p ds-dim' }, 'Ein „–“ heißt nur: Diese Datei ist auf dieser Seite nicht vorhanden. Der Designer arbeitet mit allem, was da ist.'), LOG.length ? h('p', { class: 'ds-p ds-dim' }, 'Meldungen: ' + LOG.slice(-3).join(' · ')) : null));
+        body.appendChild(h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Vorrang'), h('p', { class: 'ds-p' }, 'Was näher am Element liegt, gewinnt: ', h('b', null, 'Element › Raum › Etage › Projekt › Standard'), '. Innerhalb einer Ebene schlägt „Nur diese Art“ die Einstellung „Alle der Kategorie“.')));
+        return body;
+    }
+
+    // ==================================================================
+    // Panel
+    // ==================================================================
+    function renderBody() {
+        const body = $('ds-body'); if (!body) return;
+        const st = body.scrollTop;
+        let pane;
+        try { pane = UI.tab === 'design' ? buildDesign() : UI.tab === 'scene' ? buildScene() : UI.tab === 'styles' ? buildStyles() : buildOverview(); } catch (e) { note('Panel', e.message); pane = h('div', { class: 'ds-empty' }, 'Dieser Bereich konnte nicht geladen werden: ' + e.message); }
+        body.replaceChildren(pane); body.scrollTop = st;
+        UI.root.querySelectorAll('.ds-tab').forEach(b => { const on = b.getAttribute('data-tab') === UI.tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); b.tabIndex = on ? 0 : -1; });
+        renderFooter(); paintPreview();
+        const sub = $('ds-sub'); if (sub) sub.textContent = floorName() + ' › ' + roomName();
+    }
+    function renderAll() { if (UI.open) renderBody(); }
+    function buildRoot() {
+        const close = h('button', { type: 'button', class: 'ds-done', onclick: () => closePanel() }, 'Fertig');
+        const root = h('aside', { id: 'ds-root', class: 'ds-root', role: 'complementary', 'aria-label': 'Designer' },
+            h('header', { class: 'ds-head' }, h('div', { class: 'ds-logo', 'aria-hidden': 'true' }, '✦'), h('div', { class: 'ds-titles' }, h('div', { class: 'ds-title' }, 'Designer'), h('div', { id: 'ds-sub', class: 'ds-subt' }, '')), close),
+            h('nav', { class: 'ds-tabs', role: 'tablist', 'aria-label': 'Bereiche' }, TABS.map(t => h('button', { type: 'button', class: 'ds-tab', role: 'tab', 'data-tab': t[0], onclick: () => { UI.tab = t[0]; renderAll(); } }, h('span', { 'aria-hidden': 'true' }, t[2]), t[1]))),
+            h('div', { id: 'ds-body', class: 'ds-body', tabindex: '-1' }),
+            h('footer', { id: 'ds-foot', class: 'ds-foot' }));
+        UI.root = root;
+        return root;
+    }
+    function setBtn(on) {
+        const b = $('btnDesignerStart'); if (!b) return;
+        b.classList.toggle('active', on); b.textContent = on ? 'Designer beenden' : 'Designer starten'; b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    function initialSubject() {
+        const RD = getRD(), hit = global.hit;
+        if (hit && RD) {
+            const arr = hit.type === 'door' ? RD.doors : hit.type === 'window' ? RD.windows : isObjKind(hit.type) ? RD[LIST_OF[hit.type]] : null;
+            if (arr && arr[hit.index]) { const el = arr[hit.index]; UI.sel = { category: hit.type, index: hit.index, data: el, subCategory: el.type }; UI.subject = subjectFromSel(UI.sel); UI.scope = 'element'; return; }
+        }
+        UI.sel = null; UI.subject = UI.subject && !UI.subject.el ? UI.subject : { kind: 'floor', type: null, el: null }; fixScope();
+    }
+    function openPanel() {
+        if (UI.open) return;
+        migrate();
+        UI.open = true;
+        const RD = getRD(); if (RD) { RD.isDesignerMode = true; RD.designerSelection = null; }
+        setBtn(true);
+        doc.body.appendChild(buildRoot());
+        UI.prevSidebar = doc.documentElement.style.getPropertyValue('--sidebar-width');
+        if (global.innerWidth > 760) doc.documentElement.style.setProperty('--sidebar-width', '392px');
+        doc.body.classList.add('ds-open');
+        bindTapSelect(); initialSubject(); renderBody();
+        requestAnimationFrame(() => { if (UI.root) UI.root.classList.add('in'); });
+    }
+    function closePanel() {
+        if (!UI.open) return;
+        flushSave();
+        UI.open = false;
+        const RD = getRD(); if (RD) { RD.isDesignerMode = false; RD.designerSelection = null; }
+        setBtn(false);
+        if (UI.prevSidebar) doc.documentElement.style.setProperty('--sidebar-width', UI.prevSidebar); else doc.documentElement.style.removeProperty('--sidebar-width');
+        doc.body.classList.remove('ds-open');
+        const root = UI.root; UI.root = null;
+        if (root) { root.classList.remove('in'); setTimeout(() => root.remove(), 160); }
+        global.hit = null; redraw();
+    }
+    const togglePanel = () => (UI.open ? closePanel() : openPanel());
+
+    // Touch und Stift: Der Editor wählt im Designer-Modus nur per Maus aus. Ein kurzer Tipp im Plan wählt hier genauso aus.
+    function tapSelect(cx, cy) {
+        const RD = getRD(); if (!RD || !RD.canvas || typeof RD.hitTest !== 'function') return;
+        const r = RD.canvas.getBoundingClientRect(), hit = RD.hitTest(cx - r.left, cy - r.top);
+        if (!hit || hit.type === 'empty') return;
+        let el = null;
+        if (hit.type === 'door') el = RD.doors[hit.index]; else if (hit.type === 'window') el = RD.windows[hit.index]; else if (hit.type === 'point') el = RD.points[hit.index]; else if (hit.type === 'wall') el = hit.data;
+        else if (isObjKind(hit.type)) el = (RD[LIST_OF[hit.type]] || [])[hit.index];
+        if (hit.type !== 'point' && !el) return;
+        global.hit = hit;
+        const sel = { source: 'canvas', category: hit.type, subCategory: (el && typeof el.type === 'string') ? el.type : 'keine Unterkategorie', index: hit.index === undefined ? null : hit.index, data: el };
+        RD.designerSelection = sel;
+        RD.openDesignerPanel(sel); redraw();
+    }
+    function bindTapSelect() {
+        const RD = getRD();
+        if (!RD || !RD.canvas || RD.canvas.__dsTap) return;
+        RD.canvas.__dsTap = true;
+        let s = null;
+        RD.canvas.addEventListener('pointerdown', e => { if (!UI.open || e.pointerType === 'mouse') { s = null; return; } s = { x: e.clientX, y: e.clientY, t: Date.now(), id: e.pointerId }; }, true);
+        RD.canvas.addEventListener('pointerup', e => {
+            if (!UI.open || !s || e.pointerId !== s.id) return;
+            const quick = Date.now() - s.t < 600 && Math.hypot(e.clientX - s.x, e.clientY - s.y) < 10; s = null;
+            if (quick) setTimeout(() => { try { tapSelect(e.clientX, e.clientY); } catch (err) { note('Tipp', err.message); } }, 80);
+        }, true);
+    }
+
+    // ==================================================================
+    // Stile (CSS)
+    // ==================================================================
+    function injectStyles() {
+        if ($('ds-style')) return;
+        const css = [
+            '#designerPanel{display:none!important}',
+            '.ds-root{--bg:#0c0707;--bg2:#150a0a;--card:rgba(60,0,0,.26);--line:rgba(255,0,0,.28);--line2:rgba(255,255,255,.10);--acc:#ff5a5a;--txt:#f1e6e6;--dim:#b8a4a4;--btn:rgba(70,0,0,.5);position:fixed;top:48px;right:0;bottom:0;width:392px;max-width:100vw;z-index:100000;display:flex;flex-direction:column;box-sizing:border-box;background:var(--bg);color:var(--txt);font:13px/1.45 "Consolas","Courier New",monospace;border-left:1px solid var(--line);box-shadow:-8px 0 26px rgba(0,0,0,.6);opacity:0;transform:translateX(28px);transition:opacity .15s ease,transform .18s ease}',
+            '.ds-root.in{opacity:1;transform:none}.ds-root *{box-sizing:border-box}',
+            '.ds-head{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,var(--bg2),var(--bg));flex:none}',
+            '.ds-logo{flex:none;width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:18px;color:var(--acc);border:2px solid var(--acc);box-shadow:0 0 12px rgba(255,90,90,.45)}',
+            '.ds-titles{flex:1;min-width:0}.ds-title{font:700 16px "Consolas",monospace;letter-spacing:.3px}.ds-subt{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+            '.ds-done{flex:none;font:700 13px inherit;color:#1a0b0b;background:var(--acc);border:0;border-radius:8px;padding:8px 14px;cursor:pointer}.ds-done:hover{filter:brightness(1.1)}',
+            '.ds-tabs{display:flex;border-bottom:1px solid var(--line2);flex:none;overflow-x:auto;scrollbar-width:none}',
+            '.ds-tab{flex:1 1 0;display:flex;flex-direction:column;align-items:center;gap:1px;font:600 12px inherit;color:var(--dim);background:none;border:0;border-bottom:3px solid transparent;padding:8px 4px;cursor:pointer;white-space:nowrap}',
+            '.ds-tab span{font-size:15px}.ds-tab:hover{color:var(--txt)}.ds-tab.on{color:var(--acc);border-bottom-color:var(--acc)}',
+            '.ds-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:12px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;outline:none}',
+            '.ds-foot{flex:none;padding:10px 12px;border-top:1px solid var(--line);background:var(--bg2)}.ds-foot[hidden]{display:none}',
+            '.ds-foot-t{font:700 11px inherit;letter-spacing:.7px;text-transform:uppercase;color:var(--dim);margin-bottom:6px}.ds-foot-s{margin:8px 0;color:var(--txt)}',
+            '.ds-kinds{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}',
+            '.ds-kind{display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 2px;font:600 11px inherit;color:var(--txt);background:var(--btn);border:1px solid var(--line2);border-radius:9px;cursor:pointer}',
+            '.ds-kind .i{font-size:18px}.ds-kind .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}.ds-kind:hover{border-color:var(--acc)}.ds-kind.on{background:rgba(255,90,90,.2);border-color:var(--acc);color:#fff;box-shadow:0 0 10px rgba(255,90,90,.3)}',
+            '.ds-selinfo{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;margin-bottom:10px;border:1px dashed var(--line2);border-radius:9px;color:var(--dim)}.ds-selinfo.has{border:1px solid var(--acc);color:var(--txt);background:rgba(255,90,90,.08)}.ds-hint{font-size:11px}',
+            '.ds-link{background:none;border:0;color:var(--acc);cursor:pointer;font:inherit;padding:2px 0;text-decoration:underline;white-space:nowrap}',
+            '.ds-card{background:var(--card);border:1px solid var(--line2);border-radius:11px;padding:12px;margin-bottom:12px}',
+            '.ds-card.prev{padding:8px 10px 10px}.ds-prevt{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}.ds-dim{color:var(--dim);font-size:11px}',
+            '.ds-prev{display:block;width:100%;height:132px;border-radius:8px;border:1px solid var(--line2);background:#0b0b0b}',
+            '.ds-group{background:var(--card);border:1px solid var(--line2);border-radius:11px;margin-bottom:10px;padding:0 12px}',
+            '.ds-group>summary{cursor:pointer;list-style:none;padding:10px 0;font:700 12px inherit;letter-spacing:.7px;text-transform:uppercase;color:var(--acc);display:flex;justify-content:space-between}',
+            '.ds-group>summary::-webkit-details-marker{display:none}.ds-group>summary::after{content:"▾";color:var(--dim)}.ds-group:not([open])>summary::after{content:"▸"}',
+            '.ds-row{padding:9px 0;border-top:1px solid var(--line2)}.ds-row[hidden]{display:none}.ds-row.set .ds-lab{color:#fff}',
+            '.ds-rowhead{display:flex;align-items:center;gap:8px;margin-bottom:6px}.ds-lab{font-weight:600;flex:1}.ds-src{font-size:11px;color:var(--dim);text-align:right}',
+            '.ds-src.here{color:var(--acc)}.ds-src.inh{color:#8fb4ff}.ds-src.warn{color:#ffb347}',
+            '.ds-rst{flex:none;width:26px;height:26px;border-radius:50%;border:1px solid var(--line);background:var(--btn);color:var(--txt);cursor:pointer;font-size:14px;line-height:1}.ds-rst:hover{background:var(--acc);color:#1a0b0b}.ds-rst[hidden]{display:none}',
+            '.ds-colrow{display:flex;gap:8px;align-items:center}.ds-sw{width:46px;height:32px;padding:0;border:1px solid var(--line);border-radius:7px;background:none;cursor:pointer}',
+            '.ds-hex,.ds-num,.ds-text,.ds-select{font:13px inherit;color:var(--txt);background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:7px;padding:6px 8px;outline:none}.ds-hex{width:104px}.ds-num{width:64px}.ds-text{flex:1;min-width:0}.ds-select{width:100%}',
+            '.ds-hex:focus,.ds-num:focus,.ds-text:focus,.ds-select:focus{border-color:var(--acc);box-shadow:0 0 0 2px rgba(255,90,90,.25)}.ds-select option{background:#1a0b0b}',
+            '.ds-pal{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}.ds-chip{width:20px;height:20px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.35);cursor:pointer}.ds-chip:hover{transform:scale(1.18)}',
+            '.ds-rangerow{display:flex;align-items:center;gap:8px}.ds-range{flex:1;min-width:0;accent-color:var(--acc)}.ds-unit{width:20px;color:var(--dim);font-size:11px}',
+            '.ds-seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}.ds-seg.wide{margin-bottom:6px}',
+            '.ds-segb{flex:1;font:600 12px inherit;color:var(--txt);background:var(--btn);border:0;border-right:1px solid var(--line2);padding:8px 4px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ds-segb:last-child{border-right:0}.ds-segb:hover:not(:disabled){background:rgba(120,0,0,.6)}',
+            '.ds-segb.on{background:var(--acc);color:#1a0b0b}.ds-segb:disabled{opacity:.35;cursor:default}',
+            '.ds-switch{width:48px;height:26px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.1);cursor:pointer;padding:2px;position:relative}.ds-switch i{display:block;width:20px;height:20px;border-radius:50%;background:#ddd;transition:transform .15s}.ds-switch.on{background:var(--acc)}.ds-switch.on i{transform:translateX(22px);background:#1a0b0b}',
+            '.ds-btn{font:600 12px inherit;color:var(--txt);background:var(--btn);border:1px solid var(--line);border-radius:8px;padding:8px 12px;cursor:pointer}.ds-btn:hover:not(:disabled){border-color:var(--acc)}.ds-btn:disabled{opacity:.4;cursor:default}',
+            '.ds-btn.primary{background:var(--acc);color:#1a0b0b;border-color:var(--acc)}.ds-btn.danger{border-color:#ff6b6b;color:#ffb3b3}',
+            '.ds-btnrow,.ds-inline{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.ds-inline{flex-wrap:nowrap}',
+            '.ds-h3{margin:0 0 8px;font:700 13px inherit;letter-spacing:.4px;color:var(--acc);display:flex;justify-content:space-between;align-items:center}.ds-count{color:var(--dim);font-weight:400}',
+            '.ds-p{margin:0 0 8px}.ds-ul{margin:0;padding-left:18px}.ds-ul li{margin:4px 0}.ds-note{font-size:11px;color:var(--dim);margin:2px 2px 10px}.ds-empty{padding:18px 8px;text-align:center;color:var(--dim)}',
+            '.ds-check{display:flex;gap:8px;align-items:flex-start;cursor:pointer}.ds-check input{margin-top:3px;accent-color:var(--acc)}',
+            '.ds-presets{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}.ds-preset{position:relative;border:1px solid var(--line2);border-radius:11px;background:var(--card);overflow:hidden}.ds-preset.on{border-color:var(--acc);box-shadow:0 0 12px rgba(255,90,90,.35)}',
+            '.ds-pbtn{display:block;width:100%;text-align:left;padding:0;border:0;background:none;color:var(--txt);cursor:pointer;font:inherit}.ds-thumb{display:block;width:100%;height:78px}.ds-pbtn .n{display:block;padding:6px 8px 0;font-weight:700}.ds-pbtn .d{display:block;padding:0 8px 8px;font-size:11px;color:var(--dim)}.ds-pbtn:hover .n{color:var(--acc)}',
+            '.ds-pdel{position:absolute;top:4px;right:4px;width:22px;height:22px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;cursor:pointer;font-size:11px}',
+            '.ds-list{display:flex;flex-direction:column}.ds-li{display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--line2)}.ds-li .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+            '.ds-lvl{flex:none;font:700 10px inherit;letter-spacing:.5px;text-transform:uppercase;padding:2px 7px;border-radius:999px;border:1px solid var(--line2);color:var(--dim)}.ds-lvl.l-Projekt{color:#8fb4ff}.ds-lvl.l-Etage{color:#46d28a}.ds-lvl.l-Raum{color:#ffcc00}.ds-lvl.l-Element{color:var(--acc)}',
+            '.ds-x{flex:none;width:24px;height:24px;border-radius:50%;border:1px solid var(--line);background:var(--btn);color:var(--txt);cursor:pointer;font-size:11px}.ds-x:hover{background:var(--acc);color:#1a0b0b}',
+            '.ds-checks{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;margin-bottom:8px}.ds-chk{display:flex;gap:6px;font-size:12px}.ds-chk.ok span{color:#46d28a}.ds-chk.no{color:var(--dim)}',
+            '.ds-toast{position:fixed;z-index:100010;left:50%;bottom:26px;transform:translateX(-50%);max-width:min(480px,90vw);padding:10px 16px;border-radius:10px;background:#222;color:#fff;border:1px solid rgba(255,255,255,.25);font:13px/1.4 "Segoe UI",Arial,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.6)}',
+            'body.ds-open #editor-sidebar{pointer-events:none}',
+            '@media (max-width:760px){.ds-root{top:auto;left:0;right:0;width:auto;height:70vh;border-left:0;border-top:1px solid var(--line);border-radius:14px 14px 0 0;transform:translateY(24px)}.ds-presets{grid-template-columns:1fr 1fr}.ds-kinds{grid-template-columns:repeat(4,1fr)}}',
+            '@media (pointer:coarse){.ds-done,.ds-btn,.ds-segb,.ds-kind,.ds-tab,.ds-hex,.ds-num,.ds-text,.ds-select{min-height:44px}.ds-rst,.ds-x{width:36px;height:36px}.ds-chip{width:36px;height:36px}.ds-pal{gap:6px}.ds-sw{height:44px;width:54px}.ds-range{height:32px}.ds-switch{height:38px;width:68px}.ds-switch i{width:32px;height:32px}.ds-switch.on i{transform:translateX(30px)}}',
+            '@media (prefers-reduced-motion:reduce){.ds-root{transition:none}}'
+        ].join('\n');
+        const st = h('style', { id: 'ds-style' }); st.textContent = css; doc.head.appendChild(st);
+    }
+
+    // ==================================================================
+    // Anbindung an Auswahl, Knopf, Hilfe
+    // ==================================================================
+    function hookSelection() {
+        const RD = getRD();
+        if (!RD || RD.__dsSel) return !!RD;
+        RD.__dsSel = true;
+        RD.openDesignerPanel = function (sel) {
+            try {
+                if (!UI.open) openPanel();
+                const sj = subjectFromSel(sel);
+                if (sj) { UI.sel = sel; UI.subject = sj; UI.scope = 'element'; UI.tab = 'design'; renderAll(); }
+                else toast('Punkte haben kein eigenes Aussehen – wähle eine Wand, den Boden oder ein Element.');
+            } catch (e) { note('Auswahl', e.message); }
+        };
+        RD.closeDesignerPanel = function () { /* ersetzt: der Designer schließt über „Fertig“ */ };
+        return true;
+    }
+    let BTN_HOOKED = false;
+    function hookButton() {
+        if (BTN_HOOKED) return;
+        BTN_HOOKED = true;
+        doc.addEventListener('click', e => {
+            const b = e.target && e.target.closest ? e.target.closest('#btnDesignerStart') : null;
+            if (b) { e.stopImmediatePropagation(); e.preventDefault(); togglePanel(); return; }
+            if (UI.open && e.target && e.target.closest && e.target.closest('#editor-close-btn')) closePanel();
+        }, true);
+        doc.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && UI.open && UI.root && UI.root.contains(doc.activeElement) && !(doc.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(doc.activeElement.tagName))) { e.preventDefault(); closePanel(); }
+        }, true);
+        global.addEventListener('resize', () => { if (UI.open) paintPreview(); });
+    }
+
+    const HELP_CHAPTER = {
+        id: 'e-designer', app: 'editor', icon: '🎨', title: 'Designer: Aussehen gestalten', kw: 'designer stil farbe boden wand tuer fenster moebel vorlage szene muster hintergrund raster glow dielen',
+        blocks: [
+            { p: 'Der **Designer** gestaltet das Aussehen von **Boden, Wänden, Türen, Fenstern, Möbeln, Geräten, Smart-Containern und Gartenelementen**. Dieselben Stile gelten im Plan, in der SmartHome-Ansicht und in 3D.' },
+            { p: 'Öffnen: **Designer starten** (unten rechts in der Seitenleiste). **Fertig** schließt ihn wieder. Ein Klick auf ein Element im Plan wählt es aus.' },
+            { h: 'Die zwei Fragen' },
+            { ol: ['**Was gestalte ich?** Wähle oben eine Kategorie (Boden, Wand, Tür …) oder klicke ein Element im Plan an.',
+                   '**Wo soll es gelten?** Unten: **Dieses** Element, der **Raum**, die **Etage** oder das **Projekt**. Bei Türen, Fenstern und Objekten wählst du außerdem „Nur diese Art“ oder „Alle der Kategorie“.'] },
+            { h: 'Vorrang und Herkunft' },
+            { p: 'Was näher am Element liegt, gewinnt: **Element › Raum › Etage › Projekt › Standard**. Neben jedem Wert steht, woher er kommt („hier gesetzt“, „↑ Projekt“ …). Mit **↺** entfernst du einen gesetzten Wert, dann gilt wieder der geerbte.' },
+            { tip: 'Beispiel: Alle Wände im Projekt weiß und dünn, nur die Außenwand im Wohnzimmer dick und golden: Wand wählen, „Diese Wand“, Farbe und Stärke setzen. Alles andere bleibt, wie es ist.' },
+            { h: 'Was sich einstellen lässt' },
+            { table: { head: ['Kategorie', 'Eigenschaften'], rows: [
+                ['Boden', 'Farbe, Deckkraft, **Muster** (Punkte, Gitter, Schraffur, Dielen, Fliesen, Schachbrett) mit Farbe, Stärke und Größe, Körnung'],
+                ['Wand', 'Farbe, Stärke, Deckkraft, Linienart (durchgezogen, gestrichelt, gepunktet), Enden, **Leuchteffekt**; einzelne Wände sind überschreibbar'],
+                ['Tür', 'je Bauteil (Blatt, Schwelle, Öffnungsbogen, Scharnier) Farbe und Strichstärke; Effekte am Blatt – wie im bisherigen Designer'],
+                ['Fenster', 'Farbe geschlossen und offen, Strichstärke'],
+                ['Möbel, Geräte, Smart, Garten', 'Farbe, Deckkraft, Umrissfarbe'] ] } },
+            { h: 'Szene, Stile, Übersicht' },
+            { ul: ['**Szene:** Hintergrund und Raster des Plans; ein Schalter bestimmt, ob die Ansicht und 3D den Stil übernehmen.',
+                   '**Stile:** fertige Looks (Modern dunkel, Blaupause, Papier hell, Warmes Holz, Neon, Skizze) mit einem Klick. **Meine Stile** speichern, **exportieren** und **importieren** (Datei) funktioniert auch.',
+                   '**Übersicht:** alle gesetzten Anpassungen mit Ebene, einzeln entfernbar; zeigt, welche Teile (Plan, Ansicht, 3D) verbunden sind.'] },
+            { warn: 'Alles wird im **Projekt** gespeichert. Ohne Anpassungen sieht das Projekt aus wie vorher. In 3D folgen die Wandfarbe, Türen und Objekte dem Stil; **Fensterfarben** zeigt nur der Plan.' },
+            { show: [{ label: 'Designer-Knopf zeigen', sel: '#btnDesignerStart' }] }
+        ]
+    };
+    const HELP_RELEASE = { id: '2026.12.27', title: 'Neuer Designer', date: '27.12.2026', items: [
+        ['new', 'Editor', '**Designer neu:** gestaltet Boden, Wände, Türen, Fenster, Möbel, Geräte, Smart-Container und Garten – mit Live-Vorschau, Herkunftsanzeige und Reichweite (Element, Raum, Etage, Projekt).'],
+        ['new', 'Editor', '**Böden** mit Farbe, Deckkraft und Mustern (Punkte, Gitter, Schraffur, Dielen, Fliesen, Schachbrett); **Wände** mit Farbe, Stärke, Linienart und Leuchteffekt; einzelne Wände überschreibbar.'],
+        ['new', 'Editor', '**Stile:** sechs fertige Looks, eigene Stile speichern, exportieren und importieren; **Szene** mit Hintergrund und Raster; **Übersicht** aller Anpassungen.'],
+        ['imp', 'Ansicht', 'Die SmartHome-Ansicht und die 3D-Sicht übernehmen Böden, Wände, Türen und Objekte aus dem Designer.'],
+        ['imp', 'Editor', '„Designer starten“ öffnet den Designer sofort; der alte Tür-Designer ist darin aufgegangen (alte Tür-Designs bleiben erhalten).']
+    ] };
+    let HELP_DONE = false;
+    function integrateHelp() {
+        const H = global.SmartHomeHelp;
+        if (!H) return false;
+        if (HELP_DONE || H.__dsInt) return true;
+        H.__dsInt = HELP_DONE = true;
+        try {
+            if (typeof H.registerComponent === 'function') H.registerComponent({ id: 'designer', file: 'smarthome.designer.js', label: 'Designer', role: 'Aussehen von Plan, Ansicht und 3D', expected: VERSION, applies: () => !!$('editor-sidebar'), detect: () => VERSION, serverEval: t => { const m = /const VERSION = '([^']+)'/.exec(t); return m ? m[1] : null; } });
+            if (Array.isArray(H.chapters) && !H.chapters.some(c => c.id === HELP_CHAPTER.id)) {
+                const i = H.chapters.findIndex(c => c.id === 'e-right');
+                H.chapters.splice(i >= 0 ? i : H.chapters.length, 0, HELP_CHAPTER);
+                const er = H.chapters.find(c => c.id === 'e-right');
+                if (er) er.blocks.forEach(b => { if (b.p && b.p.indexOf('Designer starten') >= 0) b.p = 'Der Knopf **Designer starten** (unten, links neben „Hilfe & Version“) öffnet den **Designer** – siehe Kapitel „Designer: Aussehen gestalten“.'; });
+            }
+            if (Array.isArray(H.releases) && !H.releases.some(r => r.id === HELP_RELEASE.id)) H.releases.unshift(HELP_RELEASE);
+        } catch (e) { note('Hilfe', e.message); }
+        return true;
+    }
+
+    // ==================================================================
+    // Start
+    // ==================================================================
+    let booted = false;
+    function boot() {
+        try { injectStyles(); } catch (e) { note('Stile', e.message); }
+        try { installEditor(); } catch (e) { note('Editor', e.message); }
+        try { installView(); } catch (e) { note('Ansicht', e.message); }
+        try { hookGlobals(); hookSelection(); hookButton(); } catch (e) { note('Hooks', e.message); }
+        try { integrateHelp(); } catch (e) { /* ignore */ }
+        try { migrate(); applyScene(); } catch (e) { note('Start', e.message); }
+        if (!booted) { booted = true; onChange(() => { if (UI.open) { UI.sel = null; if (UI.subject && UI.subject.el) UI.subject = { kind: UI.subject.kind, type: null, el: null }; fixScope(); renderAll(); } }); }
+    }
+
+    global.SmartHomeStyle = { version: VERSION, resolve: resolve, defaultsFor: defaultsFor, kinds: KINDS, presets: PRESETS, anyStyle: anyStyle, unflatDoor: unflatDoor };
+    global.SmartHomeDesigner = {
+        version: VERSION, open: openPanel, close: closePanel, toggle: togglePanel, isOpen: () => UI.open,
+        applyPreset: (id, clear) => { const p = PRESETS.concat(loadLib()).find(x => x.id === id); if (!p) return false; applyPreset(p, !!clear); renderAll(); return true; },
+        resetAll: () => { resetAll(); renderAll(); }, export: exportStyle,
+        import: text => { const r = parseStyleJson(text); if (r.err) return { error: r.err }; applyPreset(r.preset, false); renderAll(); return { ok: true, name: r.preset.name }; },
+        refresh: boot, _touch: () => { touch(); fire(); }, _ui: UI, _log: LOG, _wall3d: WALL3D, _help: HELP_CHAPTER
+    };
+
+    boot();
+    if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', boot);
+    global.addEventListener('load', () => { boot(); setTimeout(boot, 800); setTimeout(boot, 2500); });
+})(window);
