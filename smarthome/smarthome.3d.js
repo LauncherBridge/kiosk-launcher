@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.1)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.2)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.ui.js:
  *     <script src="smarthome.3d.js"></script>
@@ -34,7 +34,12 @@
  *
  * Einstellungen: Smarthome3D.config -> pitch, yaw (Standardwerte), perspective, fit, ms, wallCm, doorCm, sillCm, windowCm,
  *   frontWallOpacity, elevCm, glowNearCm, wallTypes[], outsideTypes[], ceilFixed[], ceilFree[], hangTypes[], screenTypes[]
+ * Bildausrichtung (neu in 3.2): Knopf "↻ 90°" rechts neben "3D" (Editor und Ansicht) dreht das Bild in 90°-Schritten, in 2D und in 3D.
+ *   Es ist eine eigene Ausrichtung: "Reset" setzt nur Drehen/Kippen der 3D-Regler zurück, nicht die 90°-Ausrichtung.
+ *   Die Regler (Drehen/Kippen/Reset) stehen in der Ansicht LINKS von "Gesamt"/"3D", dadurch verschiebt sich "3D" beim Einblenden nie.
+ *   Passen die Regler nicht mehr in die Zeile (Tablet, schmale Fenster), stehen sie in einer eigenen Zeile unter der Leiste.
  * API: Smarthome3D.editor / Smarthome3D.view -> isOn() set(bool) toggle() amount() angles() setAngles(yaw,pitch) resetAngles()
+ *      rotate90() rotation() setRotation(grad)
  *      Live (Smart Device): SmartHomeLiveState.set("<Markise-ID>", { markise: 0..100 })
  * ========================================================================== */
 (function (global) {
@@ -61,7 +66,7 @@
     // ------------------------------------------------------------------
     // Zustand je Host (Editor / Ansicht): Kippung an/aus + eigene Winkel
     // ------------------------------------------------------------------
-    function makeHost(name) { return { name: name, on: false, amount: 0, from: 0, to: 0, t0: 0, dur: 0, raf: 0, redraw: null, sync: null, pitch: CFG.pitch, yaw: CFG.yaw, tween: 0 }; }
+    function makeHost(name) { return { name: name, on: false, amount: 0, from: 0, to: 0, t0: 0, dur: 0, raf: 0, redraw: null, sync: null, pitch: CFG.pitch, yaw: CFG.yaw, tween: 0, rot: 0, rotA: 0, rotTween: 0 }; }
     const HOST = { editor: makeHost('editor'), view: makeHost('view') };
     const PICKS = { editor: [], view: [] };
 
@@ -93,8 +98,33 @@
         };
         h.tween = requestAnimationFrame(step);
     }
+    // Bildausrichtung in 90°-Schritten (gilt in 2D UND 3D): h.rot = Ziel, h.rotA = aktueller (animierter) Winkel in Grad
+    function rotateTo(h, target) {
+        h.rot = target;
+        cancelAnimationFrame(h.rotTween);
+        const a0 = h.rotA, t0 = performance.now(), dur = 380;
+        const step = now => {
+            const p = Math.min(1, (now - t0) / dur), e = ease(p);
+            h.rotA = a0 + (h.rot - a0) * e;
+            try { if (h.redraw) h.redraw(); } catch (err) { /* ignore */ }
+            if (p < 1) h.rotTween = requestAnimationFrame(step);
+            else {
+                h.rotTween = 0; h.rot = ((h.rot % 360) + 360) % 360; h.rotA = h.rot;
+                try { if (h.redraw) h.redraw(); } catch (err) { /* ignore */ }
+                if (h.sync) h.sync();
+            }
+        };
+        if (h.sync) h.sync();
+        h.rotTween = requestAnimationFrame(step);
+    }
+    const rotNorm = h => ((h.rot % 360) + 360) % 360;
+    const rotActive = h => { const r = ((h.rotA % 360) + 360) % 360; return r > 0.01 && r < 359.99; };
+
     function api(h) {
         return {
+            rotate90() { rotateTo(h, h.rot + 90); },
+            rotation() { return rotNorm(h); },
+            setRotation(deg) { const d = ((Math.round(Number(deg) / 90) * 90 - h.rot) % 360 + 360) % 360; rotateTo(h, h.rot + d); },
             isOn() { return h.on; }, amount() { return h.amount; }, set(on) { animate(h, on ? 1 : 0); }, toggle() { animate(h, h.on ? 0 : 1); },
             angles() { return { yaw: h.yaw, pitch: h.pitch }; },
             setAngles(yaw, pitch) { if (num(yaw) !== null) h.yaw = clamp(Number(yaw), -180, 180); if (num(pitch) !== null) h.pitch = clamp(Number(pitch), 5, 85); syncSliders(h); try { if (h.redraw) h.redraw(); } catch (e) { /* ignore */ } },
@@ -108,15 +138,22 @@
     //   Bei amount = 0 ist die Abbildung die Identität (Draufsicht).
     // ------------------------------------------------------------------
     function makeCam(amount, W, H, host) {
-        const th = amount * (host ? host.pitch : CFG.pitch) * DEG, ps = amount * (host ? host.yaw : CFG.yaw) * DEG;
+        amount = amount > 0.001 ? amount : 0;                                      // scene = 3D-Kippung aktiv; on = irgendeine Abbildung aktiv (Kippung oder 90°-Drehung)
+        const rotA = host ? host.rotA : 0;
+        const th = amount * (host ? host.pitch : CFG.pitch) * DEG, ps = (amount * (host ? host.yaw : CFG.yaw) + rotA) * DEG;
         const R = Math.hypot(W, H) / 2;
+        const rr = ((rotA % 360) + 360) % 360, rotOn = rr > 0.01 && rr < 359.99;
+        const rc = Math.abs(Math.cos(rotA * DEG)), rs = Math.abs(Math.sin(rotA * DEG));
+        const rfit = rotOn ? Math.min(W / (W * rc + H * rs), H / (W * rs + H * rc)) : 1;   // gedrehtes Bild: so verkleinern, dass das sichtbare Rechteck hineinpasst
         return {
-            amount: amount, on: amount > 0.001, W: W, H: H, px: W / 2, py: H / 2, D: Math.max(400, CFG.perspective * R), m: 1 - (1 - CFG.fit) * amount,
+            amount: amount, scene: amount > 0, on: amount > 0 || rotOn, W: W, H: H, px: W / 2, py: H / 2, D: Math.max(400, CFG.perspective * R),
+            m: (1 - (1 - CFG.fit) * amount) * rfit,
             th: th, ps: ps, ct: Math.cos(th), st: Math.sin(th), cp: Math.cos(ps), sp: Math.sin(ps)
         };
     }
     // -> [x, y, Tiefe, Maßstab]
     function proj(cam, X, Y, z) {
+        if (cam.st === 0) z = 0;                                                    // reine Drehung (2D): Höhen spielen keine Rolle
         const u = X - cam.px, v = Y - cam.py;
         const a = u * cam.cp - v * cam.sp, b = u * cam.sp + v * cam.cp;
         const dep = Math.max(cam.D * 0.06, cam.D - b * cam.st - z * cam.ct);
@@ -125,7 +162,7 @@
     }
     // Bildschirmpunkt -> Punkt der waagerechten Ebene in Höhe z (Standard: Boden) oder null
     function unprojAt(cam, x, y, z) {
-        z = z || 0;
+        z = cam.st === 0 ? 0 : (z || 0);
         const qx = (x - cam.px) / cam.m, qy = (y - cam.py) / cam.m;
         const den = cam.ct * cam.D + qy * cam.st;
         if (den < 0.05 * cam.D) return null;
@@ -204,6 +241,15 @@
         return { x0: x0, y0: y0, w: Math.max(16, Math.ceil(x1 - x0)), h: Math.max(16, Math.ceil(y1 - y0)) };
     }
     function warp(dst, tex, tx0, ty0, cam) {
+        if (cam.st === 0) {                                                         // reine Drehung (2D): ein einziges scharfes Bild
+            const o = proj(cam, tx0, ty0, 0), ex = proj(cam, tx0 + 1, ty0, 0), ey = proj(cam, tx0, ty0 + 1, 0);
+            dst.save();
+            dst.imageSmoothingEnabled = true;
+            dst.setTransform(ex[0] - o[0], ex[1] - o[1], ey[0] - o[0], ey[1] - o[1], o[0], o[1]);
+            dst.drawImage(tex, 0, 0);
+            dst.restore();
+            return;
+        }
         const cols = clamp(Math.ceil(cam.W / 56), 12, 40), rows = clamp(Math.ceil(cam.H / 56), 8, 28);
         const V = [];
         for (let j = 0; j <= rows; j++) for (let i = 0; i <= cols; i++) {
@@ -270,7 +316,7 @@
             const p = proj(cam, t.X, t.Y, 0);
             if (!(p[2] > 1)) return;
             const mm = /([\d.]+)px/.exec(t.font);
-            const size = (mm ? parseFloat(mm[1]) : 12) * t.sc * clamp(p[3], 0.7, 1.3);
+            const size = (mm ? parseFloat(mm[1]) : 12) * t.sc * (cam.st === 0 ? p[3] : clamp(p[3], 0.7, 1.3));
             ctx.save();
             ctx.font = t.font.replace(/[\d.]+px/, size.toFixed(2) + 'px');
             ctx.textAlign = t.align; ctx.textBaseline = t.base; ctx.globalAlpha = t.alpha;
@@ -1091,8 +1137,9 @@
         const origRender = RD.render;
         RD.render = function () {
             const cv = this.canvas, ctx = this.ctx;
-            if (!cv || !ctx || !(H.amount > 0.001) || this.__t3dBusy) return origRender.apply(this, arguments);
-            const cam = makeCam(H.amount, cv.width, cv.height, H), reg = texRegion(cam);
+            const cam = cv ? makeCam(H.amount, cv.width, cv.height, H) : null;
+            if (!cv || !ctx || !cam.on || this.__t3dBusy) { if (cam && !cam.on) PICKS.editor = []; return origRender.apply(this, arguments); }
+            const reg = texRegion(cam);
             if (!reg) return origRender.apply(this, arguments);
             this.__t3dBusy = true;
             try {
@@ -1101,16 +1148,18 @@
                 const sv = { canvas: this.canvas, ctx: this.ctx, ox: this.offsetX, oy: this.offsetY }, zoom = this.zoom || 1;
                 this.canvas = off; this.ctx = octx;
                 this.offsetX = sv.ox - reg.x0 / zoom; this.offsetY = sv.oy - reg.y0 / zoom;
-                FL.on = true; FL.rec = rec;
+                FL.on = cam.scene; FL.rec = rec;                                           // Fenster/Symbole nur in der 3D-Szene weglassen
                 try { origRender.apply(this, arguments); }
                 finally { FL.on = false; FL.rec = null; this.canvas = sv.canvas; this.ctx = sv.ctx; this.offsetX = sv.ox; this.offsetY = sv.oy; }
                 ctx.save();
                 ctx.setTransform(1, 0, 0, 1, 0, 0);
                 ctx.clearRect(0, 0, cam.W, cam.H);
                 warp(ctx, off, reg.x0, reg.y0, cam);
-                const sc = collectEditor(this);
-                const hv = this.hover && Number.isFinite(this.hover.x) && Number.isFinite(this.hover.y) ? [this.hover.x, this.hover.y] : null;
-                drawScene(ctx, cam, sc.rooms, sc.S, { hover: hv }, 'editor');
+                if (cam.scene) {
+                    const sc = collectEditor(this);
+                    const hv = this.hover && Number.isFinite(this.hover.x) && Number.isFinite(this.hover.y) ? [this.hover.x, this.hover.y] : null;
+                    drawScene(ctx, cam, sc.rooms, sc.S, { hover: hv }, 'editor');
+                } else PICKS.editor = [];
                 replayTexts(ctx, cam, rec.list);
                 ctx.restore();
             } finally { this.__t3dBusy = false; }
@@ -1176,8 +1225,20 @@
             box.appendChild(b);
             b.addEventListener('click', () => animate(HOST.editor, HOST.editor.on ? 0 : 1));
         }
+        let rb = document.getElementById('btnRot90');
+        if (!rb) {                                                                   // Bildausrichtung: dreht das Bild in 90°-Schritten (2D und 3D)
+            rb = document.createElement('button');
+            rb.id = 'btnRot90'; rb.type = 'button'; rb.className = 'canvas-tool'; rb.textContent = '↻ 90°';
+            rb.title = 'Ansicht um 90° drehen'; rb.setAttribute('aria-label', 'Ansicht um 90° drehen');
+            box.insertBefore(rb, b.nextSibling);
+            rb.addEventListener('click', () => rotateTo(HOST.editor, HOST.editor.rot + 90));
+        }
         if (!document.getElementById('t3d-ctrl-editor')) box.appendChild(buildCtrl(HOST.editor, 't3d-ctrl-editor', 't3d-ctrl-editor'));
-        HOST.editor.sync = () => { b.classList.toggle('active', HOST.editor.on); b.setAttribute('aria-pressed', HOST.editor.on ? 'true' : 'false'); showCtrl(HOST.editor); };
+        HOST.editor.sync = () => {
+            b.classList.toggle('active', HOST.editor.on); b.setAttribute('aria-pressed', HOST.editor.on ? 'true' : 'false');
+            rb.classList.toggle('active', rotNorm(HOST.editor) !== 0);
+            showCtrl(HOST.editor);
+        };
         HOST.editor.sync();
         return true;
     }
@@ -1394,7 +1455,8 @@
 
         const origDraw = V.draw;
         V.draw = function () {
-            if (!(H.amount > 0.001) || !this.ctx || !this.canvas || vBusy) return origDraw.apply(this, arguments);
+            if (!this.ctx || !this.canvas || vBusy) return origDraw.apply(this, arguments);
+            if (!(H.amount > 0.001) && !rotActive(H)) { PICKS.view = []; return origDraw.apply(this, arguments); }
             if (!this._resize()) return;
             const cv = this.canvas, real = this.ctx, cam = makeCam(H.amount, cv.width, cv.height, H), reg = texRegion(cam);
             if (!reg) return origDraw.apply(this, arguments);
@@ -1407,17 +1469,19 @@
                 const savedCam = this.cam;
                 // Fenster unterbrechen die Wandlinie am Boden nicht (die Wand steht unter dem Fenster massiv): beim Boden-Bild ohne Fenster zeichnen
                 const rms = this._floorRooms(), savedWin = rms.map(r => r.windows);
-                rms.forEach(r => { r.windows = []; });
+                if (cam.scene) rms.forEach(r => { r.windows = []; });                      // nur in der 3D-Szene (dort stehen die Fenster in der Wand)
                 this.ctx = octx; this.cam = { k: savedCam.k, x: savedCam.x - reg.x0 / dpr, y: savedCam.y - reg.y0 / dpr };
-                FL.on = true; FL.rec = rec;
+                FL.on = cam.scene; FL.rec = rec;
                 try { origDraw.apply(this, arguments); }
                 finally { FL.on = false; FL.rec = null; this.ctx = real; this.cam = savedCam; rms.forEach((r, i) => { r.windows = savedWin[i]; }); }
                 real.save();
                 real.setTransform(1, 0, 0, 1, 0, 0);
                 real.fillStyle = bg; real.fillRect(0, 0, cam.W, cam.H);
                 warp(real, off, reg.x0, reg.y0, cam);
-                const sc = collectView(this);
-                drawScene(real, cam, sc.rooms, sc.S, null, 'view');
+                if (cam.scene) {
+                    const sc = collectView(this);
+                    drawScene(real, cam, sc.rooms, sc.S, null, 'view');
+                } else PICKS.view = [];
                 replayTexts(real, cam, rec.list);
                 real.restore();
             } finally { vBusy = false; }
@@ -1434,21 +1498,49 @@
         });
 
         // Kopfleiste: "3D" direkt hinter "Gesamt", danach (nur in 3D) die Regler (die Leiste wird bei jedem Wechsel neu aufgebaut)
+        // Regler: passen sie mit in die Zeile, stehen sie dort LINKS von Gesamt/3D; sonst in einer eigenen Zeile UNTER der Leiste.
+        // Entschieden wird nach dem tatsächlichen Platzbedarf – unabhängig davon, ob 3D gerade an ist: so bleibt der 3D-Knopf immer stehen.
+        let ctrlKey = '';
+        const layoutCtrl = () => {
+            const bar = V._toolbar, ctrl = bar && bar.querySelector('#shv-3d-ctrl');
+            if (!bar || !ctrl) return;
+            const kids = Array.prototype.filter.call(bar.children, el => el !== ctrl && !el.classList.contains('shv-crumb') && el.offsetWidth > 0);
+            const key = bar.clientWidth + '|' + kids.length;
+            if (key === ctrlKey) return;
+            ctrlKey = key;
+            const cs = global.getComputedStyle(bar), gap = parseFloat(cs.columnGap) || 8, pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+            const rest = kids.reduce((sum, el) => sum + el.offsetWidth + gap, 0);
+            let natural = global.matchMedia && global.matchMedia('(pointer:coarse)').matches ? 470 : 420;
+            if (ctrl.classList.contains('t3d-on') && !ctrl.classList.contains('t3d-row')) { const w = Array.prototype.reduce.call(ctrl.children, (sum, el) => sum + el.offsetWidth + 10, 0); if (w > 100) natural = w; }
+            ctrl.classList.toggle('t3d-row', rest + natural + 70 > bar.clientWidth - pad);          // 70 = Platz für den Pfad (Projekt › Etage › Raum)
+        };
+        if (global.ResizeObserver && V.root) new ResizeObserver(() => { ctrlKey = ''; try { layoutCtrl(); } catch (e) { /* ignore */ } }).observe(V.root);
+
         const inject = () => {
             const bar = V._toolbar;
             if (!bar || !bar.isConnected) return;
+            const ges = Array.prototype.find.call(bar.querySelectorAll('button'), x => x.textContent.trim() === 'Gesamt');
             let b = bar.querySelector('#shv-3d');
             if (!b) {
                 b = document.createElement('button');
                 b.id = 'shv-3d'; b.type = 'button'; b.textContent = '3D'; b.title = '3D-Ansicht ein-/ausschalten'; b.setAttribute('aria-label', '3D-Ansicht');
                 b.addEventListener('click', () => animate(HOST.view, HOST.view.on ? 0 : 1));
-                const ges = Array.prototype.find.call(bar.querySelectorAll('button'), x => x.textContent.trim() === 'Gesamt');
                 if (ges && ges.parentNode === bar) bar.insertBefore(b, ges.nextSibling); else bar.appendChild(b);
             }
-            if (!bar.querySelector('#shv-3d-ctrl')) bar.insertBefore(buildCtrl(HOST.view, 'shv-3d-ctrl', 't3d-ctrl-view'), b.nextSibling);
+            let rb = bar.querySelector('#shv-rot90');
+            if (!rb) {                                                               // dreht das Bild in 90°-Schritten (2D und 3D), direkt rechts neben "3D"
+                rb = document.createElement('button');
+                rb.id = 'shv-rot90'; rb.type = 'button'; rb.textContent = '↻ 90°'; rb.title = 'Ansicht um 90° drehen'; rb.setAttribute('aria-label', 'Ansicht um 90° drehen');
+                rb.addEventListener('click', () => rotateTo(HOST.view, HOST.view.rot + 90));
+                bar.insertBefore(rb, b.nextSibling);
+            }
+            // Die Regler stehen LINKS von "Gesamt"/"3D": beim Einblenden verschiebt sich "3D" dadurch nie
+            if (!bar.querySelector('#shv-3d-ctrl')) bar.insertBefore(buildCtrl(HOST.view, 'shv-3d-ctrl', 't3d-ctrl-view'), ges || b);
             b.classList.toggle('shv3d-on', HOST.view.on);
             b.setAttribute('aria-pressed', HOST.view.on ? 'true' : 'false');
+            rb.classList.toggle('shv3d-on', rotNorm(HOST.view) !== 0);
             showCtrl(HOST.view);
+            ctrlKey = ''; layoutCtrl();
         };
         H.sync = inject;
         wrap(V, '_renderToolbar', o => function () { const r = o.apply(this, arguments); try { inject(); } catch (e) { /* ignore */ } return r; });
@@ -1489,15 +1581,18 @@
         const s = document.createElement('style');
         s.id = 't3d-style';
         s.textContent = [
-            '#btn3D.canvas-tool{background:linear-gradient(to bottom,rgba(60,0,0,.75),rgba(20,0,0,.85));border:1px solid rgba(255,0,0,.45);border-radius:6px;color:#e8e8e8;padding:10px 16px;font-size:14px;letter-spacing:.8px;font-family:"Consolas","Courier New",monospace;text-transform:uppercase;box-shadow:0 0 6px rgba(255,0,0,.35),inset 0 0 4px rgba(255,0,0,.25);transition:all .15s ease-out;cursor:pointer}',
-            '#btn3D.canvas-tool:hover{background:linear-gradient(to bottom,rgba(100,0,0,.85),rgba(40,0,0,.95));border-color:rgba(255,60,60,.65);box-shadow:0 0 10px rgba(255,0,0,.55),inset 0 0 6px rgba(255,255,255,.25);color:#fff}',
-            '#btn3D.canvas-tool.active{background:linear-gradient(to bottom,rgba(140,0,0,.85),rgba(60,0,0,.95));border-color:rgba(255,80,80,.75);box-shadow:0 0 12px rgba(255,0,0,.75),inset 0 0 8px rgba(255,255,255,.35);color:#fff}',
-            '#shv-3d.shv3d-on{background:rgba(255,184,108,.38)!important;border-color:#FFB86C!important;color:#fff}',
+            '#btn3D.canvas-tool,#btnRot90.canvas-tool{line-height:18px;background:linear-gradient(to bottom,rgba(60,0,0,.75),rgba(20,0,0,.85));border:1px solid rgba(255,0,0,.45);border-radius:6px;color:#e8e8e8;padding:10px 16px;font-size:14px;letter-spacing:.8px;font-family:"Consolas","Courier New",monospace;text-transform:uppercase;box-shadow:0 0 6px rgba(255,0,0,.35),inset 0 0 4px rgba(255,0,0,.25);transition:all .15s ease-out;cursor:pointer}',
+            '#btn3D.canvas-tool:hover,#btnRot90.canvas-tool:hover{background:linear-gradient(to bottom,rgba(100,0,0,.85),rgba(40,0,0,.95));border-color:rgba(255,60,60,.65);box-shadow:0 0 10px rgba(255,0,0,.55),inset 0 0 6px rgba(255,255,255,.25);color:#fff}',
+            '#btn3D.canvas-tool.active,#btnRot90.canvas-tool.active{background:linear-gradient(to bottom,rgba(140,0,0,.85),rgba(60,0,0,.95));border-color:rgba(255,80,80,.75);box-shadow:0 0 12px rgba(255,0,0,.75),inset 0 0 8px rgba(255,255,255,.35);color:#fff}',
+            '#shv-3d.shv3d-on,#shv-rot90.shv3d-on{background:rgba(255,184,108,.38)!important;border-color:#FFB86C!important;color:#fff}',
             '.t3d-ctrl{display:none;align-items:center;gap:10px;color:#fff;font:12px "Segoe UI",Arial,sans-serif}.t3d-ctrl.t3d-on{display:flex}',
             '.t3d-ctrl label{display:flex;align-items:center;gap:6px}.t3d-ctrl input[type=range]{width:96px;accent-color:#ff5a5a}',
             '.t3d-ctrl button{border:1px solid rgba(255,255,255,.3);background:rgba(255,255,255,.12);color:#fff;border-radius:6px;padding:5px 10px;cursor:pointer;font:inherit}',
             '.t3d-ctrl-editor{position:absolute;right:0;bottom:100%;margin-bottom:10px;padding:8px 12px;border-radius:8px;background:rgba(10,0,0,.82);border:1px solid rgba(255,0,0,.4);box-shadow:0 0 8px rgba(255,0,0,.3)}',
             'body:not(.editor-mode) .t3d-ctrl-editor{display:none!important}',
+            '.t3d-ctrl-view{flex:0 1 auto;min-width:0}',
+            '.t3d-ctrl-view.t3d-row.t3d-on{order:99;flex:1 0 100%;justify-content:flex-end;flex-wrap:wrap}',
+            '@media(pointer:coarse){.t3d-ctrl button{min-height:44px;min-width:44px}.t3d-ctrl input[type=range]{height:32px;width:110px}#btn3D.canvas-tool,#btnRot90.canvas-tool{min-height:44px}}',
             '#h3d-panel{position:fixed;z-index:2147482000;display:none;width:300px;max-width:92vw;box-sizing:border-box;padding:12px 14px;border-radius:10px;background:rgba(14,14,14,.97);color:#fff;border:1px solid rgba(255,255,255,.25);font:13px Arial,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.6)}',
             '#h3d-panel .t{font-weight:700;font-size:14px;margin-bottom:8px}#h3d-panel label{display:block;margin:8px 0 3px;opacity:.8}',
             '#h3d-panel input{width:100%;box-sizing:border-box;padding:6px 8px;background:#222;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;font:inherit}',
@@ -1516,7 +1611,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.1', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.2', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
