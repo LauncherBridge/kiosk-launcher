@@ -11556,7 +11556,7 @@ window.EditorHistory = {
         const st = document.createElement("style");
         st.id = "reorder-style";
         st.textContent = [
-            "body.editor-mode #editor-sidebar-left{display:flex;flex-direction:column;height:calc(100vh - 72px)}",      /* 100vh - 48px Kopfleiste - 24px Innenpolster: die Sidebar ragt sonst unten über das Fenster hinaus und der untere Knopf wäre abgeschnitten */
+            "body.editor-mode #editor-sidebar-left{display:flex;flex-direction:column;height:calc(100vh - 72px)}",      /* 100vh - 48px Kopfleiste - 24px Innenpolster: sonst ragt die Sidebar unten über das Fenster und der untere Knopf wäre abgeschnitten */
             "#editor-sidebar-left #editor-location-list{flex:1 1 auto;min-height:0;overflow-y:auto}",
             "#editor-left-footer{flex:none;margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.12)}",
             "#btn-reorder{width:100%;box-sizing:border-box;padding:10px 12px;background:rgba(255,255,255,.08);color:#eee;border:1px solid rgba(255,255,255,.22);border-radius:6px;cursor:pointer;font:inherit;font-size:14px;letter-spacing:.3px;text-align:center}",
@@ -11739,15 +11739,19 @@ window.EditorHistory = {
 // ============================================================================
 // Rechte Sidebar: Hauptkategorien und Unterkategorien bleiben oben stehen, der Inhalt scrollt darunter
 // ----------------------------------------------------------------------------
-//   - Hauptkategorie (z. B. "Möbel") bleibt beim Scrollen oben stehen, bis die nächste Hauptkategorie sie ablöst.
-//   - Unterkategorie (z. B. "Wohnen") bleibt direkt darunter stehen, bis die nächste Unterkategorie sie ablöst.
+//   - Hauptkategorien STAPELN sich: Jede Hauptkategorie bleibt beim Erreichen des oberen Randes stehen und scrollt nicht hinaus.
+//     Stößt die nächste Hauptkategorie an, bleibt sie direkt UNTER der vorherigen stehen (die vorherige bleibt oben).
+//   - Die Unterkategorie (z. B. "Wohnen") bleibt direkt unter dem Stapel stehen, bis die nächste Unterkategorie sie ablöst.
 //   - Klick auf eine Unterkategorie springt zu deren erstem Eintrag.
 //   - Klick auf eine Hauptkategorie: geschlossen -> öffnen und zum ersten Eintrag springen; offen und oben festgeklebt ->
 //     zum ersten Eintrag springen; offen und nicht festgeklebt -> wie bisher einklappen.
+// Technik: Reines CSS "position: sticky" (flüssig auch auf Tablets). Dafür sind Kopf und Inhalt Geschwister im Scrollbereich
+// ("display: contents" an .category); JS berechnet nur die Stapelhöhe je Kategorie (--stack) und setzt Sprungziele.
 // ============================================================================
 (function () {
     "use strict";
     const CONT = "editor-sidebar-content";
+    const SEL = "#" + CONT;
     const contEl = () => document.getElementById(CONT);
 
     function injectStyles() {
@@ -11755,19 +11759,27 @@ window.EditorHistory = {
         const st = document.createElement("style");
         st.id = "sticky-cat-style";
         st.textContent = [
-            "#" + CONT + " .category > .category-header{position:sticky;top:calc(0px - var(--cat-pad,16px));z-index:6;background:#1c0606!important}",
-            "#" + CONT + " .item-group{position:relative}",
-            "#" + CONT + " .item-subhead{position:sticky;top:calc(var(--cat-h,42px) - var(--cat-pad,16px));z-index:5;margin:0 0 4px!important;padding:7px 10px!important;background:#120404;border-bottom:1px solid rgba(255,0,0,.2);border-radius:4px;pointer-events:auto!important;cursor:pointer;opacity:1!important;color:#f0c8c8}",
-            "#" + CONT + " .item-subhead:hover{color:#fff;background:#210808}"
+            SEL + " .category{display:contents}",
+            SEL + " .cat-anchor{height:0;margin:0;padding:0;border:0;pointer-events:none}",                       /* Marke an der natürlichen Position des Kopfes */
+            SEL + " .cat-gap{height:14px}",                                                                          /* Abstand zwischen den Kategorien (vorher margin-bottom von .category) */
+            SEL + " .category > .category-header{position:sticky;top:calc(var(--stack,0px) - var(--cat-pad,16px));z-index:6;background:#1c0606!important}",
+            SEL + " .item-group{position:relative}",
+            SEL + " .item-subhead{position:sticky;top:calc(var(--stack2,42px) - var(--cat-pad,16px));z-index:5;margin:0 0 4px!important;padding:7px 10px!important;background:#120404;border-bottom:1px solid rgba(255,0,0,.2);border-radius:4px;pointer-events:auto!important;cursor:pointer;opacity:1!important;color:#f0c8c8}",
+            SEL + " .item-subhead:hover{color:#fff;background:#210808}"
         ].join("\n");
         document.head.appendChild(st);
     }
 
-    // Unterkategorie + ihre Einträge in einen Block fassen: so löst die nächste Unterkategorie die vorige ab
-    function wrapGroups() {
-        document.querySelectorAll("#" + CONT + " .category-content").forEach(content => {
-            if (content.dataset.grouped) return;
-            content.dataset.grouped = "1";
+    // Einmalig: Marke vor jeden Kopf, Abstand hinter jede Kategorie, Unterkategorie + Einträge zu einem Block fassen
+    function prepare() {
+        document.querySelectorAll(SEL + " .category").forEach(cat => {
+            if (cat.dataset.prepared) return;
+            cat.dataset.prepared = "1";
+            const head = cat.querySelector(":scope > .category-header"), content = cat.querySelector(":scope > .category-content");
+            if (!head) return;
+            const a = document.createElement("div"); a.className = "cat-anchor"; cat.insertBefore(a, head);
+            const g = document.createElement("div"); g.className = "cat-gap"; cat.appendChild(g);
+            if (!content) return;
             let group = null;
             Array.from(content.children).forEach(k => {
                 if (k.classList.contains("item-subhead")) { group = document.createElement("div"); group.className = "item-group"; content.insertBefore(group, k); group.appendChild(k); }
@@ -11776,30 +11788,44 @@ window.EditorHistory = {
         });
     }
 
-    function headerHeight() {
-        const h = Array.from(document.querySelectorAll("#" + CONT + " .category-header")).find(x => x.offsetHeight > 0);
-        return h ? h.offsetHeight : 42;
-    }
-    function updateHeights() {
+    // Stapelhöhen: Hauptkategorie i klebt bei der Summe der Köpfe davor; ihre Unterkategorie direkt darunter
+    function layout() {
         const c = contEl();
         if (!c) return;
-        c.style.setProperty("--cat-h", headerHeight() + "px");
-        // Die Köpfe kleben sonst erst unterhalb des Innenpolsters der Liste: mit dem negativen Versatz sitzen sie bündig am oberen Rand
-        c.style.setProperty("--cat-pad", (parseFloat(getComputedStyle(c).paddingTop) || 0) + "px");
+        c.style.setProperty("--cat-pad", (parseFloat(getComputedStyle(c).paddingTop) || 0) + "px");    // Sticky misst ab dem Innenrand: Versatz ausgleichen
+        c.querySelectorAll(".sidebar-panel").forEach(panel => {
+            let acc = 0;
+            Array.from(panel.children).filter(k => k.classList.contains("category")).forEach(cat => {
+                const head = cat.querySelector(":scope > .category-header"), hh = head ? head.getBoundingClientRect().height : 0;       // gebrochene Höhen (z. B. 42,4 px) nicht runden: sonst überlappen sich die gestapelten Köpfe
+                if (!hh) return;                                          // Panel ausgeblendet (anderer Tab): wird beim Umschalten neu berechnet
+                cat.style.setProperty("--stack", acc + "px");
+                cat.style.setProperty("--stack2", (acc + hh) + "px");
+                acc += hh;
+            });
+        });
     }
 
+    function geom(cat) {
+        const c = contEl(), head = cat.querySelector(":scope > .category-header"), anc = cat.querySelector(":scope > .cat-anchor");
+        return { ct: c.getBoundingClientRect().top, stack: parseFloat(cat.style.getPropertyValue("--stack")) || 0, h: head ? head.getBoundingClientRect().height : 0,
+                 natural: (anc || head).getBoundingClientRect().top };
+    }
     function scrollBy(delta) {
         const c = contEl();
         if (!c || Math.abs(delta) < 1) return;
         c.scrollTo({ top: c.scrollTop + delta, behavior: "smooth" });
     }
-    function toCategory(cat) {                                            // Kategorie-Anfang an den oberen Rand: Kopf oben, erster Eintrag darunter
-        const c = contEl();
-        scrollBy(cat.getBoundingClientRect().top - c.getBoundingClientRect().top);
+    function toCategory(cat) {                                            // Kopf an seine Stapelposition: erster Eintrag direkt darunter
+        layout();
+        const g = geom(cat);
+        scrollBy(g.natural - (g.ct + g.stack));
     }
-    function toGroup(sub) {                                               // Unterkategorie direkt unter den Hauptkopf: erster Eintrag darunter
-        const c = contEl(), group = sub.closest(".item-group") || sub;
-        scrollBy(group.getBoundingClientRect().top - (c.getBoundingClientRect().top + headerHeight()));
+    function toGroup(sub) {                                               // Unterkategorie direkt unter den Stapel: erster Eintrag darunter
+        const cat = sub.closest(".category");
+        if (!cat) return;
+        layout();
+        const g = geom(cat), group = sub.closest(".item-group") || sub;
+        scrollBy(group.getBoundingClientRect().top - (g.ct + g.stack + g.h));
     }
 
     function onClick(e) {
@@ -11808,23 +11834,24 @@ window.EditorHistory = {
         const head = e.target.closest && e.target.closest(".category-header");
         if (!head || !head.parentElement || !head.parentElement.classList.contains("category")) return;
         e.preventDefault(); e.stopPropagation();                         // verhindert das Umschalten in smarthome.data.js
-        const cat = head.parentElement, c = contEl();
-        updateHeights();
+        const cat = head.parentElement;
+        layout();
         if (!cat.classList.contains("open")) { cat.classList.add("open"); toCategory(cat); return; }
-        const stuck = cat.getBoundingClientRect().top < c.getBoundingClientRect().top - 1;
+        const g = geom(cat), stuck = g.natural <= g.ct + g.stack + 1;
         if (stuck) toCategory(cat); else cat.classList.remove("open");
     }
 
     function init() {
         injectStyles();
-        wrapGroups();
-        updateHeights();
+        prepare();
+        layout();
         const c = contEl();
         if (!c || init.done) return;
         init.done = true;
         c.addEventListener("click", onClick, true);
-        window.addEventListener("resize", updateHeights);
-        document.querySelectorAll("#editor-sidebar-tabs button").forEach(b => b.addEventListener("click", () => setTimeout(updateHeights, 0)));
+        window.addEventListener("resize", layout);
+        if (window.ResizeObserver) new ResizeObserver(layout).observe(c);        // auch wenn der Editor erst später eingeblendet wird
+        document.querySelectorAll("#editor-sidebar-tabs button").forEach(b => b.addEventListener("click", () => setTimeout(layout, 0)));
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();
