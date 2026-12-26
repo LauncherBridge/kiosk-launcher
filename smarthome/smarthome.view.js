@@ -34,6 +34,15 @@
  *   _goToRoom(id), closePopup(), activeFloor, activeRoom, describe()
  *   Events: "SmartHomeView:floorChanged", "SmartHomeView:roomChanged"
  *
+ * Einbettung (Kiosk-Fenster) und Tablet:
+ *   - Die Ansicht richtet sich nach der Größe ihres Containers (#smarthome-root), nicht nach dem Fenster:
+ *     Klassen "shv-compact" (Container <= 960 px) und "shv-narrow" (<= 700 px) steuern das Layout.
+ *   - resize() wird von der Kiosk-Seite bei jedem Fenster-Resize aufgerufen und darf auch vor init() / bei verstecktem Panel laufen.
+ *   - init() darf beliebig oft aufgerufen werden (der Kiosk ruft es bei jedem Öffnen des Panels).
+ *   - "Editor öffnen" in der Werkzeugleiste: 1) SmartHomeView.onOpenEditor(view) falls gesetzt, 2) Knopf #btnOpenEditor
+ *     (Editor-Seite), 3) SmartHomeView.editorUrl (z. B. im Kiosk: 'smarthome/index.html'). Ohne eines davon erscheint kein Knopf.
+ *   - Reihenfolge von Etagen und Räumen kommt aus dem Projekt (Reihenfolge der Etagen im JSON, Räume in floor.rooms).
+ *
  * Benötigte DOM-Elemente (alle in index.html vorhanden):
  *   #smarthome-root, #smarthome-canvas, #sh-floor-list,
  *   #smarthome-popup (+ #sh-popup-title, #sh-popup-body, #sh-popup-close)
@@ -480,13 +489,15 @@
     // View
     // ------------------------------------------------------------------
     const View = {
-        version: '1.6',
+        version: '1.7',
 
         // öffentlicher Zustand
         activeFloor: null,
         activeRoom: null,
         activeGroup: null,
         deviceAdapter: null,
+        editorUrl: null,                // Kiosk: URL der Editor-Seite (wenn es keinen Knopf #btnOpenEditor gibt)
+        onOpenEditor: null,             // optionaler Hook: function (view) { ... }
 
         // intern
         canvas: null, ctx: null, root: null,
@@ -522,6 +533,7 @@
             const r = this.root;
             if (!r || r.classList.contains('shv-fixed')) return;
             if (global.getComputedStyle(r).display === 'none') return;
+            if (!r.getClientRects().length) return;        // versteckt (z. B. Kiosk-Panel geschlossen): nicht zum Vollbild machen
             if (r.offsetHeight < 80) r.classList.add('shv-fixed');
         },
 
@@ -612,7 +624,15 @@
 
         _floorRooms() {
             const m = this.model;
-            return m ? m.rooms.filter(r => r.floorId === this.activeFloor) : [];
+            if (!m) return [];
+            const rooms = m.rooms.filter(r => r.floorId === this.activeFloor);
+            const fl = m.floors.find(f => f.id === this.activeFloor);
+            if (fl && fl.roomIds && fl.roomIds.length) {             // Reihenfolge wie im Editor (per Drag & Drop sortierbar)
+                const idx = {};
+                fl.roomIds.forEach((id, i) => { idx[id] = i; });
+                rooms.sort((a, b) => (idx[a.id] === undefined ? 1e9 : idx[a.id]) - (idx[b.id] === undefined ? 1e9 : idx[b.id]));
+            }
+            return rooms;
         },
 
         // ------------------------------------------------------------------
@@ -621,9 +641,11 @@
         _viewport() {
             const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
             const fl = $('sh-floor-list');
-            const left = fl && fl.offsetWidth ? fl.offsetWidth + 16 : 16;
-            const narrow = global.innerWidth <= 700;
-            return { w: w, h: h, l: left, t: narrow ? 164 : 64, r: 16, b: 58 };
+            const left = fl && fl.offsetWidth ? (fl.offsetLeft || 0) + fl.offsetWidth + 16 : 16;
+            const tb = this._toolbar, bt = this._bottom;
+            const top = tb && tb.isConnected && tb.offsetHeight ? tb.offsetTop + tb.offsetHeight + 10 : 64;      // die Leiste kann umbrechen
+            const bottom = bt && bt.isConnected && bt.offsetHeight && bt.style.display !== 'none' ? bt.offsetHeight + 24 : 58;
+            return { w: w, h: h, l: left, t: Math.max(64, top), r: 16, b: Math.max(58, bottom) };
         },
 
         _boundsOf(rooms) {
@@ -692,8 +714,22 @@
         // ------------------------------------------------------------------
         // Zeichnen
         // ------------------------------------------------------------------
+        // Layout richtet sich nach dem Container (nicht nach dem Fenster): wichtig für das Kiosk-Fenster und Tablets
+        _layoutClasses() {
+            const r = this.root;
+            if (!r) return;
+            const w = r.clientWidth;
+            if (!w) return;
+            r.classList.toggle('shv-narrow', w <= 700);
+            r.classList.toggle('shv-compact', w <= 960);
+            const fl = $('sh-floor-list');
+            const left = fl && fl.offsetWidth ? (fl.offsetLeft || 0) + fl.offsetWidth + 16 : 16;
+            r.style.setProperty('--shv-left', Math.max(16, left) + 'px');
+        },
+
         _resize() {
             if (!this.canvas) return false;
+            this._layoutClasses();
             const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
             if (!w || !h) return false;
             const dpr = Math.min(global.devicePixelRatio || 1, 2);
@@ -1263,6 +1299,24 @@
         // ------------------------------------------------------------------
         // Oberfläche: Seitenleiste, Werkzeugleiste, Info-Leiste
         // ------------------------------------------------------------------
+        // Kompatibilität zur Kiosk-Seite (window.addEventListener('resize', () => SmartHomeView.resize())).
+        // Darf auch VOR init() oder bei verstecktem Panel aufgerufen werden.
+        resize() {
+            if (!this.canvas || !this.root) return;
+            if (!this._resize()) return;
+            if (!this._anim) this._fit(false); else this.draw();
+        },
+
+        canOpenEditor() { return typeof this.onOpenEditor === 'function' || !!$('btnOpenEditor') || !!this.editorUrl; },
+
+        // Editor öffnen: 1) eigener Hook, 2) Editor-Seite (Knopf #btnOpenEditor), 3) editorUrl (z. B. im Kiosk)
+        openEditor() {
+            if (typeof this.onOpenEditor === 'function') { this.onOpenEditor(this); return; }
+            const ob = $('btnOpenEditor');
+            if (ob) { ob.click(); return; }
+            if (this.editorUrl) global.location.href = this.editorUrl;
+        },
+
         _hideLegacyChrome() {
             const gh = $('sh-group-header'), mm = $('smarthome-minimap');
             if (gh) gh.style.display = 'none';
@@ -1345,6 +1399,17 @@
             btn('−', 'Verkleinern', () => this._zoomAt(0.8, this.canvas.clientWidth / 2, this.canvas.clientHeight / 2));
             btn('+', 'Vergrößern', () => this._zoomAt(1.25, this.canvas.clientWidth / 2, this.canvas.clientHeight / 2));
             btn('Aktualisieren', 'Projektdaten neu laden', () => this.refresh());
+
+            // Sonderrolle: "Editor öffnen" – abgesetzt und grün getönt, sonst gleicher Stil. Er ersetzt den losen Knopf #btnOpenEditor.
+            if (this.canOpenEditor()) {
+                bar.appendChild(make('span', 'shv-sep'));
+                const eb = make('button', 'shv-editor', 'Editor öffnen');
+                eb.type = 'button'; eb.title = 'Editor öffnen'; eb.setAttribute('aria-label', 'Editor öffnen');
+                eb.addEventListener('click', () => this.openEditor());
+                bar.appendChild(eb);
+                const ob = $('btnOpenEditor');
+                if (ob) ob.style.display = 'none';
+            }
         },
 
         _renderBottom() {
@@ -1493,12 +1558,12 @@
                 '#sh-floor-list .sh-floor-item.shv-room{padding-left:26px;font-size:13px;font-weight:400;color:#C8C8C8}',
                 '#sh-floor-list .sh-floor-item.shv-room.active{color:#fff}',
                 '#sh-floor-list .shv-note,#sh-popup-body .shv-note{color:#C8C8C8;font-size:13px;line-height:1.4;margin:10px 6px}',
-                '#shv-toolbar{position:absolute;z-index:35;top:10px;left:176px;right:190px;display:flex;gap:8px;align-items:center;min-height:38px;box-sizing:border-box;padding:4px 10px;border-radius:10px;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);color:#fff;font-family:"Segoe UI",Roboto,Arial,sans-serif;font-size:14px}',
-                '#shv-toolbar .shv-crumb{margin-right:auto;display:flex;gap:7px;align-items:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}',
+                '#shv-toolbar{position:absolute;z-index:35;top:10px;left:var(--shv-left,176px);right:12px;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;min-height:38px;box-sizing:border-box;padding:4px 10px;border-radius:10px;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);color:#fff;font-family:"Segoe UI",Roboto,Arial,sans-serif;font-size:14px}',
+                '#shv-toolbar .shv-crumb{margin-right:auto;flex:1 1 90px;display:flex;gap:7px;align-items:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}',
                 '#shv-toolbar .shv-crumb i{font-style:normal;opacity:.6}',
                 '#shv-toolbar button,#shv-bottom button{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.12);color:#fff;border-radius:7px;padding:6px 11px;cursor:pointer;font:inherit;min-height:32px}',
                 '#shv-toolbar button:hover,#shv-bottom button:hover{background:rgba(255,255,255,.25)}',
-                '#shv-bottom{position:absolute;z-index:35;left:176px;right:190px;bottom:12px;display:none;gap:8px;align-items:center;flex-wrap:wrap;box-sizing:border-box;padding:6px 12px;border-radius:10px;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);color:#fff;font-family:"Segoe UI",Roboto,Arial,sans-serif;font-size:13px}',
+                '#shv-bottom{position:absolute;z-index:35;left:var(--shv-left,176px);right:12px;bottom:12px;display:none;gap:8px;align-items:center;flex-wrap:wrap;box-sizing:border-box;padding:6px 12px;border-radius:10px;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);color:#fff;font-family:"Segoe UI",Roboto,Arial,sans-serif;font-size:13px}',
                 '#shv-bottom .shv-near{opacity:.7;margin-left:10px}',
                 '#smarthome-canvas{cursor:grab;touch-action:none}',
                 '#sh-popup-body .shv-row{display:flex;justify-content:space-between;gap:12px;padding:8px 2px;border-bottom:1px solid rgba(255,255,255,.1)}',
@@ -1507,7 +1572,14 @@
                 '#sh-popup-body .shv-slider{display:block;margin:14px 2px;color:#fff}',
                 '#sh-popup-body .shv-slider input{display:block;width:100%;margin-top:8px}',
                 '.sh-popup-tabs button.active{background:rgba(255,184,108,.3)}',
-                '@media(max-width:700px){#shv-toolbar,#shv-bottom{left:130px;right:8px}#shv-toolbar{top:118px;flex-wrap:wrap}#sh-floor-list.shv-side{width:120px}}'
+                '#shv-toolbar button{flex:none;white-space:nowrap}',
+                '#shv-toolbar .shv-sep{flex:none;width:1px;align-self:stretch;margin:4px 4px 4px 6px;background:rgba(255,255,255,.22)}',
+                '#shv-toolbar button.shv-editor{background:rgba(39,174,96,.22);border-color:rgba(46,204,113,.65);color:#d9ffe8;font-weight:600;letter-spacing:.2px}',
+                '#shv-toolbar button.shv-editor:hover{background:rgba(39,174,96,.42)}',
+                '#shv-toolbar,#shv-bottom,#sh-floor-list{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation}',
+                '#smarthome-root.shv-narrow #shv-toolbar,#smarthome-root.shv-narrow #shv-bottom{right:8px}',
+                '#smarthome-root.shv-narrow #sh-floor-list.shv-side{width:120px}',
+                '@media(pointer:coarse){#shv-toolbar button,#shv-bottom button{min-height:44px;min-width:44px;padding:8px 14px}#sh-floor-list .sh-floor-item{min-height:44px;padding-top:10px;padding-bottom:10px}#sh-floor-list .shv-project{min-height:44px}}'
             ].join('\n');
             document.head.appendChild(s);
         }
