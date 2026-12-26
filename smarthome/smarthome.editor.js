@@ -8301,6 +8301,9 @@ function renderEditorProjectSidebar() {
         group.appendChild(roomList);
         container.appendChild(group);
     });
+
+    // Sortiermodus: Griffe an Etagen und Räumen anbringen (siehe "Reihenfolge ändern" ganz unten in dieser Datei)
+    try { if (typeof window.__sidebarAfterRender === "function") window.__sidebarAfterRender(container); } catch (err) { console.warn("[Sidebar]", err); }
 }
 
 
@@ -11161,6 +11164,17 @@ window.EditorHistory = {
             else if ((fa[id].name || "") !== (fb[id].name || "")) add("Etage umbenannt: „" + (fa[id].name || "Etage") + "“ → „" + (fb[id].name || "Etage") + "“");
         });
 
+        // Reihenfolge der Etagen (Schlüsselfolge in project.floors) und der Räume innerhalb einer Etage
+        {
+            const oa = Object.keys(fa).filter(id => fb[id]), ob = Object.keys(fb).filter(id => fa[id]);
+            if (oa.join("|") !== ob.join("|")) add("Etagen neu angeordnet");
+            ob.forEach(id => {
+                const xa = (fa[id].rooms || []).filter(r => (fb[id].rooms || []).includes(r));
+                const xb = (fb[id].rooms || []).filter(r => (fa[id].rooms || []).includes(r));
+                if (xa.join("|") !== xb.join("|")) add("Räume in „" + (fb[id].name || "Etage") + "“ neu angeordnet");
+            });
+        }
+
         const ra = a.rooms || {}, rb = b.rooms || {};
         const movedRooms = [];
         const posKeys = ["x", "y", "t", "wallIndex"];
@@ -11516,4 +11530,301 @@ window.EditorHistory = {
         if (k === "z" && !e.shiftKey) { e.preventDefault(); H.undo(); }
         else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); H.redo(); }
     });
+})();
+
+
+
+// ============================================================================
+// Linke Sidebar: Reihenfolge von Etagen und Räumen per Drag & Drop ändern
+// ----------------------------------------------------------------------------
+// Knopf ganz unten in der linken Sidebar ("Reihenfolge ändern"). Im Sortiermodus zeigt jede Etage und jeder Raum einen Griff (≡):
+//   - Etage ziehen: verschiebt die ganze Etage samt Räumen (beim Ziehen klappt sie zu einer Zeile zusammen)
+//   - Raum ziehen: ändert die Reihenfolge innerhalb seiner Etage (eine andere Etage ist kein Ziel; dafür gibt es "Raum verschieben")
+// Gespeichert wird im Projekt: Reihenfolge der Etagen = Reihenfolge der Einträge in project.floors,
+//                              Reihenfolge der Räume  = project.floors[id].rooms.
+// Beides läuft mit dem Projekt durch saveProject() (Undo/Redo, JSON-Export, Projektwechsel, Neuladen) und gilt auch in der Ansicht.
+// ============================================================================
+(function () {
+    "use strict";
+    const state = { on: false, drag: null, raf: 0, scrollV: 0 };
+    const listEl = () => document.getElementById("editor-location-list");
+    const kindSel = kind => (kind === "room" ? ".room-entry" : ".floor-group");
+    const idOf = (el, kind) => (kind === "room" ? el.dataset.roomId : el.dataset.floorId);
+
+    function injectStyles() {
+        if (document.getElementById("reorder-style")) return;
+        const st = document.createElement("style");
+        st.id = "reorder-style";
+        st.textContent = [
+            "body.editor-mode #editor-sidebar-left{display:flex;flex-direction:column;height:calc(100vh - 72px)}",      /* 100vh - 48px Kopfleiste - 24px Innenpolster: die Sidebar ragt sonst unten über das Fenster hinaus und der untere Knopf wäre abgeschnitten */
+            "#editor-sidebar-left #editor-location-list{flex:1 1 auto;min-height:0;overflow-y:auto}",
+            "#editor-left-footer{flex:none;margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.12)}",
+            "#btn-reorder{width:100%;box-sizing:border-box;padding:10px 12px;background:rgba(255,255,255,.08);color:#eee;border:1px solid rgba(255,255,255,.22);border-radius:6px;cursor:pointer;font:inherit;font-size:14px;letter-spacing:.3px;text-align:center}",
+            "#btn-reorder:hover{background:rgba(255,255,255,.16)}",
+            "#btn-reorder.active{background:rgba(74,144,226,.35);border-color:#4a90e2;color:#fff}",
+            "#editor-left-hint{display:none;margin:0 0 8px;font-size:12px;line-height:1.35;opacity:.75;color:#ddd}",
+            "#editor-sidebar-left.reorder-mode #editor-left-hint{display:block}",
+            ".reorder-grip{display:none;flex:none;width:28px;height:28px;line-height:28px;margin-right:6px;text-align:center;border-radius:5px;background:rgba(255,255,255,.14);color:#e8e8e8;cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none;font-size:17px}",
+            "#editor-sidebar-left.reorder-mode .reorder-grip{display:inline-block}",
+            "#editor-sidebar-left.reorder-mode .floor-menu,#editor-sidebar-left.reorder-mode .room-menu{display:none!important}",
+            "#editor-sidebar-left.reorder-mode .floor-group .room-list{display:block}",
+            ".reorder-dragging{outline:2px solid #4a90e2;outline-offset:1px;background:rgba(74,144,226,.2)!important;box-shadow:0 6px 18px rgba(0,0,0,.5)}",
+            "#editor-sidebar-left .reorder-dragging .room-list{display:none!important}",
+            "body.reorder-active{cursor:grabbing!important;-webkit-user-select:none;user-select:none}"
+        ].join("\n");
+        document.head.appendChild(st);
+    }
+
+    function makeGrip(kind) {
+        const g = document.createElement("span");
+        g.className = "reorder-grip";
+        g.dataset.kind = kind;
+        g.textContent = "≡";
+        g.title = kind === "floor" ? "Etage mit allen Räumen verschieben" : "Raum innerhalb der Etage verschieben";
+        g.setAttribute("aria-label", g.title);
+        return g;
+    }
+
+    function decorate() {
+        const list = listEl();
+        if (!list) return;
+        list.querySelectorAll(".floor-header .floor-left").forEach(left => { if (!left.querySelector(".reorder-grip")) left.insertBefore(makeGrip("floor"), left.firstChild); });
+        list.querySelectorAll(".room-entry").forEach(entry => { if (!entry.querySelector(".reorder-grip")) entry.insertBefore(makeGrip("room"), entry.firstChild); });
+    }
+    window.__sidebarAfterRender = decorate;
+
+    function orderOf(parent, kind) {
+        return Array.from(parent.children).filter(c => c.matches(kindSel(kind))).map(c => idOf(c, kind));
+    }
+
+    function reposition(y) {
+        const d = state.drag;
+        if (!d) return;
+        const sibs = Array.from(d.parent.children).filter(c => c !== d.el && c.matches(kindSel(d.kind)));
+        let before = null;
+        for (const sb of sibs) {
+            const r = sb.getBoundingClientRect();
+            if (y < r.top + r.height / 2) { before = sb; break; }
+        }
+        if (before) { if (before.previousElementSibling !== d.el) d.parent.insertBefore(d.el, before); }
+        else if (d.parent.lastElementChild !== d.el) d.parent.appendChild(d.el);
+    }
+
+    function tick() {
+        state.raf = 0;
+        const d = state.drag;
+        if (!d || !state.scrollV) return;
+        listEl().scrollTop += state.scrollV;
+        reposition(d.lastY);
+        state.raf = requestAnimationFrame(tick);
+    }
+    function autoScroll(y) {
+        const r = listEl().getBoundingClientRect(), edge = 36;
+        state.scrollV = y < r.top + edge ? -Math.ceil((r.top + edge - y) / 4) : (y > r.bottom - edge ? Math.ceil((y - (r.bottom - edge)) / 4) : 0);
+        if (state.scrollV && !state.raf) state.raf = requestAnimationFrame(tick);
+    }
+
+    function onDown(e) {
+        if (!state.on || state.drag) return;
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        const grip = e.target && e.target.closest ? e.target.closest(".reorder-grip") : null;
+        if (!grip) return;
+        const entry = grip.closest(".room-entry"), group = grip.closest(".floor-group");
+        const kind = entry ? "room" : "floor", el = entry || group;
+        if (!el) return;
+        e.preventDefault();
+        const parent = kind === "room" ? el.parentElement : listEl();
+        state.drag = { kind: kind, el: el, parent: parent, pointerId: e.pointerId, startY: e.clientY, lastY: e.clientY, started: false, before: orderOf(parent, kind) };
+    }
+    function onMove(e) {
+        const d = state.drag;
+        if (!d || e.pointerId !== d.pointerId) return;
+        d.lastY = e.clientY;
+        if (!d.started) {
+            if (Math.abs(e.clientY - d.startY) < 4) return;
+            d.started = true;
+            d.el.classList.add("reorder-dragging");
+            document.body.classList.add("reorder-active");
+        }
+        e.preventDefault();
+        reposition(e.clientY);
+        autoScroll(e.clientY);
+    }
+    function onUp(e) {
+        const d = state.drag;
+        if (!d || e.pointerId !== d.pointerId) return;
+        finish(e.type !== "pointercancel");
+    }
+
+    function finish(commit) {
+        const d = state.drag;
+        state.drag = null;
+        state.scrollV = 0;
+        if (state.raf) { cancelAnimationFrame(state.raf); state.raf = 0; }
+        document.body.classList.remove("reorder-active");
+        if (!d) return;
+        d.el.classList.remove("reorder-dragging");
+        if (!d.started) return;
+        const after = orderOf(d.parent, d.kind);
+        if (!commit || after.join("|") === d.before.join("|")) { renderEditorProjectSidebar(); return; }   // nichts geändert / abgebrochen: DOM zurücksetzen
+        applyOrder(d.kind, d.parent, after);
+    }
+
+    function applyOrder(kind, parent, ids) {
+        if (kind === "floor") {
+            const old = project.floors || {}, keys = Object.keys(old);
+            const order = ids.filter(id => old[id]).concat(keys.filter(k => !ids.includes(k)));
+            const next = {};
+            order.forEach(k => { next[k] = old[k]; });
+            project.floors = next;                                   // Reihenfolge der Etagen = Reihenfolge der Einträge
+        } else {
+            const grp = parent.closest(".floor-group"), fl = grp && project.floors ? project.floors[grp.dataset.floorId] : null;
+            if (!fl) { renderEditorProjectSidebar(); return; }
+            const cur = Array.isArray(fl.rooms) ? fl.rooms : [];
+            fl.rooms = ids.filter(id => cur.includes(id)).concat(cur.filter(id => !ids.includes(id)));
+        }
+        try { if (typeof RoomDesigner !== "undefined") RoomDesigner._floorCacheDirty = true; } catch (err) { /* ignore */ }
+        saveProject();                                                // persistiert; Undo/Redo merkt sich den Schritt
+        renderEditorProjectSidebar();
+        try { if (typeof RoomDesigner !== "undefined") RoomDesigner.render(); } catch (err) { /* ignore */ }
+    }
+
+    function setMode(on) {
+        state.on = !!on;
+        const sb = document.getElementById("editor-sidebar-left");
+        if (sb) sb.classList.toggle("reorder-mode", state.on);
+        const btn = document.getElementById("btn-reorder");
+        if (btn) { btn.classList.toggle("active", state.on); btn.textContent = state.on ? "✓ Fertig" : "⇅ Reihenfolge ändern"; btn.setAttribute("aria-pressed", state.on ? "true" : "false"); }
+        if (state.on) decorate(); else finish(false);
+    }
+
+    function ensureUi() {
+        injectStyles();
+        const sb = document.getElementById("editor-sidebar-left");
+        if (!sb || document.getElementById("editor-left-footer")) return;
+        const f = document.createElement("div");
+        f.id = "editor-left-footer";
+        const hint = document.createElement("div");
+        hint.id = "editor-left-hint";
+        hint.textContent = "Mit dem Griff ≡ ziehen: Etagen (samt Räumen) oder Räume innerhalb ihrer Etage neu anordnen.";
+        const b = document.createElement("button");
+        b.type = "button"; b.id = "btn-reorder"; b.textContent = "⇅ Reihenfolge ändern";
+        b.title = "Etagen und Räume per Drag & Drop neu anordnen";
+        b.addEventListener("click", () => setMode(!state.on));
+        f.appendChild(hint); f.appendChild(b); sb.appendChild(f);
+    }
+
+    function init() {
+        ensureUi();
+        if (init.done) return;
+        init.done = true;
+        document.addEventListener("pointerdown", onDown, true);
+        document.addEventListener("pointermove", onMove, { passive: false });
+        document.addEventListener("pointerup", onUp, true);
+        document.addEventListener("pointercancel", onUp, true);
+        // Im Sortiermodus lösen Klicks auf Zeilen nichts aus (kein Raumwechsel, kein Auf-/Zuklappen)
+        document.addEventListener("click", e => {
+            if (!state.on) return;
+            const l = listEl();
+            if (l && l.contains(e.target) && !e.target.closest(".reorder-grip")) { e.stopPropagation(); e.preventDefault(); }
+        }, true);
+        document.addEventListener("keydown", e => { if (e.key === "Escape" && state.drag) finish(false); });
+        document.getElementById("editor-close-btn")?.addEventListener("click", () => setMode(false));
+    }
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
+    window.EditorReorder = { setMode: setMode, isOn: () => state.on };
+})();
+
+
+// ============================================================================
+// Rechte Sidebar: Hauptkategorien und Unterkategorien bleiben oben stehen, der Inhalt scrollt darunter
+// ----------------------------------------------------------------------------
+//   - Hauptkategorie (z. B. "Möbel") bleibt beim Scrollen oben stehen, bis die nächste Hauptkategorie sie ablöst.
+//   - Unterkategorie (z. B. "Wohnen") bleibt direkt darunter stehen, bis die nächste Unterkategorie sie ablöst.
+//   - Klick auf eine Unterkategorie springt zu deren erstem Eintrag.
+//   - Klick auf eine Hauptkategorie: geschlossen -> öffnen und zum ersten Eintrag springen; offen und oben festgeklebt ->
+//     zum ersten Eintrag springen; offen und nicht festgeklebt -> wie bisher einklappen.
+// ============================================================================
+(function () {
+    "use strict";
+    const CONT = "editor-sidebar-content";
+    const contEl = () => document.getElementById(CONT);
+
+    function injectStyles() {
+        if (document.getElementById("sticky-cat-style")) return;
+        const st = document.createElement("style");
+        st.id = "sticky-cat-style";
+        st.textContent = [
+            "#" + CONT + " .category > .category-header{position:sticky;top:calc(0px - var(--cat-pad,16px));z-index:6;background:#1c0606!important}",
+            "#" + CONT + " .item-group{position:relative}",
+            "#" + CONT + " .item-subhead{position:sticky;top:calc(var(--cat-h,42px) - var(--cat-pad,16px));z-index:5;margin:0 0 4px!important;padding:7px 10px!important;background:#120404;border-bottom:1px solid rgba(255,0,0,.2);border-radius:4px;pointer-events:auto!important;cursor:pointer;opacity:1!important;color:#f0c8c8}",
+            "#" + CONT + " .item-subhead:hover{color:#fff;background:#210808}"
+        ].join("\n");
+        document.head.appendChild(st);
+    }
+
+    // Unterkategorie + ihre Einträge in einen Block fassen: so löst die nächste Unterkategorie die vorige ab
+    function wrapGroups() {
+        document.querySelectorAll("#" + CONT + " .category-content").forEach(content => {
+            if (content.dataset.grouped) return;
+            content.dataset.grouped = "1";
+            let group = null;
+            Array.from(content.children).forEach(k => {
+                if (k.classList.contains("item-subhead")) { group = document.createElement("div"); group.className = "item-group"; content.insertBefore(group, k); group.appendChild(k); }
+                else if (group) group.appendChild(k);
+            });
+        });
+    }
+
+    function headerHeight() {
+        const h = Array.from(document.querySelectorAll("#" + CONT + " .category-header")).find(x => x.offsetHeight > 0);
+        return h ? h.offsetHeight : 42;
+    }
+    function updateHeights() {
+        const c = contEl();
+        if (!c) return;
+        c.style.setProperty("--cat-h", headerHeight() + "px");
+        // Die Köpfe kleben sonst erst unterhalb des Innenpolsters der Liste: mit dem negativen Versatz sitzen sie bündig am oberen Rand
+        c.style.setProperty("--cat-pad", (parseFloat(getComputedStyle(c).paddingTop) || 0) + "px");
+    }
+
+    function scrollBy(delta) {
+        const c = contEl();
+        if (!c || Math.abs(delta) < 1) return;
+        c.scrollTo({ top: c.scrollTop + delta, behavior: "smooth" });
+    }
+    function toCategory(cat) {                                            // Kategorie-Anfang an den oberen Rand: Kopf oben, erster Eintrag darunter
+        const c = contEl();
+        scrollBy(cat.getBoundingClientRect().top - c.getBoundingClientRect().top);
+    }
+    function toGroup(sub) {                                               // Unterkategorie direkt unter den Hauptkopf: erster Eintrag darunter
+        const c = contEl(), group = sub.closest(".item-group") || sub;
+        scrollBy(group.getBoundingClientRect().top - (c.getBoundingClientRect().top + headerHeight()));
+    }
+
+    function onClick(e) {
+        const sub = e.target.closest && e.target.closest(".item-subhead");
+        if (sub) { e.preventDefault(); e.stopPropagation(); toGroup(sub); return; }
+        const head = e.target.closest && e.target.closest(".category-header");
+        if (!head || !head.parentElement || !head.parentElement.classList.contains("category")) return;
+        e.preventDefault(); e.stopPropagation();                         // verhindert das Umschalten in smarthome.data.js
+        const cat = head.parentElement, c = contEl();
+        updateHeights();
+        if (!cat.classList.contains("open")) { cat.classList.add("open"); toCategory(cat); return; }
+        const stuck = cat.getBoundingClientRect().top < c.getBoundingClientRect().top - 1;
+        if (stuck) toCategory(cat); else cat.classList.remove("open");
+    }
+
+    function init() {
+        injectStyles();
+        wrapGroups();
+        updateHeights();
+        const c = contEl();
+        if (!c || init.done) return;
+        init.done = true;
+        c.addEventListener("click", onClick, true);
+        window.addEventListener("resize", updateHeights);
+        document.querySelectorAll("#editor-sidebar-tabs button").forEach(b => b.addEventListener("click", () => setTimeout(updateHeights, 0)));
+    }
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();
