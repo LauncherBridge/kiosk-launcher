@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.1)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.ui.js:
  *     <script src="smarthome.3d.js"></script>
@@ -12,21 +12,28 @@
  *   – bei Elementen, die nicht auf dem Boden stehen – auf deren UNTERSEITE zurückgerechnet (Greifpunkt = Unterkante).
  *
  * Darstellung
- *   - Boden: das normale Bild von Editor bzw. Ansicht wird als Textur auf den Boden gelegt.
- *   - Wände: 2,40 m, halbtransparent, je Wand eine durchgängige Fläche mit Öffnungen für Türen und Fenster
- *     (Brüstung und Sturz sind Teil der Wand; keine senkrechten Hilfslinien an den Öffnungen).
+ *   - Boden: das normale Bild von Editor bzw. Ansicht wird als Textur auf den Boden gelegt. Fenster unterbrechen dabei die
+ *     Wandlinie am Boden NICHT (die Wand steht unter dem Fenster massiv); Türen bleiben wie bisher.
+ *   - Wände: 2,40 m, halbtransparent, je Wand eine durchgängige Fläche mit Öffnungen für Türen und Fenster.
  *   - Türen: stehendes Türblatt; Viertelkreis liegt am Boden. Fenster: Glas auf Brüstungshöhe, Flügel + Viertelkreise an der
  *     Unterkante. Rolladen außen (offen / halb / zu). Markise: eingefahren / halb / ganz ausgefahren.
- *   - Alle Objekte als Körper mit Höhe und Unterkante. Erhöhte Objekte (Wand-, Deckenlampen ...) lassen am Boden einen dezenten
- *     Fußabdruck; eingeschaltete Lampen leuchten am Boden, Wandlampen zusätzlich an der Wand. Eingeschaltete Fernseher/Monitore
- *     leuchten auf der Frontfläche (lokale +y-Seite), nicht oben.
+ *   - Alle Objekte als Körper mit Höhe und Unterkante. Erhöhte Objekte (Wand-, Deckenlampen, Markise ...) lassen am Boden nur
+ *     einen dezenten Fußabdruck. Eingeschaltete Fernseher/Monitore leuchten auf der Frontfläche (lokale +y-Seite), nicht oben.
+ *
+ * Lampen
+ *   - Deckenlampen (Deckenleuchte, Pendelleuchte, Kronleuchter, Einbaustrahler) und frei im Raum stehende Lichtleisten
+ *     (LED-Streifen, Lichtleiste/Röhre, Schienenstrahler) hängen an der Decke: die Höhe ist fest, im Editor gibt es keinen Höhen-Knopf.
+ *   - Berührt eine solche Lichtleiste eine Wand, gilt sie als Wandleuchte: ihre Höhe lässt sich einstellen.
+ *   - Eingeschaltete Lampen leuchten den Boden aus und – wenn eine Wand näher als 60 cm ist – auch die Wand (nahe = heller).
+ *
+ * Wandobjekte (Wandleuchte, Steckdose, Lichtschalter ...) lassen sich nur an einer Wand platzieren, die Markise nur an der
+ * AUSSENSEITE einer Wand. Sie speichern wallIndex + t und wandern mit der Wand.
  *
  * Höhen (cm) im Projekt, am jeweiligen Element:  hCm = Höhe, zCm = Unterkante / Montagehöhe (Fenster: Brüstung).
- * Wandobjekte (Wandleuchte, Steckdose, Lichtschalter ...) lassen sich nur an einer Wand platzieren; sie speichern wallIndex + t.
  * Markise: markisePos = 0 (eingefahren) | 50 (halb) | 100 (ganz ausgefahren).
  *
  * Einstellungen: Smarthome3D.config -> pitch, yaw (Standardwerte), perspective, fit, ms, wallCm, doorCm, sillCm, windowCm,
- *   frontWallOpacity, elevCm, wallTypes[], screenTypes[]
+ *   frontWallOpacity, elevCm, glowNearCm, wallTypes[], outsideTypes[], ceilFixed[], ceilFree[], hangTypes[], screenTypes[]
  * API: Smarthome3D.editor / Smarthome3D.view -> isOn() set(bool) toggle() amount() angles() setAngles(yaw,pitch) resetAngles()
  *      Live (Smart Device): SmartHomeLiveState.set("<Markise-ID>", { markise: 0..100 })
  * ========================================================================== */
@@ -39,8 +46,12 @@
     const CFG = {
         pitch: 52, yaw: 30, perspective: 3.0, ms: 700,
         wallCm: 240, doorCm: 200, sillCm: 85, windowCm: 105,
-        frontWallOpacity: 0.3, texMax: 2.2, fit: 0.82, elevCm: 10,
-        wallTypes: ['lampe_wand', 'steckdose', 'lichtschalter', 'thermostat', 'tuerklingel', 'kamera', 'bewegungsmelder', 'klimaanlage', 'heizkoerper', 'wallbox', 'dunstabzug'],
+        frontWallOpacity: 0.3, texMax: 2.2, fit: 0.82, elevCm: 10, glowNearCm: 60, touchWorld: 4, legacyWallWorld: 60,
+        wallTypes: ['lampe_wand', 'steckdose', 'lichtschalter', 'thermostat', 'tuerklingel', 'kamera', 'bewegungsmelder', 'klimaanlage', 'heizkoerper', 'wallbox', 'dunstabzug', 'markise'],
+        outsideTypes: ['markise'],
+        ceilFixed: ['lampe_decke', 'lampe_pendel', 'lampe_kronleuchter', 'lampe_spot'],
+        ceilFree: ['lampe_led', 'lampe_roehre', 'lampe_schiene'],
+        hangTypes: ['lampe_pendel', 'lampe_kronleuchter'],
         screenTypes: ['fernseher', 'monitor']
     };
     const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -155,12 +166,11 @@
         up.pop(); lo.pop();
         return lo.concat(up);
     }
-    // Welches erhöhte/stehende Element liegt unter dem Zeiger? (nächstes zur Kamera gewinnt)
+    // Welches erhöhte/stehende Element liegt unter dem Zeiger? Objekte haben Vorrang vor Fenstern/Türen, sonst gewinnt das nächste.
     function pickAtClient(host, cv, cx, cy) {
         const arr = PICKS[host];
         if (!arr || !arr.length || !cv) return null;
         const t = toCanvas(cv, cx, cy);
-        // Objekte stehen/hängen vor Wänden: sie haben Vorrang vor Fenstern und Türen; innerhalb der Gruppe gewinnt das näheste Element
         let best = null, bestRank = 9;
         arr.forEach(p => {
             if (!polyHit(t[0], t[1], p.poly)) return;
@@ -295,7 +305,7 @@
         fernseher: [50, 55], beamer: [220, 15], soundbar: [50, 8], lautsprecher: [0, 60], spielkonsole: [50, 8], pc: [0, 40], monitor: [75, 45], drucker: [75, 25], router: [100, 5],
         steckdose: [30, 8], lichtschalter: [105, 8], thermostat: [105, 10], wallbox: [120, 35], kamera: [210, 12], bewegungsmelder: [215, 12], rauchmelder: [235, 5], tuerklingel: [105, 8],
         lampe_decke: [232, 8], lampe_pendel: [165, 65], lampe_kronleuchter: [150, 80], lampe_spot: [237, 3], lampe_schiene: [225, 15], lampe_steh: [0, 155],
-        lampe_tisch: [75, 35], lampe_schreibtisch: [75, 40], lampe_nachttisch: [50, 30], lampe_wand: [150, 20], lampe_led: [225, 3], lampe_roehre: [220, 8],
+        lampe_tisch: [75, 35], lampe_schreibtisch: [75, 40], lampe_nachttisch: [50, 30], lampe_wand: [150, 20], lampe_led: [237, 3], lampe_roehre: [232, 8],
         smartcontainer: [0, 20], smartbox: [0, 20], platzhalter: [0, 20], pflanze: [0, 80], markise: [200, 10], gartenmoebel: [0, 80], zaun: [0, 120]
     };
     const CIRCLE = new Set(['rundtisch', 'barhocker', 'buerostuhl', 'kaffeemaschine', 'wasserkocher', 'saugroboter', 'luftreiniger', 'ventilator', 'boiler', 'lautsprecher',
@@ -309,10 +319,44 @@
         }
     }
     const isWallType = t => CFG.wallTypes.indexOf(String(t)) >= 0;
+    const isOutsideType = t => CFG.outsideTypes.indexOf(String(t)) >= 0;
+    const isCeilType = t => CFG.ceilFixed.indexOf(String(t)) >= 0 || CFG.ceilFree.indexOf(String(t)) >= 0;
     // Unterkante eines Objekts in cm (gespeichert oder Standard)
     function objZ0(o) { const z = num(o && o.zCm); return z !== null ? z : ((OBJ3D[o && o.type] || [0])[0]); }
     // Erhöhtes Objekt (nicht auf dem Boden): hinterlässt am Boden nur einen dezenten Fußabdruck
-    function isElevated(o) { return !!o && o.type !== 'markise' && objZ0(o) >= CFG.elevCm; }
+    function isElevated(o) { return !!o && (isCeilType(o.type) || objZ0(o) >= CFG.elevCm); }
+
+    // ------------------------------------------------------------------
+    // Lampen und Wände (Weltkoordinaten): nächste Wand, Decken-/Wandbefestigung
+    //   segs: [{x1,y1,x2,y2}]  ->  { i: Wandindex, d: Abstand der Grundfläche zur Wand, fx/fy: Fußpunkt der Lampenmitte, t }
+    // ------------------------------------------------------------------
+    function nearestWallWorld(x, y, w, h, rotDeg, segs) {
+        if (!segs || !segs.length) return null;
+        const r = (rotDeg || 0) * DEG, cr = Math.cos(r), sr = Math.sin(r), pts = [[x, y]], Q = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+        for (let e = 0; e < 4; e++) {
+            const a = Q[e], b = Q[(e + 1) % 4];
+            for (let k = 0; k < 8; k++) {
+                const f = k / 8, lx = (a[0] + (b[0] - a[0]) * f) * w / 2, ly = (a[1] + (b[1] - a[1]) * f) * h / 2;
+                pts.push([x + lx * cr - ly * sr, y + lx * sr + ly * cr]);
+            }
+        }
+        let best = null;
+        segs.forEach((s, i) => {
+            const dx = s.x2 - s.x1, dy = s.y2 - s.y1, L2 = dx * dx + dy * dy;
+            if (!L2) return;
+            let d = Infinity;
+            pts.forEach(p => { const t = clamp(((p[0] - s.x1) * dx + (p[1] - s.y1) * dy) / L2, 0, 1); d = Math.min(d, Math.hypot(p[0] - (s.x1 + dx * t), p[1] - (s.y1 + dy * t))); });
+            if (!best || d < best.d) { const t = clamp(((x - s.x1) * dx + (y - s.y1) * dy) / L2, 0, 1); best = { i: i, d: d, fx: s.x1 + dx * t, fy: s.y1 + dy * t, t: t }; }
+        });
+        return best;
+    }
+    // 'ceiling' = hängt an der Decke (Höhe fest), 'wall' = Wandleuchte (Höhe einstellbar), null = keine Deckenlampe
+    function mountKind(type, nw) {
+        const t = String(type);
+        if (CFG.ceilFixed.indexOf(t) >= 0) return 'ceiling';
+        if (CFG.ceilFree.indexOf(t) >= 0) return (nw && nw.d <= CFG.touchWorld) ? 'wall' : 'ceiling';
+        return null;
+    }
 
     // Markise: 0 = eingefahren, 50 = halb, 100 = ganz ausgefahren
     const AWN = { live: Object.create(null) };
@@ -371,7 +415,14 @@
         });
         (src.objects || []).forEach(o => {
             const c = S.toF(o.x, o.y), wpx = (o.w || 24) * u, hpx = (o.h || 24) * u, def = OBJ3D[o.type] || [0, 40];
-            const zc = num(o.zCm), hc = num(o.hCm);
+            let zc = num(o.zCm), hc = num(o.hCm);
+            const lamp = String(o.type).indexOf('lampe_') === 0;
+            const nw = (lamp || isCeilType(o.type)) ? nearestWallWorld(o.x, o.y, o.w || 24, o.h || 24, o.rot || 0, src.segs) : null;
+            const mount = mountKind(o.type, nw);
+            if (mount === 'ceiling') {                                                   // Deckenlampe: Höhe fest (gespeicherte Werte gelten nicht)
+                hc = def[1];
+                zc = CFG.hangTypes.indexOf(o.type) >= 0 ? def[0] : CFG.wallCm - def[1];
+            }
             const rot = (o.rot || 0) * DEG, cr = Math.cos(rot), sr = Math.sin(rot);
             const loc = (lx, ly) => [c[0] + lx * cr - ly * sr, c[1] + lx * sr + ly * cr];
             const circle = o.circle !== undefined ? o.circle : CIRCLE.has(o.type);
@@ -385,13 +436,14 @@
             } else {
                 [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(q => pts.push(loc(q[0] * wpx / 2, q[1] * hpx / 2)));
             }
-            const sg = (o.seg !== undefined && o.seg !== null) ? segs[o.seg] : null;
-            let foot = null;
-            if (sg && sg.len > 0) { const tt = (c[0] - sg.x1) * sg.ux + (c[1] - sg.y1) * sg.uy; foot = [sg.x1 + sg.ux * tt, sg.y1 + sg.uy * tt]; }
+            // Wandlicht: eingeschaltete Lampen leuchten die nächste Wand an, wenn sie näher als glowNearCm ist (nahe = heller)
+            let wg = null;
+            const near = CFG.glowNearCm / CM;
+            if (o.lit && lamp && nw && nw.d <= near) wg = { seg: nw.i, f: 1 - 0.7 * clamp(nw.d / near, 0, 1), foot: S.toF(nw.fx, nw.fy) };
             out.objects.push({
                 pts: pts, cx: c[0], cy: c[1], z: (zc !== null ? zc : def[0]) / CM * u, h: Math.max(0.6, (hc !== null ? hc : def[1]) / CM * u), color: o.color, icon: o.icon,
-                lit: !!o.lit, bright: o.bright, lamp: String(o.type).indexOf('lampe_') === 0, selected: !!o.selected, label: o.label, wpx: wpx, hpx: hpx, type: o.type,
-                awn: awn, foot: foot, sg: foot ? sg : null
+                lit: !!o.lit, bright: o.bright, lamp: lamp, selected: !!o.selected, label: o.label, wpx: wpx, hpx: hpx, type: o.type,
+                awn: awn, mount: mount, hang: CFG.hangTypes.indexOf(o.type) >= 0, wg: wg
             });
         });
         return out;
@@ -628,18 +680,27 @@
             }
             const kk = (o.bright === null || o.bright === undefined) ? 1 : Math.max(0.35, o.bright / 100);
 
-            // Wandlampe: Licht auf der Wand (hinter der Lampe)
-            if (o.lit && o.lamp && o.foot && o.sg) {
-                const sg = o.sg, rr = 55 / CM * u, zc = clamp(z0 + o.h / 2, 0, H);
-                const f = o.foot, za = clamp(zc - rr, 0, H), zb = clamp(zc + rr, 0, H);
-                const q = [P(f[0] - sg.ux * rr, f[1] - sg.uy * rr, za), P(f[0] + sg.ux * rr, f[1] + sg.uy * rr, za), P(f[0] + sg.ux * rr, f[1] + sg.uy * rr, zb), P(f[0] - sg.ux * rr, f[1] - sg.uy * rr, zb)];
-                const c0 = P(f[0], f[1], zc), e0 = P(f[0] + sg.ux * rr, f[1] + sg.uy * rr, zc), rad = Math.max(8, Math.hypot(e0[0] - c0[0], e0[1] - c0[1]));
-                push('wallglow', mid[2] + 0.5, ctx => {
-                    const g = ctx.createRadialGradient(c0[0], c0[1], 0, c0[0], c0[1], rad);
-                    g.addColorStop(0, 'rgba(255,222,120,' + (0.62 * kk) + ')'); g.addColorStop(0.55, 'rgba(255,214,102,' + (0.26 * kk) + ')'); g.addColorStop(1, 'rgba(255,214,102,0)');
-                    ctx.save(); tracePoly(ctx, q); ctx.clip(); ctx.fillStyle = g; ctx.fillRect(c0[0] - rad, c0[1] - rad, rad * 2, rad * 2); ctx.restore();
-                }, za, zb);
+            // Wandlicht: eingeschaltete Lampe nahe einer Wand leuchtet auch die Wand an (je näher, desto heller)
+            if (o.wg) {
+                const sgw = R.segs[o.wg.seg];
+                if (sgw && sgw.len > 0) {
+                    const f = o.wg.f, rr = 55 / CM * u * (0.6 + 0.4 * f);
+                    const onWall = o.mount === 'wall' || o.mount === 'ceiling' || isWallType(o.type);
+                    const zc = clamp(onWall ? z0 + o.h / 2 : z1 - 0.15 * o.h, 0, H);
+                    const fp = o.wg.foot, za = clamp(zc - rr, 0, H), zb = clamp(zc + rr, 0, H);
+                    const q = [P(fp[0] - sgw.ux * rr, fp[1] - sgw.uy * rr, za), P(fp[0] + sgw.ux * rr, fp[1] + sgw.uy * rr, za), P(fp[0] + sgw.ux * rr, fp[1] + sgw.uy * rr, zb), P(fp[0] - sgw.ux * rr, fp[1] - sgw.uy * rr, zb)];
+                    const c0 = P(fp[0], fp[1], zc), e0 = P(fp[0] + sgw.ux * rr, fp[1] + sgw.uy * rr, zc), rad = Math.max(8, Math.hypot(e0[0] - c0[0], e0[1] - c0[1]));
+                    const wdep = P((sgw.x1 + sgw.x2) / 2, (sgw.y1 + sgw.y2) / 2, H / 2)[2];
+                    push('wallglow', wdep - 0.01, ctx => {                               // direkt nach der Wandfläche zeichnen
+                        const g = ctx.createRadialGradient(c0[0], c0[1], 0, c0[0], c0[1], rad);
+                        g.addColorStop(0, 'rgba(255,222,120,' + (0.62 * kk * f) + ')'); g.addColorStop(0.55, 'rgba(255,214,102,' + (0.26 * kk * f) + ')'); g.addColorStop(1, 'rgba(255,214,102,0)');
+                        ctx.save(); tracePoly(ctx, q); ctx.clip(); ctx.fillStyle = g; ctx.fillRect(c0[0] - rad, c0[1] - rad, rad * 2, rad * 2); ctx.restore();
+                    }, za, zb);
+                }
             }
+
+            // Pendel-/Kronleuchter: Abhängung bis zur Decke
+            if (o.hang) polyline('cord', [[o.cx, o.cy, z1], [o.cx, o.cy, H]], 'rgba(255,255,255,0.5)', 1);
 
             // Greifpunkt = Unterseite (Mittelpunkt der Grundfläche in Höhe z0)
             const hp = top.concat(pts.map(p => P(p[0], p[1], z0)));
@@ -810,7 +871,7 @@
                 kind: kind, type: o.type, x: +o.x, y: +o.y, w: o.width, h: o.height, rot: o.rotation, zCm: o.zCm, hCm: o.hCm,
                 color: o.color || (def && def.color), icon: def && def.icon, circle: def ? def.shape === 'circle' : undefined,
                 lit: kind === 'device' && lit(o), bright: kind === 'device' ? bri(o) : null, selected: !!(active && hit && hit.type === kind && hit.index === i),
-                label: o.customName || (def && def.label) || o.type, seg: isWallType(o.type) ? o.wallIndex : undefined, pos: o.type === 'markise' ? awningPos(o) : undefined
+                label: o.customName || (def && def.label) || o.type, pos: o.type === 'markise' ? awningPos(o) : undefined
             });
         });
         return out;
@@ -852,7 +913,8 @@
     }
 
     // ==================================================================
-    // EDITOR: Wandobjekte (Wandleuchte, Steckdose ...) hängen wie Türen und Fenster an einer Wand (wallIndex + t)
+    // EDITOR: Wandobjekte hängen wie Türen und Fenster an einer Wand (wallIndex + t).
+    //   Innenseite: Wandleuchte, Steckdose ...   Außenseite: Markise (Vorderkante = lokale +y-Seite zeigt nach draußen)
     // ==================================================================
     function nearestWall(RD, x, y) {
         let best = null;
@@ -864,19 +926,20 @@
         });
         return best;
     }
-    // Setzt Position, Drehung und Wandbezug: parallel zur Wand, auf der Raumseite, Vorderseite (+y) zum Raum
     function mountOnWall(RD, o, wi, t) {
         const w = RD.walls && RD.walls[wi];
         if (!w) return false;
         const dx = w.x2 - w.x1, dy = w.y2 - w.y1, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+        const outside = isOutsideType(o.type);
         const half = (Number(o.width) || 20) / 2 / len;
         t = clamp(t, Math.min(half, 0.5), Math.max(1 - half, 0.5));
         const wx = w.x1 + dx * t, wy = w.y1 + dy * t;
-        let nx = -uy, ny = ux, flip = false;
-        if (RD.isClosed && RD.points.length >= 3 && typeof RD.isPointInsideRoom === 'function' && !RD.isPointInsideRoom(wx + nx * 6, wy + ny * 6)) { nx = -nx; ny = -ny; flip = true; }
+        let nx = -uy, ny = ux;                                                          // (nx,ny) = Normale zum Rauminneren
+        if (RD.isClosed && RD.points.length >= 3 && typeof RD.isPointInsideRoom === 'function' && !RD.isPointInsideRoom(wx + nx * 6, wy + ny * 6)) { nx = -nx; ny = -ny; }
+        const fx = outside ? -nx : nx, fy = outside ? -ny : ny;                          // Vorderseite (lokale +y): innen bzw. außen
         const off = 2 + (Number(o.height) || 8) / 2 + 0.5;
-        o.x = wx + nx * off; o.y = wy + ny * off;
-        o.rotation = Math.round((Math.atan2(uy, ux) * 180 / Math.PI + (flip ? 180 : 0)) * 100) / 100;
+        o.x = wx + fx * off; o.y = wy + fy * off;
+        o.rotation = Math.round(Math.atan2(-fx, fy) * 180 / Math.PI * 100) / 100;
         o.wallIndex = wi; o.t = t;
         return true;
     }
@@ -884,10 +947,13 @@
         if (!RD.walls || !RD.walls.length) return;
         LIST_NAMES.forEach(l => (Array.isArray(RD[l]) ? RD[l] : []).forEach(o => {
             if (!o || !isWallType(o.type)) return;
+            const outside = isOutsideType(o.type);
+            if (outside && !RD.isClosed) return;                                         // außen/innen ist erst bei geschlossenem Raum bekannt
             let wi = o.wallIndex, t = o.t;
             if (!(Number.isInteger(wi) && RD.walls[wi] && Number.isFinite(t))) {          // ältere Objekte ohne Wandbezug: an die nächste Wand hängen
                 const nb = nearestWall(RD, o.x, o.y);
                 if (!nb) return;
+                if (outside && nb.d > CFG.legacyWallWorld) return;                         // frei stehende alte Markise bleibt unverändert
                 wi = nb.i; t = nb.t;
             }
             mountOnWall(RD, o, wi, t);
@@ -947,7 +1013,13 @@
         if (type === 'window') { const w = (RD.windows || [])[index]; if (w) { const d = winDefaults(w.type || 'fenster', (w.width || 80) * CM); z = num(w.zCm) !== null ? num(w.zCm) : d.z; } }
         else if (type !== 'door' && type !== 'point') {
             const l = OBJ_LISTS.find(x => x[0] === type), list = l && (typeof RD.getRoomObjectList === 'function' ? RD.getRoomObjectList(type) : RD[l[1]]), o = list && list[index];
-            if (o) z = objZ0(o);
+            if (o) {
+                z = objZ0(o);
+                if (type === 'device' && isCeilType(o.type)) {                                // Deckenlampe: feste Höhe
+                    const nw = nearestWallWorld(o.x, o.y, o.width || 24, o.height || 24, o.rotation || 0, RD.walls);
+                    if (mountKind(o.type, nw) === 'ceiling') { const d = OBJ3D[o.type]; z = CFG.hangTypes.indexOf(o.type) >= 0 ? d[0] : CFG.wallCm - d[1]; }
+                }
+            }
         }
         return z / CM * (RD.zoom || 1);
     }
@@ -963,7 +1035,9 @@
 
         // Beim Zeichnen des Boden-Bildes entfallen: Fenster (werden in 3D gezeichnet), Fadenkreuz (wird am Boden neu gesetzt),
         // Symbole/Namen der Objekte (stehen auf den Körpern). Erhöhte Objekte hinterlassen nur einen dezenten Fußabdruck.
+        // Fenster unterbrechen die Wandlinie am Boden nicht: unter dem Fenster steht in 3D die Wand massiv (Türen bleiben wie bisher).
         wrap(RD, 'drawWindows', o => function () { if (FL.on) return; return o.apply(this, arguments); });
+        wrap(RD, 'windowWallGaps', o => function () { if (FL.on) return []; return o.apply(this, arguments); });
         wrap(RD, 'drawHoverCross', o => function () { if (FL.on) return; return o.apply(this, arguments); });
         wrap(RD, 'drawRoomObjects', o => function () {
             const aw = awning2D(this);
@@ -993,9 +1067,10 @@
         wrap(RD, 'placeRoomObjectAt', o => function (wx, wy) {
             const key = this.currentObjectKey, def = (typeof ROOM_OBJECT_CATALOG !== 'undefined') ? ROOM_OBJECT_CATALOG[key] : null;
             if (!def || !isWallType(def.type) || typeof createRoomObject !== 'function') return o.apply(this, arguments);
+            const outside = isOutsideType(def.type);
             if (!this.isClosed) { alert('Bitte zuerst den Raum schließen, bevor Objekte platziert werden.'); return; }
             const nb = nearestWall(this, wx, wy), tol = Math.max(16, 22 / (this.zoom || 1));
-            if (!nb || nb.d > tol) { notice(this, '„' + def.label + '“ lässt sich nur an einer Wand platzieren – bitte direkt an eine Wand klicken.'); return; }
+            if (!nb || nb.d > tol) { notice(this, '„' + def.label + '“ lässt sich nur an einer Wand platzieren – bitte direkt an ' + (outside ? 'die Außenseite einer Wand' : 'eine Wand') + ' klicken.'); return; }
             const obj = createRoomObject(key, nb.x, nb.y, activeRoomId);
             mountOnWall(this, obj, nb.i, nb.t);
             const list = this.getRoomObjectList(def.cat);
@@ -1113,7 +1188,13 @@
     const DOOR_NAMES = { zimmertuer: 'Zimmertür', haustuer: 'Haustür', terrassentuer: 'Terrassentür', falttuer: 'Falttür', schiebetuer: 'Schiebetür', garagentor: 'Garagentor', gartentor: 'Gartentor', durchgang: 'Offener Durchgang' };
     const WIN_NAMES = { fenster: 'Fenster', fenster_doppelt: 'Doppelfenster', fenster_kipp: 'Kippfenster', fenster_schiebe: 'Schiebefenster', fenster_rund: 'Rundes Fenster' };
 
-    function heightSpec(kind, el) {
+    // Deckenlampen (frei im Raum) haben eine feste Höhe: keine Eingabe möglich (RD = Editor, für die Wandlage)
+    function ceilingFixed(el, RD) {
+        if (!el || !isCeilType(el.type)) return false;
+        const nw = nearestWallWorld(Number(el.x), Number(el.y), el.width || 24, el.height || 24, el.rotation || 0, RD && RD.walls);
+        return mountKind(el.type, nw) === 'ceiling';
+    }
+    function heightSpec(kind, el, RD) {
         if (!el) return null;
         if (kind === 'door') {
             if (el.type === 'dachluke') return null;
@@ -1125,6 +1206,7 @@
             return { title: 'Höhe – ' + (el.customName || WIN_NAMES[el.type || 'fenster'] || 'Fenster'),
                 fields: [{ k: 'zCm', label: 'Brüstungshöhe (Unterkante)', def: d.z, min: 0, max: 400 }, { k: 'hCm', label: el.type === 'fenster_rund' ? 'Höhe (Durchmesser)' : 'Fensterhöhe', def: d.h, min: 10, max: 400 }], top: true };
         }
+        if (ceilingFixed(el, RD)) return null;
         const def = OBJ3D[el.type] || [0, 40];
         const od = (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(el.type) : null;
         return { title: 'Höhe – ' + (el.customName || (od && od.label) || String(el.type || 'Objekt').replace(/_/g, ' ')),
@@ -1152,7 +1234,7 @@
         return PANEL;
     }
     function openHeightPanel(RD, kind, el, anchor) {
-        const spec = heightSpec(kind, el);
+        const spec = heightSpec(kind, el, RD);
         if (!spec) return;
         closePanel();
         const P = ensurePanel();
@@ -1219,7 +1301,7 @@
     }
     function addHeightButton(RD, type, index) {
         const e = elementOf(RD, type, index);
-        if (!e.kind || !e.el || !heightSpec(e.kind, e.el) || typeof RD.addContextButton !== 'function' || !RD.contextMenuEl) return;
+        if (!e.kind || !e.el || !heightSpec(e.kind, e.el, RD) || typeof RD.addContextButton !== 'function' || !RD.contextMenuEl) return;
         RD.addContextButton('↕', () => {
             const r = RD.contextMenuEl.getBoundingClientRect();
             openHeightPanel(RD, e.kind, e.el, { x: r.left, y: r.bottom + 6 });
@@ -1277,7 +1359,7 @@
                 const h = raw[o.id] || {};
                 src.objects.push({ kind: o.kind, type: o.type, x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot, zCm: h.zCm, hCm: h.hCm, color: o.color, icon: o.icon,
                     lit: (L && L.isOn) ? !!L.isOn(o) : !!(o.state && o.state.on), bright: (L && L.brightness) ? L.brightness(o) : null, label: o.name,
-                    seg: isWallType(o.type) ? h.wallIndex : undefined, pos: o.type === 'markise' ? awningPos({ id: o.id, markisePos: h.markisePos }) : undefined });
+                    pos: o.type === 'markise' ? awningPos({ id: o.id, markisePos: h.markisePos }) : undefined });
             });
             ((V.model && V.model.markers) || []).filter(m => m.roomId === r.id).forEach(m => { const h = raw[m.id] || {}; src.objects.push({ kind: 'smart', type: m.type || 'smartcontainer', x: m.x, y: m.y, w: m.w, h: m.h, rot: m.rot, zCm: h.zCm, hCm: h.hCm, color: '#f0c66e', icon: null, lit: false }); });
             return buildRoom(src, S);
@@ -1304,7 +1386,8 @@
                 if (obj && obj.type === 'markise') {                                         // Markise in 2D: Tiefe nach Zustand, Hauswand-Kante bleibt stehen
                     const f = awningFrac(awningPos({ id: obj.id, markisePos: info.markisePos }));
                     if (f < 0.999) { const h2 = Math.max(4, obj.h * f), r = (obj.rot || 0) * DEG, d = (h2 - obj.h) / 2; oo = Object.assign({}, obj, { h: h2, x: obj.x - Math.sin(r) * d, y: obj.y + Math.cos(r) * d }); }
-                } else if (FL.on && obj && isElevated({ type: obj.type, zCm: info.zCm })) a = alpha * 0.3;      // erhöhtes Objekt: dezenter Fußabdruck
+                }
+                if (FL.on && obj && obj.type && isElevated({ type: obj.type, zCm: info.zCm })) a = alpha * 0.3;      // erhöhtes Objekt (auch Markise): dezenter Fußabdruck
                 return o.call(this, c, S, k, oo, a, hl);
             } finally { if (FL.rec) FL.rec.mute = false; }
         });
@@ -1322,10 +1405,13 @@
                 rec.list = []; rec.mute = false; rec.ox = reg.x0; rec.oy = reg.y0;
                 octx.fillStyle = bg; octx.fillRect(0, 0, reg.w, reg.h);
                 const savedCam = this.cam;
+                // Fenster unterbrechen die Wandlinie am Boden nicht (die Wand steht unter dem Fenster massiv): beim Boden-Bild ohne Fenster zeichnen
+                const rms = this._floorRooms(), savedWin = rms.map(r => r.windows);
+                rms.forEach(r => { r.windows = []; });
                 this.ctx = octx; this.cam = { k: savedCam.k, x: savedCam.x - reg.x0 / dpr, y: savedCam.y - reg.y0 / dpr };
                 FL.on = true; FL.rec = rec;
                 try { origDraw.apply(this, arguments); }
-                finally { FL.on = false; FL.rec = null; this.ctx = real; this.cam = savedCam; }
+                finally { FL.on = false; FL.rec = null; this.ctx = real; this.cam = savedCam; rms.forEach((r, i) => { r.windows = savedWin[i]; }); }
                 real.save();
                 real.setTransform(1, 0, 0, 1, 0, 0);
                 real.fillStyle = bg; real.fillRect(0, 0, cam.W, cam.H);
@@ -1430,9 +1516,9 @@
     }
 
     global.Smarthome3D = {
-        version: '3.0', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.1', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
-        _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _awning: AWN
+        _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
 
     boot();
