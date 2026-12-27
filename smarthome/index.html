@@ -269,6 +269,15 @@
                         <div class="item danger" onclick="RoomDesigner.clearProjectJSON()">JSON löschen</div>
                     </div>
                 </div>
+
+                <div class="category" data-cat="users">
+                    <div class="category-header">👥 Benutzerverwaltung</div>
+                    <div class="category-content">
+                        <div class="ku-sh-status" id="ku-sh-status"></div>
+                        <div class="item" id="ku-sh-admin" role="button" tabindex="0">👥 Benutzer und Rechte verwalten</div>
+                        <div class="item" id="ku-sh-login" role="button" tabindex="0">🔑 Anmelden</div>
+                    </div>
+                </div>
             
             </div>
 </div>
@@ -360,6 +369,8 @@
     </div>
 </div>
 
+<!-- Benutzer, Rechte und Anmeldung: liegt im Kiosk-Hauptordner (gemeinsam mit dem Kiosk) -->
+<script src="../kiosk.users.js"></script>
 <script src="smarthome.data.js"></script>
 <script src="smarthome.view.js"></script>
 <script src="smarthome.groups.js"></script>
@@ -375,6 +386,79 @@
     
 <script>
     SmartHomeModule.init();
+</script>
+
+<!-- Benutzer und Rechte (../kiosk.users.js) für SmartHome -->
+<style>
+    .ku-sh-status{padding:6px 10px 8px;font-size:12px;line-height:1.5;color:#e8d6d6;pointer-events:none}
+    .ku-sh-status b{display:block;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;opacity:.6;font-weight:600;margin-top:5px}
+    .ku-sh-status span{display:block;overflow-wrap:anywhere}
+</style>
+<script>
+(function () {
+    const U = window.KioskUsers;
+    const cat = document.querySelector('#editor-sidebar-content .category[data-cat="users"]');
+    if (!U) {
+        console.warn('[SmartHome] ../kiosk.users.js nicht geladen – Benutzerverwaltung nicht verfügbar');
+        if (cat) cat.style.display = 'none';
+        return;
+    }
+    const inFrame = (() => { try { return window.top !== window; } catch (e) { return true; } })();
+    const can = k => U.can('smarthome', k);
+    const projectId = () => (window.SmartHomeView && SmartHomeView.projectId) || null;
+
+    // Editor nur mit Recht "Editor öffnen" (Modul-Hook und Knopf #btnOpenEditor)
+    SmartHomeModule.canEnterEditor = () => can('editor');
+    SmartHomeModule.requestEditorAuth = () => U.requireRight('smarthome', 'editor', ok => { if (ok) SmartHomeModule.setMode('editor'); });
+    const ob = document.getElementById('btnOpenEditor');
+    if (ob) ob.addEventListener('click', ev => {
+        if (can('editor')) return;
+        ev.stopImmediatePropagation(); ev.preventDefault();
+        U.requireRight('smarthome', 'editor', ok => { if (ok) ob.click(); });
+    }, true);
+
+    // Recht entzogen (Abmelden, Zeitablauf, Änderung durch Admin), während der Editor offen ist → zurück zur Ansicht
+    function leaveEditorIfNeeded() {
+        if (!document.body.classList.contains('editor-mode') || can('editor')) return;
+        const b = document.getElementById('editor-close-btn');
+        if (b) { b.click(); U.toast('Editor geschlossen – für den aktuellen Benutzer nicht freigegeben.'); }
+    }
+
+    // "Allgemeine Optionen" → "Benutzerverwaltung"
+    const st = document.getElementById('ku-sh-status'), bAdmin = document.getElementById('ku-sh-admin'), bLogin = document.getElementById('ku-sh-login');
+    function render() {
+        if (!st) return;
+        const u = U.current();
+        st.replaceChildren();
+        const row = (l, t) => { const b = document.createElement('b'); b.textContent = l; const sp = document.createElement('span'); sp.textContent = t; st.append(b, sp); };
+        if (!U.active()) {
+            row('Status', 'Noch nicht eingerichtet – alle dürfen alles.');
+            bAdmin.textContent = '👥 Benutzerverwaltung einrichten';
+            bLogin.style.display = 'none';
+        } else {
+            row('Angemeldet', u.role === 'guest' ? 'niemand (Gast-Rechte)' : u.name + (u.role === 'admin' ? ' (Administrator)' : ''));
+            row('Automatisch abmelden', 'nach Inaktivität (in der Verwaltung einstellbar)');
+            bAdmin.textContent = '👥 Benutzer und Rechte verwalten';
+            bLogin.style.display = '';
+            bLogin.textContent = u.role === 'guest' ? '🔑 Anmelden' : '🔒 Abmelden';
+        }
+    }
+    const act = (el, fn) => { if (!el) return; el.addEventListener('click', e => { e.stopPropagation(); fn(); }); el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn(); } }); };
+    act(bAdmin, () => U.openAdmin({ modules: ['smarthome'], projectId: projectId() }));
+    act(bLogin, () => { if (U.current().role === 'guest') U.openLogin({}); else { U.logout(); U.toast('Abgemeldet – Gast-Rechte gelten.'); } });
+
+    // Eigenständige Seite: Anmeldeknopf auch in der Editor-Titelleiste (im Kiosk sitzt er im Fensterkopf)
+    function mountEditorChip() {
+        const right = document.getElementById('editor-titlebar-right');
+        if (!right || inFrame) return;
+        const old = right.querySelector(':scope > .ku-chip');
+        if (!U.active()) { if (old) old.remove(); return; }
+        U.mountChip(right, { inline: true, before: right.firstChild, admin: { modules: ['smarthome'] } });
+    }
+
+    U.on(() => { leaveEditorIfNeeded(); render(); mountEditorChip(); });
+    render(); mountEditorChip();
+})();
 </script>
 
 </body>
