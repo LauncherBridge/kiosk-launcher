@@ -27,8 +27,8 @@
     'use strict';
     if (global.SmartHomeHelp) return;
 
-    const VERSION = '1.0';
-    const RELEASE = { id: '2026.12.26', name: 'Release 2026.12.26' };
+    const VERSION = '1.1';
+    const RELEASE = { id: '2026.12.27', name: 'Release 2026.12.27' };
     const LOADED_AT = Date.now();
     const doc = global.document;
     const $ = id => doc.getElementById(id);
@@ -120,14 +120,18 @@
           applies: () => hasEditorPage(),
           detect: () => { const s = global.EditorSidebar; if (s && s.version) return String(s.version); return typeof global.EditorHistory === 'object' ? '< 2.1' : null; },
           serverEval: t => { const m = /EditorSidebar\s*=\s*\{\s*version:\s*"([^"]+)"/.exec(t); return m ? m[1] : (/EditorHistory/.test(t) ? '< 2.1' : null); } },
-        { id: 'view', file: 'smarthome.view.js', label: 'Ansicht', role: 'SmartHome-Ansicht', expected: '1.7',
+        { id: 'view', file: 'smarthome.view.js', label: 'Ansicht', role: 'SmartHome-Ansicht', expected: '1.8',
           applies: () => true,
           detect: () => (global.SmartHomeView && global.SmartHomeView.version) ? String(global.SmartHomeView.version) : null,
           serverEval: t => { const m = /\bversion:\s*'(\d+\.\d+)'/.exec(t); return m ? m[1] : null; } },
-        { id: '3d', file: 'smarthome.3d.js', label: '3D-Modul', role: '3D-Sicht, Drehen, Höhen', expected: '3.2', optional: () => !hasEditorPage(),
+        { id: '3d', file: 'smarthome.3d.js', label: '3D-Modul', role: '3D-Sicht, Drehen, Höhen', expected: '3.3', optional: () => !hasEditorPage(),
           applies: () => true,
           detect: () => (global.Smarthome3D && global.Smarthome3D.version) ? String(global.Smarthome3D.version) : null,
           serverEval: t => { const m = /version:\s*'(\d+\.\d+)',\s*config:/.exec(t); return m ? m[1] : null; } },
+        { id: 'users', file: 'kiosk.users.js', label: 'Benutzer', role: 'Anmeldung und Rechte (liegt im Kiosk-Ordner)', expected: '1.0',
+          applies: () => true,
+          detect: () => (global.KioskUsers && global.KioskUsers.version) ? String(global.KioskUsers.version) : null,
+          serverEval: t => { const m = /const VERSION = '([^']+)'/.exec(t); return m ? m[1] : null; } },
         { id: 'module', file: 'smarthome.module.js', label: 'Modul-Start', role: 'Startet Ansicht/Editor (Kiosk-tauglich)', expected: 'angepasst',
           applies: () => true,
           detect: () => { const m = global.SmartHomeModule; if (!m || typeof m.setMode !== 'function') return null; return /mode === "editor" && !editorCanvas/.test(String(m.setMode)) ? 'angepasst' : 'Original'; },
@@ -187,6 +191,13 @@
     // Versionsverlauf (neueste zuerst). Typen: new | imp | fix
     // ------------------------------------------------------------------
     const RELEASES = [
+        { id: '2026.12.27', title: 'Benutzer und Rechte, Seitenleiste wie im Editor', date: '27.12.2026', items: [
+            ['new', 'Allgemein', '**Benutzer und Rechte**: Administrator, Benutzer und Gast mit PIN-Anmeldung. Rechte je Modul – SmartHome: Editor öffnen, Seitenleiste (alle oder ausgewählte Etagen/Räume), Knöpfe und Regler, Geräte schalten, Projekt wechseln. Verwaltung im Editor unter „Allgemeine Optionen“ und im Kiosk unter Einstellungen → Benutzer.'],
+            ['new', 'Kiosk', '**Anmeldeknopf** im Fensterkopf (links, spiegelbildlich zur Uhr). Automatisches Abmelden nach Inaktivität.'],
+            ['imp', 'Ansicht', '**Linke Seitenleiste** im Stil des Editors: Etagen mit Pfeil zum Auf- und Zuklappen (wird gemerkt), Räume als Einträge, gleiche Schrift, Rahmen und Hover.'],
+            ['imp', 'Ansicht', '**Pfad** Projekt › Etage › Raum in Schrift und Gestaltung des Editors; die Etage im Pfad führt zur ganzen Etage zurück.'],
+            ['imp', '3D', '**↻-Knopf** zeigt die aktuelle Ausrichtung: 0°, 90°, 180° oder 270°.']
+        ] },
         { id: '2026.12.26', title: 'Hilfe, Handbuch und Versionierung', date: '26.12.2026', items: [
             ['new', 'Allgemein', '**Hilfe & Version**: dieses Fenster mit seitenbezogener Hilfe, Handbuch, Suche, Versionsverlauf und Dateiprüfung (Ansicht: unten links, Editor: rechte Seitenleiste unten).'],
             ['new', 'Editor', '**Reihenfolge ändern**: Etagen (samt Räumen) und Räume per Drag & Drop neu anordnen – gespeichert im Projekt, wirksam auch in der Ansicht, mit Undo/Redo.'],
@@ -335,15 +346,15 @@
           blocks: [
             { p: 'Die **SmartHome-Ansicht** zeigt dein Zuhause so, wie du es im Editor gezeichnet hast. Sie ist zum **Ansehen und Bedienen** gedacht; gezeichnet wird im Editor.' },
             { legend: [
-                { k: '◧', t: 'Linke Seitenleiste', d: 'Projekt, Etagen und – unter der gewählten Etage – deren Räume. Ganz unten: der Hilfe-Knopf.', sel: '#sh-floor-list' },
-                { k: '▭', t: 'Werkzeugleiste oben', d: 'Pfad „Projekt › Etage › Raum“ und die Knöpfe Gesamt, 3D, ↻ 90°, −, +, Aktualisieren, Editor öffnen.', sel: '#shv-toolbar' },
+                { k: '◧', t: 'Linke Seitenleiste', d: 'Projekt, Etagen und ihre Räume – jede Etage lässt sich mit dem Pfeil auf- und zuklappen. Ganz unten: der Hilfe-Knopf.', sel: '#sh-floor-list' },
+                { k: '▭', t: 'Werkzeugleiste oben', d: 'Pfad „Projekt › Etage › Raum“ und die Knöpfe Gesamt, 3D, ↻ (zeigt die Ausrichtung 0°/90°/180°/270°), −, +, Aktualisieren, Editor öffnen.', sel: '#shv-toolbar' },
                 { k: '▦', t: 'Grundriss', d: 'Die Etage oder der gewählte Raum. Tippen wählt, Ziehen verschiebt, Zoomen vergrößert.', sel: '#smarthome-canvas' },
                 { k: 'ⓘ', t: 'Info-Leiste unten', d: 'Erscheint, sobald ein Raum gewählt ist: Fläche, Anzahl Türen, Fenster und Smart-Container, aktuelle Zustände und Sprungknöpfe zu angrenzenden Räumen.', sel: '#shv-bottom' }
             ] }
           ] },
         { id: 'v-nav', app: 'view', icon: '👆', title: 'Etagen und Räume wählen', kw: 'navigation tippen raum etage tuer angrenzend gesamt',
           blocks: [
-            { ul: ['**Etage wählen:** in der linken Seitenleiste auf den Etagennamen tippen. Darunter erscheinen die Räume dieser Etage.',
+            { ul: ['**Etage wählen:** in der linken Seitenleiste auf den Etagennamen tippen. Die Etage klappt auf und zeigt ihre Räume. Der **Pfeil** links klappt eine Etage auf oder zu, ohne sie zu wählen.',
                    '**Raum wählen:** in der Seitenleiste auf den Raumnamen tippen **oder** im Grundriss in den Raum tippen. Die Ansicht fährt auf den Raum.',
                    '**Angrenzender Raum:** auf eine **Tür** tippen, die zu einem anderen Raum führt – oder in der Info-Leiste unten auf „Angrenzend:“ tippen.',
                    '**Zurück zur ganzen Etage:** auf **Gesamt** tippen oder in den leeren Hintergrund tippen.'] },
@@ -357,16 +368,16 @@
                 ['Zoomen', 'Mausrad (zoomt um den Zeiger)', 'Zwei Finger auseinander/zusammen (Pinch)'],
                 ['Alles einpassen', 'Doppelklick oder Knopf **Gesamt**', 'Knopf **Gesamt**'],
                 ['Schritt-Zoom', 'Knöpfe **−** und **+**', 'Knöpfe **−** und **+**'],
-                ['Bild drehen', 'Knopf **↻ 90°**', 'Knopf **↻ 90°**'] ] } },
-            { p: '**↻ 90°** dreht das ganze Bild bei jedem Klick um eine Vierteldrehung (nach 4 Klicks wieder 0°). Beschriftungen bleiben dabei lesbar. Praktisch, wenn das Tablet hochkant montiert ist.' },
-            { show: [{ label: '↻ 90° zeigen', sel: '#shv-rot90' }, { label: '− / + zeigen', sel: tbtn('+') }] }
+                ['Bild drehen', 'Knopf **↻**', 'Knopf **↻**'] ] } },
+            { p: '**↻** dreht das ganze Bild bei jedem Klick um eine Vierteldrehung; der Knopf zeigt die aktuelle Ausrichtung (0°, 90°, 180°, 270°). Beschriftungen bleiben dabei lesbar. Praktisch, wenn das Tablet hochkant montiert ist.' },
+            { show: [{ label: '↻ zeigen', sel: '#shv-rot90' }, { label: '− / + zeigen', sel: tbtn('+') }] }
           ] },
         { id: 'v-3d', app: 'view', icon: '🧊', title: '3D-Ansicht', kw: '3d kippen drehen regler reset perspektive waende',
           blocks: [
             { p: 'Mit **3D** kippt die Draufsicht nach hinten, und du schaust schräg von oben auf die Räume – leicht gedreht, sodass du eine Ecke siehst.' },
             { ul: ['**Wände** sind halbtransparent: Die hinteren sind sichtbar, die vorderen nur als Kontur, damit nichts verdeckt wird. Türen und Fenster sind echte Öffnungen.',
                    '**Drehen** und **Kippen** (Regler links neben „Gesamt“) ändern den Blickwinkel. **Reset** stellt Standardwerte wieder her.',
-                   '**↻ 90°** dreht die Ausrichtung zusätzlich in Vierteln; das gilt auch in 3D.',
+                   '**↻** dreht die Ausrichtung zusätzlich in Vierteln; das gilt auch in 3D.',
                    '**Antippen** funktioniert wie gewohnt: Ein Raum, eine Tür oder ein Smart-Device lässt sich auch in 3D antippen. Bei Dingen, die an der Wand hängen (Lampen, Fenster), zählt ihre **Unterkante**.',
                    'Der **3D-Knopf bleibt an seinem Platz**, auch wenn die Regler erscheinen.'] },
             { tip: 'Läuft 3D auf einem älteren Tablet zäh, hilft es, nur einen Raum statt der ganzen Etage zu zeigen oder 3D auszuschalten.' },
@@ -399,14 +410,15 @@
           blocks: [
             { ul: ['**Projekt:** Oben in der Seitenleiste steht der Projektname. Gibt es mehrere Projekte, ist es eine **Auswahl**.',
                    '**Aktualisieren** lädt die gespeicherten Projektdaten neu. Meist nicht nötig: Änderungen aus dem Editor erscheinen automatisch, wenn du den Editor schließt.',
-                   '**Editor öffnen** (grün, rechts in der Werkzeugleiste, durch einen Strich abgesetzt) wechselt in den Editor. Dort bringt dich **Schließen** zurück.'] },
+                   '**Editor öffnen** (grün, rechts in der Werkzeugleiste, durch einen Strich abgesetzt) wechselt in den Editor. Dort bringt dich **Schließen** zurück.',
+                   '**Rechte:** Ist eine Benutzerverwaltung eingerichtet, sind Editor, Projektwahl, Knöpfe, Geräte und ein Teil der Etagen/Räume eventuell nur nach **Anmeldung** verfügbar. Im Kiosk meldest du dich oben links im Fensterkopf an, auf der eigenständigen Seite links in der Werkzeugleiste.'] },
             { show: [{ label: 'Aktualisieren zeigen', sel: tbtn('Aktualisieren') }, { label: 'Editor öffnen zeigen', sel: '.shv-editor' }] }
           ] },
         { id: 'v-tablet', app: 'view', icon: '📱', title: 'Tablet und Touch', kw: 'tablet touch gesten hochkant querformat fingers kiosk',
           blocks: [
             { ul: ['Alle Knöpfe sind auf Touch-Geräten mindestens **44 × 44 px** groß.',
                    'Die Werkzeugleiste **bricht um**, wenn es eng wird; die 3D-Regler rutschen dann in eine eigene Zeile.',
-                   'Hochkant montiert? Mit **↻ 90°** das Bild passend drehen.',
+                   'Hochkant montiert? Mit **↻** das Bild passend drehen.',
                    'Die Seite passt sich der **Größe ihres Fensters** an – auch im Kiosk-Fenster.'] },
             { tip: 'Fürs Tablet an der Wand: Browser im Vollbild/Kiosk-Modus laufen lassen und die Anzeige-Zeit des Geräts auf „immer an“ stellen.' }
           ] },
@@ -428,7 +440,7 @@
                 { k: '▭', t: 'Titelzeile', d: 'Pfad **Projekt › Etage › Raum › Element** (Namen anklicken zum Umbenennen), dazu **Undo**, **Redo** und **Schließen**.', sel: '#editor-titlebar' },
                 { k: '◧', t: 'Linke Seitenleiste', d: 'Projekt, Etagen und Räume. Klick wechselt, ⋮ öffnet Menüs. Unten: „Reihenfolge ändern“.', sel: '#editor-sidebar-left' },
                 { k: '▦', t: 'Zeichenfläche', d: 'Hier zeichnest du den Raum und setzt Elemente. Verschieben mit Ziehen, Zoomen mit Mausrad oder Pinch.', sel: '#roomdesigner' },
-                { k: '⚙', t: 'Werkzeuge unten rechts', d: '**GRID** (Raster einrasten) mit Regler für die Rasterweite, **3D** und **↻ 90°**.', sel: '#canvasToolsContainer' },
+                { k: '⚙', t: 'Werkzeuge unten rechts', d: '**GRID** (Raster einrasten) mit Regler für die Rasterweite, **3D** und **↻**.', sel: '#canvasToolsContainer' },
                 { k: '◨', t: 'Rechte Seitenleiste', d: 'Drei Reiter mit Elementen zum Platzieren. Unten fest: **Designer starten** und **Hilfe & Version**.', sel: '#editor-sidebar' }
             ] }
           ] },
@@ -550,10 +562,10 @@
         { id: 'e-3d', app: 'editor', icon: '🧊', title: '3D im Editor', kw: '3d kippen drehen regler greifpunkt 90',
           blocks: [
             { ul: ['**3D** (unten rechts) kippt die Zeichnung nach hinten. Die Regler **Drehen** und **Kippen** erscheinen darüber; **Reset** stellt den Standard her.',
-                   '**↻ 90°** rechts neben 3D dreht die Ausrichtung in Vierteln – auch ohne 3D.',
+                   '**↻** rechts neben 3D dreht die Ausrichtung in Vierteln – auch ohne 3D. Die Beschriftung zeigt die aktuelle Ausrichtung (0°, 90°, 180°, 270°).',
                    'Bearbeiten funktioniert weiter: Punkte setzen und ziehen, Elemente anklicken, verschieben, zoomen. Bei Dingen, die nicht am Boden stehen (Fenster, Wandlampen), greifst du die **Unterkante**.',
                    'Die Höhen stellst du über **↕** ein (siehe Kapitel „Höhen und Montagehöhe“).'] },
-            { show: [{ label: '3D zeigen', sel: '#btn3D' }, { label: '↻ 90° zeigen', sel: '#btnRot90' }] }
+            { show: [{ label: '3D zeigen', sel: '#btn3D' }, { label: '↻ zeigen', sel: '#btnRot90' }] }
           ] },
         { id: 'e-right', app: 'editor', icon: '◨', title: 'Rechte Seitenleiste', kw: 'reiter tabs kategorien smart devices szenen allgemeine optionen designer darstellung stapeln',
           blocks: [
@@ -649,7 +661,7 @@
             else t('👆', 'Du siehst **' + c.room + '**. Tippe auf eine **Tür**, um in den angrenzenden Raum zu gehen, oder auf **Gesamt** für die ganze Etage.', 'v-nav');
             if (c.tilt) t('🧊', '**3D ist an.** Mit **Drehen** und **Kippen** (links neben „Gesamt“) änderst du den Blickwinkel, **Reset** stellt den Standard wieder her. Der 3D-Knopf selbst bleibt immer an seinem Platz.', 'v-3d');
             else t('🧊', 'Probiere **3D**: Die Draufsicht kippt nach hinten, du schaust schräg von oben auf die Räume.', 'v-3d');
-            if (c.rot) t('↻', 'Das Bild ist um **' + c.rot + '°** gedreht. Mit **↻ 90°** drehst du weiter; nach vier Klicks ist es wieder aufrecht.', 'v-zoom');
+            if (c.rot) t('↻', 'Das Bild ist um **' + c.rot + '°** gedreht. Mit **↻** drehst du weiter; nach vier Klicks ist es wieder aufrecht.', 'v-zoom');
             const L = c.live;
             if (L) {
                 const s = [];
@@ -686,14 +698,14 @@
         if (c.floorMode) t('🏠', '**Etagenansicht:** Klick in einen anderen Raum macht ihn aktiv, ziehen am **Anker** verschiebt den Raum. Angedockte Räume gleiten nur an der gemeinsamen Wand.', 'e-floor');
         if (c.designer) t('🎨', '**Designer-Modus ist an:** Wähle ein Element, um sein Aussehen einzustellen. „Designer beenden“ (unten rechts) schaltet ihn aus.', 'e-right');
         if (c.tilt) t('🧊', '**3D ist an:** Regler **Drehen** und **Kippen** stehen über den Knöpfen unten rechts, **Reset** stellt den Standard her. Bearbeiten geht weiter wie gewohnt.', 'e-3d');
-        if (c.rot) t('↻', 'Die Ausrichtung ist um **' + c.rot + '°** gedreht. **↻ 90°** dreht weiter, nach vier Klicks ist das Bild wieder aufrecht.', 'e-3d');
+        if (c.rot) t('↻', 'Die Ausrichtung ist um **' + c.rot + '°** gedreht. **↻** dreht weiter, nach vier Klicks ist das Bild wieder aufrecht.', 'e-3d');
         if (c.tab === 'tab2') t('🧩', 'Der Reiter **Smart-Devices & Szenen** enthält derzeit nur Platzhalter (Lampe, Steckdose, Heizung, Sensor) für die spätere Anbindung echter Geräte.', 'e-right');
         if (c.tab === 'tab3') t('💾', '**JSON exportieren** ist deine Sicherung: Es speichert alle SmartHome-Daten dieses Browsers als Datei. **JSON löschen** entfernt alles – vorher exportieren!', 'e-data');
         if (c.undo) t('↩️', 'Du kannst **' + c.undo + (c.undo === 1 ? ' Schritt' : ' Schritte') + '** rückgängig machen ([[Strg]]+[[Z]]); Überfahren des Undo-Knopfs zeigt, was passieren würde.', 'e-undo');
         // Ruhige Lage: nützliche Dauer-Tipps, damit die Karte nie leer bleibt
         const pool = [['💾', '**Sicherung nicht vergessen:** Alle Daten liegen nur in diesem Browser. Im Reiter „Allgemeine Optionen“ erzeugt **JSON exportieren** eine Sicherungsdatei.', 'e-data'],
                       ['⇅', 'Etagen und Räume sortierst du mit **⇅ Reihenfolge ändern** (unten links) per Drag & Drop – die Ansicht übernimmt die Reihenfolge.', 'e-reorder'],
-                      ['🧊', 'Mit **3D** (unten rechts) prüfst du Wände und Höhen; **↻ 90°** dreht die Ausrichtung.', 'e-3d'],
+                      ['🧊', 'Mit **3D** (unten rechts) prüfst du Wände und Höhen; **↻** dreht die Ausrichtung.', 'e-3d'],
                       ['⌨️', '**F1** öffnet diese Hilfe jederzeit, [[Strg]]+[[Z]] macht den letzten Schritt rückgängig.', 'e-keys']];
         for (let i = 0; T.length < 3 && i < pool.length; i++) t(pool[i][0], pool[i][1], pool[i][2]);
         return T;
@@ -718,7 +730,7 @@
             A('▭', 'Pfad', 'Wo du bist: Projekt › Etage › Raum.', '#shv-toolbar .shv-crumb', 'v-nav');
             A('⤢', 'Gesamt', 'Zeigt wieder die ganze Etage.', tbtn('Gesamt'), 'v-nav');
             A('🧊', '3D', 'Kippt die Ansicht schräg von oben. Regler Drehen/Kippen/Reset erscheinen links daneben.', '#shv-3d', 'v-3d');
-            A('↻', '↻ 90°', 'Dreht das Bild in Vierteln (2D und 3D).', '#shv-rot90', 'v-zoom');
+            A('↻', '↻ Drehen', 'Dreht das Bild in Vierteln (2D und 3D).', '#shv-rot90', 'v-zoom');
             A('±', '− und +', 'Verkleinern und Vergrößern. Mausrad und Pinch gehen auch.', tbtn('+'), 'v-zoom');
             A('⟳', 'Aktualisieren', 'Lädt die gespeicherten Projektdaten neu.', tbtn('Aktualisieren'), 'v-project');
             A('✏️', 'Editor öffnen', 'Wechselt in den Editor zum Zeichnen und Einrichten.', '.shv-editor', 'v-project');
@@ -732,7 +744,7 @@
             A('▦', 'Zeichenfläche', 'Raum zeichnen, Elemente setzen und bearbeiten.', '#roomdesigner', 'e-draw');
             A('▦', 'GRID', 'Raster-Einrasten und Rasterweite.', '#btnCanvasToggle', 'e-draw');
             A('🧊', '3D', 'Kippt die Zeichnung nach hinten; Regler Drehen/Kippen/Reset.', '#btn3D', 'e-3d');
-            A('↻', '↻ 90°', 'Dreht die Ausrichtung in Vierteln.', '#btnRot90', 'e-3d');
+            A('↻', '↻ Drehen', 'Dreht die Ausrichtung in Vierteln.', '#btnRot90', 'e-3d');
             A('⬒', 'Reiter der rechten Seitenleiste', 'Elemente & Werkzeuge · Smart-Devices & Szenen · Allgemeine Optionen.', '#editor-sidebar-tabs', 'e-right');
             if (c.tab === 'tab1') {
                 A('🚪', 'Türen', 'Haustür, Zimmertür, Falttür, Schiebetür, Terrassentür, Garagentor, Gartentor, Dachluke, Durchgang.', CAT('doors'), 'e-doors', 'tab1');
