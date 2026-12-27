@@ -5,6 +5,8 @@
  *   Kiosk:      <script src="kiosk.users.js"></script>
  *   SmartHome:  <script src="../kiosk.users.js"></script>
  *
+ * Neu in 1.2: Recht "Shelly-Geräte suchen und verwalten" (SmartHome). Standard: nur Administratoren.
+ *
  * Neu in 1.1
  *   - Speicherfehler behoben: Änderungen (Name, PIN, Rechte, Etagen/Räume) gingen verloren, weil die Daten alle 10 s im Hintergrund neu
  *     geladen wurden, der offene Dialog aber noch Verweise auf die alten Objekte hielt. Jetzt wird jede Änderung über die Benutzer-ID frisch
@@ -36,7 +38,7 @@
     'use strict';
     if (global.KioskUsers) return;
 
-    const VERSION = '1.1';
+    const VERSION = '1.2';
     const doc = global.document;
     const LS_USERS = 'kiosk.users', SS_SESSION = 'kiosk.session', LS_TILES = 'tiles';
     const IT_NEW = 600;                                                       // Wiederholungen beim Hashen neuer PINs
@@ -117,7 +119,8 @@
             { key: 'editor', type: 'bool', label: 'Editor öffnen', hint: 'Grundriss, Räume, Geräte bearbeiten', guest: false, user: true },
             { key: 'sidebar', type: 'enum', label: 'Etagen und Räume', hint: 'Welche Projekte, Etagen und Räume angeboten werden', options: [['full', 'Alles'], ['limited', 'Auswahl']], guest: 'full', user: 'full' },
             { key: 'controls', type: 'bool', label: 'Knöpfe und Regler der Ansicht', hint: 'Gesamt, 3D, ↻, −/+, Aktualisieren, Drehen/Kippen', guest: true, user: true },
-            { key: 'devices', type: 'bool', label: 'Geräte schalten', hint: 'Lampen ein/aus, Helligkeit im Gerätefenster', guest: true, user: true }
+            { key: 'devices', type: 'bool', label: 'Geräte schalten', hint: 'Lampen ein/aus, Helligkeit im Gerätefenster', guest: true, user: true },
+            { key: 'shelly', type: 'bool', label: 'Shelly-Geräte suchen und verwalten', hint: 'Netzwerk-Suche, Inventar, eigene Namen und Notizen (im Editor)', guest: false, user: false }
         ] },
         apps: { label: 'Apps', icon: '📱', order: 20, tileTypes: ['apps'], items: [] },
         alarm: { label: 'Alarm', icon: '🚨', order: 30, tileTypes: ['alarm_system'], items: [] }
