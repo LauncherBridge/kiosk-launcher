@@ -235,8 +235,12 @@
         if (!isFinite(x0)) return null;
         x0 -= 6; y0 -= 6; x1 += 6; y1 += 6;
         const mw = cam.W * CFG.texMax, mh = cam.H * CFG.texMax;
-        if (x1 - x0 > mw) { x0 = Math.max(x0, cam.px - mw / 2); x1 = Math.min(x1, cam.px + mw / 2); }
-        if (y1 - y0 > mh) { y0 = Math.max(y0, cam.py - mh / 2); y1 = Math.min(y1, cam.py + mh / 2); }
+        // rot90-fix: reine 90°-Drehung (2D) ist begrenzt -> nicht beschneiden (sonst fehlen links/rechts Streifen)
+        const flat = cam.st === 0 && (x1 - x0) * (y1 - y0) <= mw * mh;
+        if (!flat) {
+            if (x1 - x0 > mw) { x0 = Math.max(x0, cam.px - mw / 2); x1 = Math.min(x1, cam.px + mw / 2); }
+            if (y1 - y0 > mh) { y0 = Math.max(y0, cam.py - mh / 2); y1 = Math.min(y1, cam.py + mh / 2); }
+        }
         x0 = Math.floor(x0); y0 = Math.floor(y0);
         return { x0: x0, y0: y0, w: Math.max(16, Math.ceil(x1 - x0)), h: Math.max(16, Math.ceil(y1 - y0)) };
     }
