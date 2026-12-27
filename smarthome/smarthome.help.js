@@ -128,7 +128,7 @@
           applies: () => true,
           detect: () => (global.Smarthome3D && global.Smarthome3D.version) ? String(global.Smarthome3D.version) : null,
           serverEval: t => { const m = /version:\s*'(\d+\.\d+)',\s*config:/.exec(t); return m ? m[1] : null; } },
-        { id: 'users', file: 'kiosk.users.js', label: 'Benutzer', role: 'Anmeldung und Rechte (liegt im Kiosk-Ordner)', expected: '1.0',
+        { id: 'users', file: 'kiosk.users.js', label: 'Benutzer', role: 'Anmeldung und Rechte (liegt im Kiosk-Ordner)', expected: '1.2',
           applies: () => true,
           detect: () => (global.KioskUsers && global.KioskUsers.version) ? String(global.KioskUsers.version) : null,
           serverEval: t => { const m = /const VERSION = '([^']+)'/.exec(t); return m ? m[1] : null; } },
