@@ -11870,3 +11870,9 @@ window.EditorHistory = {
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();
+// ============================================================================
+// Versionsmarke: Die Hilfe ("Hilfe & Version" > Version) liest sie, um den Stand dieser Datei zu erkennen.
+// 2.1 = Sidebars mit gestapelten Kategorien (rechts) und Sortiermodus (links), dazu Undo/Redo (EditorHistory).
+// Beim nächsten funktionalen Ausbau der Sidebars die Nummer hier UND in smarthome.help.js ("expected") gemeinsam erhöhen.
+// ============================================================================
+window.EditorSidebar = { version: "2.1" };
