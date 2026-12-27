@@ -1212,9 +1212,7 @@ opacity: 1; /* inaktiver Zustand */
 
   
   
-<div id="cacheStatus" class="cache-status">
-  Tano – Version 5 <span id="appVersion"></span>
-</div>
+
 
   <div class="header">
     <div class="header-progress"></div>
@@ -1860,7 +1858,6 @@ cursor: pointer;
 }
 
 /* Plus-Button */
-#smartHomePanelAddButton,
 #alarmPanelAddButton {
   position: absolute;
   top: 50%;   
@@ -3299,7 +3296,6 @@ background: color-mix(in srgb, var(--switch-hover-color) 35%, rgba(255,255,255,0
     <div class="header-progress"></div>
     <div class="header-title-spot"></div>
 
-    <div id="smartHomePanelAddButton" class="header-add-btn"></div>
     <div id="smartHomePanelDynamicTitle">SmartHome</div>
     <div id="smartHomePanelClose" class="panel-close-btn">×</div>
 
@@ -3416,10 +3412,6 @@ const addMenuItems = {
   appsPanel: [
     { label: "Neue App hinzufügen", action: () => console.log("App hinzufügen") },
     { label: "Ordner erstellen", action: () => console.log("Ordner erstellen") }
-  ],
-  smartHomePanel: [
-    { label: "Neues Gerät koppeln", action: () => console.log("Gerät koppeln") },
-    { label: "Raum hinzufügen", action: () => console.log("Raum hinzufügen") }
   ],
   alarmPanel: [
     { label: "Neue Zone", action: () => console.log("Zone hinzufügen") },
@@ -5950,7 +5942,6 @@ function openSmartHomePanel(tile) {
   const header   = document.getElementById("smartHomePanelHeader");
   const titleEl  = document.getElementById("smartHomePanelDynamicTitle");
   const closeBtn = document.getElementById("smartHomePanelClose");
-  const addBtn   = document.getElementById("smartHomePanelAddButton");
   const nexus    = document.querySelector("#smartHomePanelHeader .header-nexus");
   const spot     = document.querySelector("#smartHomePanelHeader .header-title-spot");
 
@@ -6036,12 +6027,6 @@ function openSmartHomePanel(tile) {
     };
   }
 
-  if (addBtn) {
-    addBtn.onclick = () => {
-      openSmartHomeAddMenu(tile);
-    };
-  }
-
   titleEl.onclick = () => {
     openPanelSwitcher(tile);
   };
@@ -6051,44 +6036,11 @@ function openSmartHomePanel(tile) {
 
 
 
-function openSmartHomeAddMenu(tile) {
-  const items = [
-    { type: "room", label: "Raum hinzufügen" },
-    { type: "floor", label: "Etage hinzufügen" },
-    { type: "device", label: "Smart Device hinzufügen" },
-    { type: "automation", label: "Automation erstellen" }
-  ];
 
-  openAddMenu("SmartHome – hinzufügen", items, (item) => {
-    switch (item.type) {
-      case "room":
-        console.log("Raum hinzufügen:", tile);
-        break;
-
-      case "floor":
-        console.log("Etage hinzufügen:", tile);
-        break;
-
-      case "device":
-        openDevicePicker(tile);
-        break;
-
-      case "automation":
-        console.log("Automation erstellen:", tile);
-        break;
-    }
-  });
-}
 
 
   
-function openSmartHomeAddMenu(tile) {
-  console.log("SmartHome Menü öffnen für:", tile.name);
 
-  // Schritt 4: Hier kommt das echte Menü rein
-  // Jetzt nur ein Platzhalter:
-  alert("SmartHome: Was möchtest du hinzufügen?\n\n(Raum / Etage / Gerät / Automation …)");
-}
 
 
   
@@ -6950,10 +6902,6 @@ document.getElementById("appsPanelAddButton").addEventListener("click", (e) => {
   e.stopPropagation();
   openAddDropdown(e.currentTarget, "appsPanel");
 });
-document.getElementById("smartHomePanelAddButton").addEventListener("click", (e) => {
-  e.stopPropagation();
-  openAddDropdown(e.currentTarget, "smartHomePanel");
-});
 document.getElementById("alarmPanelAddButton").addEventListener("click", (e) => {
   e.stopPropagation();
   openAddDropdown(e.currentTarget, "alarmPanel");
@@ -7018,7 +6966,6 @@ document.getElementById("panelSwitcher").addEventListener("click", (event) => {
 });
 
 appsPanelAddButton.onclick = (e) => openAddDropdown(e.currentTarget, "appsPanel");
-smartHomePanelAddButton.onclick = (e) => openAddDropdown(e.currentTarget, "smartHomePanel");
 alarmPanelAddButton.onclick = (e) => openAddDropdown(e.currentTarget, "alarmPanel");
 
   
