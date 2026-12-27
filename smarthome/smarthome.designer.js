@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.1)
+ * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.2)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.3d.js und smarthome.help.js:
  *     <script src="smarthome.designer.js"></script>
@@ -26,6 +26,10 @@
  *
  * Etagenansicht: Der Editor zeichnet mehrere Räume nacheinander. Die Stile werden deshalb JE GEZEICHNETEM RAUM aufgelöst (nicht für den
  *   aktiven Raum allein): Die Darstellung hängt nie davon ab, welcher Raum gerade ausgewählt ist.
+ * Verbundene Türen (neu in 1.2): Zwei Türen, die zwei Räume verbinden (connectsToRoom beidseitig), sind EINE Tür. Der Editor zeigt je nach
+ *   gewähltem Raum mal die eine, mal die andere Hälfte. Darum gilt für beide Hälften derselbe Stil: Raum-Stile BEIDER Räume (der Primärraum
+ *   hat Vorrang) und die Element-Stile beider Türen (Primärseite hat Vorrang). Element-Änderungen werden auf die Gegenseite gespiegelt.
+ *   Türstile wirken nur auf Bauteile, die der Türtyp hat (z. B. der Durchgang nur auf die Schwelle).
  * Bedienung: "Gilt für" (Dieses · Nur diese Art · Alle der Kategorie) und "Wo?" (Raum · Etage · Projekt). Wirkt es nur auf ein einzelnes Element,
  *   ist "Wo?" ausgegraut. Abweichende Anpassungen darunter lassen sich gezielt ersetzen ("durchsetzen").
  * API: SmartHomeDesigner.open()/close()/toggle()/isOpen()/version · SmartHomeStyle.resolve(…) · SmartHomeDesigner.export()/import()
@@ -34,7 +38,7 @@
     'use strict';
     if (global.SmartHomeDesigner) return;
 
-    const VERSION = '1.1';
+    const VERSION = '1.2';
     const doc = global.document;
     const $ = id => doc.getElementById(id);
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -101,7 +105,10 @@
     const DOOR_FALLBACK = { blatt: { color: '#ffffff', strokeWidth: 4, effect: 'none', effectStrength: 0, effectColor: '#ffffff' }, schwelle: { color: '#cccccc', strokeWidth: 2 }, arc: { color: '#ffffff', strokeWidth: 2 }, hinge: { color: '#ffffff', strokeWidth: 2 } };
     const DOOR_COMPS = ['blatt', 'schwelle', 'arc', 'hinge'];
     const DOOR_COMP_LABEL = { blatt: 'Türblatt', schwelle: 'Schwelle', arc: 'Öffnungsbogen', hinge: 'Scharnier' };
-    const doorComponents = type => safe(() => global.getDoorComponents({ type: type }), DOOR_COMPS).filter(c => DOOR_COMPS.indexOf(c) >= 0);
+    // Bauteile je Türtyp (wie getDoorComponents im Editor; eigene Tabelle, damit auch die Ansicht ohne Editor richtig arbeitet)
+    const DOOR_TYPE_COMPS = { zimmertuer: DOOR_COMPS, haustuer: DOOR_COMPS, terrassentuer: DOOR_COMPS, gartentor: DOOR_COMPS, garagentor: ['blatt', 'schwelle'], falttuer: ['blatt', 'schwelle'], schiebetuer: ['blatt', 'schwelle'], durchgang: ['schwelle'], dachluke: ['blatt', 'hinge'] };
+    // Ohne Typ (Kategorie „Alle Türen“) gelten alle Bauteile: jeder Türtyp nutzt davon, was er hat
+    const doorComponents = type => { if (!type) return DOOR_COMPS.slice(); const ed = safe(() => global.getDoorComponents({ type: type }), null); return (Array.isArray(ed) ? ed : (DOOR_TYPE_COMPS[type] || ['blatt'])).filter(c => DOOR_COMPS.indexOf(c) >= 0); };
 
     function flatDoor(design) {
         const o = {};
@@ -187,6 +194,55 @@
     function ensureStyle(proj) { if (!isObj(proj.style)) proj.style = {}; return proj.style; }
 
     // ------------------------------------------------------------------
+    // Verbundene Türen: zwei Türen, die zwei Räume verbinden, sind EINE Tür
+    // ------------------------------------------------------------------
+    const DBG = { noPairs: false };
+    const activeRid = () => String(safe(() => activeRoomId, '') || '');
+    const hasLink = v => v !== undefined && v !== null && v !== '' && v !== false;
+    const entriesOf = (arr, table) => (Array.isArray(arr) ? arr : []).map(e => (typeof e === 'string' || typeof e === 'number') ? (table && table[e]) : e).filter(isObj);
+    function doorsOfRoom(proj, rid) {                                    // der aktive Raum steht im Editor (aktueller als im Projekt)
+        const RD = getRD();
+        if (String(rid) === activeRid()) {
+            // Beim Zeichnen der Hintergrundräume (Etagenansicht) tauscht der Editor RoomDesigner.doors gegen die Türen des gezeichneten Raums:
+            // dann gilt die zu Beginn des Durchgangs gemerkte Liste des AKTIVEN Raums.
+            const act = (typeof PASS !== 'undefined' && PASS && PASS.activeDoors) || (RD && Array.isArray(RD.doors) ? RD.doors : null);
+            if (act) return act.filter(isObj);
+        }
+        const r = proj.rooms && proj.rooms[rid];
+        return r ? entriesOf(r.doors, proj.doors) : [];
+    }
+    // → null (Tür ohne Gegenseite) oder { P, S, dP, dS, partner }: P = Primärraum (ausdrücklich gesetzt, sonst der in der Etage zuerst stehende), S = Sekundärraum
+    function pairOf(proj, rid, d) {
+        if (DBG.noPairs || !proj || !proj.rooms || !isObj(d) || !hasLink(d.connectsToRoom)) return null;
+        rid = String(rid);
+        const Q = String(d.connectsToRoom);
+        if (Q === rid || !proj.rooms[Q]) return null;
+        let best = null, bd = Infinity;
+        doorsOfRoom(proj, Q).forEach(x => {
+            if (!hasLink(x.connectsToRoom) || String(x.connectsToRoom) !== rid) return;
+            const dist = Math.hypot((+x.x || 0) - (+d.x || 0), (+x.y || 0) - (+d.y || 0));
+            if (dist < bd) { bd = dist; best = x; }
+        });
+        if (!best) return null;
+        const room = proj.rooms[rid], fl = room && proj.floors && proj.floors[room.floorId];
+        const ids = ((fl && fl.rooms) || []).map(String);
+        const ord = id => { const i = ids.indexOf(id); return i < 0 ? 1e9 : i; };
+        let P = (ord(Q) < ord(rid) || (ord(Q) === ord(rid) && Q < rid)) ? Q : rid;
+        const ex = [d.primaryRoomId, best.primaryRoomId].find(v => hasLink(v) && (String(v) === rid || String(v) === Q));
+        if (ex !== undefined) P = String(ex);
+        const S = P === rid ? Q : rid;
+        return { P: P, S: S, dP: P === rid ? d : best, dS: P === rid ? best : d, partner: best };
+    }
+    // Ort und Element-Stil einer Tür für die Stil-Auflösung: bei verbundenen Türen für BEIDE Hälften identisch
+    function doorCtx(proj, rid, d) {
+        const room = proj.rooms && proj.rooms[rid], pair = pairOf(proj, rid, d);
+        const own = isObj(d.style) && keysOf(d.style).length ? d.style : null;
+        if (!pair) return { loc: { roomId: String(rid), floorId: room ? room.floorId : null }, type: d.type, bag: own, pair: null };
+        const rP = proj.rooms[pair.P], bS = isObj(pair.dS.style) && keysOf(pair.dS.style).length ? pair.dS.style : null, bP = isObj(pair.dP.style) && keysOf(pair.dP.style).length ? pair.dP.style : null;
+        return { loc: { roomId: pair.P, floorId: rP ? rP.floorId : (room ? room.floorId : null), rooms: [pair.S, pair.P] }, type: pair.dP.type || d.type, bag: (bS || bP) ? Object.assign({}, bS || {}, bP || {}) : null, pair: pair };
+    }
+
+    // ------------------------------------------------------------------
     // Auflösung (Vererbung)
     // ------------------------------------------------------------------
     let REV = 1;
@@ -215,22 +271,28 @@
         });
         return map;
     }
-    // proj/loc: Projekt, {floorId, roomId}.  elBag: Elementstil (oder Wand-Bag).  opts.upTo: höchste Ebene, die einbezogen wird.
+    // proj/loc: Projekt, {floorId, roomId, rooms?}. rooms = mehrere Räume (aufsteigende Priorität), die auf Raum-Ebene gelten (verbundene Türen).
+    // elBag: Elementstil (oder Wand-Bag).  opts.upTo: höchste Ebene, die einbezogen wird.
     function resolve(proj, loc, kind, type, elBag, opts) {
         const def = defaultsFor(kind, type), out = Object.assign({}, def), src = {};
         Object.keys(def).forEach(k => { src[k] = 'default'; });
         const lim = opts && opts.upTo ? LEVEL_NO[opts.upTo] : 9, layers = [];
         if (proj) {
-            const fl = proj.floors && proj.floors[loc.floorId], rm = proj.rooms && proj.rooms[loc.roomId];
+            const fl = proj.floors && proj.floors[loc.floorId];
             bagsAt(proj.style, kind, type).forEach(b => layers.push(['project', b]));
             bagsAt(fl && fl.style, kind, type).forEach(b => layers.push(['floor', b]));
-            bagsAt(rm && rm.style, kind, type).forEach(b => layers.push(['room', b]));
+            const rms = (loc.rooms && loc.rooms.length) ? loc.rooms : [loc.roomId];
+            rms.forEach(id => { const rm = proj.rooms && proj.rooms[id]; bagsAt(rm && rm.style, kind, type).forEach(b => layers.push(['room', b])); });
         }
         if (isObj(elBag) && keysOf(elBag).length) layers.push(['element', elBag]);
         layers.forEach(l => {
             if (LEVEL_NO[l[0]] > lim) return;
             Object.keys(l[1]).forEach(k => { if (k.charAt(0) !== '_' && k in def) { out[k] = l[1][k]; src[k] = l[0]; } });
         });
+        if (kind === 'door') {                                            // Türstile wirken nur auf Bauteile, die der Türtyp hat (Durchgang: nur Schwelle)
+            const comps = doorComponents(type);
+            Object.keys(def).forEach(k => { if (src[k] !== 'default' && comps.indexOf(k.split('.')[0]) < 0) { out[k] = def[k]; src[k] = 'default'; } });
+        }
         return { props: out, src: src };
     }
     const isDefaultProps = (kind, type, props) => eq(props, defaultsFor(kind, type));
@@ -470,16 +532,14 @@
     // ==================================================================
     // Zustand EINES Zeichendurchgangs (render). In der Etagenansicht zeichnet der Editor mehrere Räume nacheinander: drawFloorContext
     // tauscht die Daten je Raum aus und setzt _drawRoomId. Darum werden Stile JE GEZEICHNETEM RAUM aufgelöst – nie für den aktiven Raum allein.
-    // (Sonst würde sich der Stil eines Raums beim Raumwechsel auf die ganze Etage legen.)
     let PASS = null;
     function newPass(RD) {
         const proj = getProject();
         if (!proj || !proj.rooms || !RD) return null;
         let any = anyStyle(proj);
         if (!any) { const els = [].concat(RD.doors || [], RD.windows || [], RD.furniture || [], RD.devices || [], RD.smartContainers || [], RD.garden || []); any = els.some(e => isObj(e) && isObj(e.style) && keysOf(e.style).length); }
-        return { proj: proj, any: any, scene: sceneOf(proj), cache: {} };
+        return { proj: proj, any: any, scene: sceneOf(proj), cache: {}, activeDoors: Array.isArray(RD.doors) ? RD.doors.slice() : null };
     }
-    const activeRid = () => String(safe(() => activeRoomId, '') || '');
     function roomState(RD) {
         const P = PASS;
         if (!P || !P.any) return null;
@@ -501,13 +561,23 @@
         return (P.cache[rid] = st);
     }
 
-    // Überlagerungen (nur während des Zeichnens, danach werden die Originaldaten wiederhergestellt)
-    function overlayDoors(list, proj, loc, undo) {
+    // Überlagerung (nur während des Zeichnens, danach werden die Originaldaten wiederhergestellt).
+    // Türen: Das gespeicherte Design bleibt die Grundlage; nur ausdrücklich gesetzte Stilwerte kommen darüber. Verbundene Türen: für beide Hälften gleich.
+    function doorDesignWith(proj, rid, d) {
+        const ctx = doorCtx(proj, rid, d), r = resolve(proj, ctx.loc, 'door', ctx.type, ctx.bag);
+        const keys = Object.keys(r.src).filter(k => r.src[k] !== 'default');
+        if (!keys.length) return null;
+        const base = isObj(d.design) ? clone(d.design) : {};
+        keys.forEach(k => { const i = k.indexOf('.'), c = k.slice(0, i), p = k.slice(i + 1); if (!isObj(base[c])) base[c] = {}; base[c][p] = r.props[k]; });
+        DOOR_COMPS.forEach(c => { if (!isObj(base[c])) { const o = {}; Object.keys(r.props).forEach(k => { if (k.indexOf(c + '.') === 0) o[k.slice(c.length + 1)] = r.props[k]; }); base[c] = o; } });
+        return base;
+    }
+    function overlayDoors(list, proj, rid, undo) {
         (list || []).forEach(d => {
             if (!isObj(d)) return;
-            const p = resolve(proj, loc, 'door', d.type, d.style).props;
-            if (isDefaultProps('door', d.type, p)) return;                      // kein Stil: das eigene Design der Tür bleibt unberührt
-            const bak = d.design; d.design = unflatDoor(p, bak); undo.push(() => { d.design = bak; });
+            const nd = doorDesignWith(proj, rid, d);
+            if (!nd) return;
+            const bak = d.design; d.design = nd; undo.push(() => { d.design = bak; });
         });
     }
     function overlayColors(lists, proj, loc, undo) {
@@ -517,10 +587,8 @@
             if (p.color) { const bak = el.color; el.color = p.color; undo.push(() => { el.color = bak; }); }
         }));
     }
-    const entriesOf = (arr, table) => (Array.isArray(arr) ? arr : []).map(e => (typeof e === 'string' || typeof e === 'number') ? (table && table[e]) : e).filter(isObj);
     const threeOn = () => !!safe(() => global.Smarthome3D && global.Smarthome3D.editor.amount() > 0, false);
     // 3D-Wandfarbe: in der Etagenansicht gilt EIN Wert für die ganze Etage (Projekt + Etage), im Einzelraum der Wert dieses Raums.
-    // So hängt die Darstellung nie davon ab, welcher Raum gerade ausgewählt ist.
     function wall3dProps(RD, proj) {
         if (RD.floorMode) return resolve(proj, { roomId: null, floorId: safe(() => activeFloorId, null) }, 'wall', null, null).props;
         const aid = activeRid(), room = proj.rooms[aid];
@@ -569,12 +637,12 @@
                 try { return oPoly.apply(this, arguments); } finally { un(); }
             };
 
-            // Türen: das Design jeder Tür wird für den GERADE gezeichneten Raum aufgelöst
+            // Türen: das Design jeder Tür wird für den GERADE gezeichneten Raum aufgelöst; verbundene Türen sehen auf beiden Seiten gleich aus
             if (typeof oDoors === 'function') RD.drawDoors = function () {
                 const st = roomState(this);
                 if (!st) return oDoors.apply(this, arguments);
                 const undo = [];
-                try { overlayDoors(this.doors, st.proj, st.loc, undo); return oDoors.apply(this, arguments); } finally { undo.forEach(f => f()); }
+                try { overlayDoors(this.doors, st.proj, st.rid, undo); return oDoors.apply(this, arguments); } finally { undo.forEach(f => f()); }
             };
 
             if (typeof oWin === 'function') RD.drawWindows = function () {
@@ -638,23 +706,22 @@
             try { pass = newPass(this); } catch (e) { note('Zustand', e.message); }
             if (!pass || !pass.any) { PASS = null; setWall3D(null); return inner.apply(this, arguments); }
             PASS = pass; DEPTH++;
+            try { this._drawRoomId = activeRid(); } catch (e) { /* ignore */ }               // wie render() im Editor: zuerst gilt der aktive Raum
             const undo = [];
             try {
                 const proj = pass.proj, aid = activeRid(), arm = proj.rooms[aid];
                 // Die 3D-Szene liest Türdesign und Objektfarbe direkt aus den Daten: für den aktiven Raum aus dem Editor …
                 if (arm) {
-                    const loc = { roomId: aid, floorId: arm.floorId };
-                    overlayDoors(this.doors, proj, loc, undo);
-                    const lists = {}; OBJ_KINDS.forEach(k => { lists[k] = this[LIST_OF[k]] || []; }); overlayColors(lists, proj, loc, undo);
+                    overlayDoors(this.doors, proj, aid, undo);
+                    const lists = {}; OBJ_KINDS.forEach(k => { lists[k] = this[LIST_OF[k]] || []; }); overlayColors(lists, proj, { roomId: aid, floorId: arm.floorId }, undo);
                 }
                 // … und in der Etagenansicht die übrigen Räume aus dem Projekt (sonst zeigte 3D sie ohne Stil)
                 if (this.floorMode && threeOn()) {
                     safe(() => this._floorRoomIds(), []).forEach(rid => {
                         if (String(rid) === aid) return;
                         const room = proj.rooms[rid]; if (!room) return;
-                        const loc = { roomId: String(rid), floorId: room.floorId };
-                        overlayDoors(entriesOf(room.doors, proj.doors), proj, loc, undo);
-                        const lists = {}; OBJ_KINDS.forEach(k => { lists[k] = entriesOf(room[LIST_OF[k]]); }); overlayColors(lists, proj, loc, undo);
+                        overlayDoors(entriesOf(room.doors, proj.doors), proj, String(rid), undo);
+                        const lists = {}; OBJ_KINDS.forEach(k => { lists[k] = entriesOf(room[LIST_OF[k]]); }); overlayColors(lists, proj, { roomId: String(rid), floorId: room.floorId }, undo);
                     });
                 }
                 setWall3D(wall3dProps(this, proj));
@@ -706,7 +773,10 @@
         if (!pr) return r;
         const fl = resolve(proj, loc, 'floor', null, null);
         if (fl.src.color !== 'default') c.color = hex6(fl.props.color) || r.color;
-        c.doors = (r.doors || []).map(d => { const it = d.item || {}, rd = projElem(proj, pr, 'door', it.id), p = resolve(proj, loc, 'door', it.type, rd && rd.style).props; return Object.assign({}, d, { item: Object.assign({}, it, { design: unflatDoor(p, it.design) }) }); });
+        c.doors = (r.doors || []).map(d => {                                              // Türen: wie im Editor – verbundene Türen gleich, gespeichertes Design als Grundlage
+            const it = d.item || {}, rd = projElem(proj, pr, 'door', it.id), nd = doorDesignWith(proj, r.id, rd || it);
+            return nd ? Object.assign({}, d, { item: Object.assign({}, it, { design: nd }) }) : d;
+        });
         c.scenery = (r.scenery || []).map(o => {
             const kind = isObjKind(o.kind) ? o.kind : 'furniture', el = projElem(proj, pr, kind, o.id), p = resolve(proj, loc, kind, o.type, el && el.style);
             const s = Object.assign({}, o); if (p.src.color !== 'default' && p.props.color) s.color = p.props.color;
@@ -826,12 +896,21 @@
         DIRTY.room = DIRTY.proj = false;
     }
     const redraw = () => { const RD = getRD(); try { if (RD && RD.render) RD.render(); } catch (e) { /* ignore */ } const V = global.SmartHomeView; try { if (V && V.canvas && V.root && V.model) V.draw(); } catch (e) { /* ignore */ } };
+    // Verbundene Tür: Element-Stil auf die Gegenseite spiegeln (sie ist dieselbe Tür). Der Editor gleicht beim Speichern ebenfalls ab.
+    function mirrorDoor(t) {
+        if (!t || t.kind !== 'door' || t.level !== 'element' || !t.el) return;
+        const proj = getProject(); if (!proj) return;
+        const p = pairOf(proj, activeRid(), t.el); if (!p || !p.partner || p.partner === t.el) return;
+        if (isObj(t.el.style) && keysOf(t.el.style).length) p.partner.style = clone(t.el.style); else delete p.partner.style;
+        dirtyFloor(); DIRTY.proj = true;
+    }
     function applyProp(t, key, value) {
         const proj = getProject(); if (!proj) return;
         const loc = locOf(proj), bag = bagOf(proj, loc, t, true); if (!bag) return;
         if (value === undefined) delete bag[key]; else bag[key] = value;
         tidy(proj, loc, t);
         if (UI.force && value !== undefined && t.level !== 'element') forceKeys(t, [key], true);          // darunterliegende Abweichungen gleich mit ersetzen
+        mirrorDoor(t);
         touch(); redraw(); queueSave(t);
     }
     function forceKeys(t, keys, quiet) {
@@ -845,7 +924,7 @@
         const proj = getProject(); if (!proj) return;
         const loc = locOf(proj), bag = bagOf(proj, loc, t, false); if (!bag) return;
         Object.keys(bag).forEach(k => { delete bag[k]; });
-        tidy(proj, loc, t); touch(); redraw(); queueSave(t);
+        tidy(proj, loc, t); mirrorDoor(t); touch(); redraw(); queueSave(t);
     }
     function setScene(key, value) {
         const proj = getProject(); if (!proj) return;
@@ -871,7 +950,14 @@
         floorIds.forEach(id => fromDefaults(proj.floors[id], false));
         if (L !== 'room') roomIds.forEach(id => fromDefaults(proj.rooms[id], false));
         if (kind === 'wall') roomIds.forEach(id => { const r = proj.rooms[id]; ((r && r.style && r.style.walls) || []).forEach(it => { if (isObj(it.s) && keysOf(it.s).length) out.push({ bag: it.s }); }); });
-        else if (kind !== 'floor') roomIds.forEach(id => elementsIn(proj, id, kind).forEach(e => { if ((!type || e.type === type) && isObj(e.style) && keysOf(e.style).length) out.push({ bag: e.style }); }));
+        else if (kind !== 'floor') roomIds.forEach(id => elementsIn(proj, id, kind).forEach(e => {
+            if (type && e.type !== type) return;
+            if (isObj(e.style) && keysOf(e.style).length && !out.some(o => o.bag === e.style)) out.push({ bag: e.style });
+            if (kind === 'door') {                                                         // die Gegenseite einer verbundenen Tür ist dieselbe Tür
+                const p = pairOf(proj, id, e), ps = p && p.partner && p.partner.style;
+                if (isObj(ps) && keysOf(ps).length && !out.some(o => o.bag === ps)) out.push({ bag: ps });
+            }
+        }));
         return out;
     }
     // Leere Hüllen entfernen (Standards, Etagen, Räume, Einzelwände, Elemente)
@@ -920,11 +1006,12 @@
     function resolveUI(t) {
         const proj = getProject(); if (!proj || !t) return null;
         const loc = locOf(proj), s = t.subject;
-        let elBag = null;
-        if (t.kind === 'wall') { const b = t.wallIdx != null ? bagOf(proj, loc, { level: 'element', kind: 'wall', wallIdx: t.wallIdx }, false) : null; elBag = b; }
+        let elBag = null, rloc = loc, type = s.type;
+        if (t.kind === 'wall') { elBag = t.wallIdx != null ? bagOf(proj, loc, { level: 'element', kind: 'wall', wallIdx: t.wallIdx }, false) : null; }
+        else if (s.kind === 'door' && s.el) { const c = doorCtx(proj, activeRid(), s.el); rloc = c.loc; elBag = c.bag; type = c.type; }     // verbundene Tür: gemeinsame Auflösung
         else if (s.el && isObj(s.el.style)) elBag = s.el.style;
         const own = bagOf(proj, loc, t, false);
-        return { level: t.level, proj: proj, loc: loc, upTo: resolve(proj, loc, s.kind, s.type, elBag, { upTo: t.level }), full: resolve(proj, loc, s.kind, s.type, elBag), own: own || {} };
+        return { level: t.level, proj: proj, loc: loc, upTo: resolve(proj, rloc, s.kind, type, elBag, { upTo: t.level }), full: resolve(proj, rloc, s.kind, type, elBag), own: own || {} };
     }
     function nativeColor(s) {
         if (!s || !isObjKind(s.kind)) return null;
@@ -933,6 +1020,7 @@
     }
     function roomName() { const proj = getProject(), loc = locOf(proj); return (proj && proj.rooms && proj.rooms[loc.roomId] && proj.rooms[loc.roomId].name) || 'Raum'; }
     function floorName() { const proj = getProject(), loc = locOf(proj); return (proj && proj.floors && proj.floors[loc.floorId] && proj.floors[loc.floorId].name) || 'Etage'; }
+    const nameOfRoom = id => safe(() => getProject().rooms[id].name, '') || 'Raum';
 
     // Anzahl betroffener Elemente (für die Fußzeile)
     function elementsIn(proj, rid, kind) {
@@ -984,17 +1072,19 @@
         } else if (kind === 'door') {
             const y = H - 34, gx0 = W / 2 - 36, gx1 = W / 2 + 36, wp = Object.assign({}, defaultsFor('wall'), { width: 5 });
             strokeSeg(c, [16, y], [gx0, y], wp, 1); strokeSeg(c, [gx1, y], [W - 16, y], wp, 1);
-            const L = 72;
+            const L = 72, comps = doorComponents(type);
             c.save(); c.lineCap = 'round';
             c.strokeStyle = p['schwelle.color']; c.lineWidth = Number(p['schwelle.strokeWidth']); c.beginPath(); c.moveTo(gx0, y); c.lineTo(gx1, y); c.stroke();
-            if (p['arc.color'] !== undefined) { c.strokeStyle = p['arc.color']; c.lineWidth = Number(p['arc.strokeWidth']); c.beginPath(); c.arc(gx0, y, L, -Math.PI / 2, 0); c.stroke(); }
-            c.strokeStyle = p['blatt.color']; c.lineWidth = Number(p['blatt.strokeWidth']);
-            const ef = p['blatt.effect'], es = Number(p['blatt.effectStrength']) || 0;
-            if (ef === 'shadow' || ef === 'glow') { c.shadowColor = p['blatt.effectColor']; c.shadowBlur = es * (ef === 'glow' ? 0.4 : 0.25); if (ef === 'shadow') { c.shadowOffsetX = 2; c.shadowOffsetY = 2; } }
-            c.beginPath(); c.moveTo(gx0, y); c.lineTo(gx0, y - L); c.stroke();
-            if (ef === 'outline') { c.shadowBlur = 0; c.strokeStyle = p['blatt.effectColor']; c.lineWidth = Number(p['blatt.strokeWidth']) + es / 20; c.globalAlpha = .5; c.beginPath(); c.moveTo(gx0, y); c.lineTo(gx0, y - L); c.stroke(); }
+            if (comps.indexOf('arc') >= 0 && p['arc.color'] !== undefined) { c.strokeStyle = p['arc.color']; c.lineWidth = Number(p['arc.strokeWidth']); c.beginPath(); c.arc(gx0, y, L, -Math.PI / 2, 0); c.stroke(); }
+            if (comps.indexOf('blatt') >= 0) {
+                c.strokeStyle = p['blatt.color']; c.lineWidth = Number(p['blatt.strokeWidth']);
+                const ef = p['blatt.effect'], es = Number(p['blatt.effectStrength']) || 0;
+                if (ef === 'shadow' || ef === 'glow') { c.shadowColor = p['blatt.effectColor']; c.shadowBlur = es * (ef === 'glow' ? 0.4 : 0.25); if (ef === 'shadow') { c.shadowOffsetX = 2; c.shadowOffsetY = 2; } }
+                c.beginPath(); c.moveTo(gx0, y); c.lineTo(gx0, y - L); c.stroke();
+                if (ef === 'outline') { c.shadowBlur = 0; c.strokeStyle = p['blatt.effectColor']; c.lineWidth = Number(p['blatt.strokeWidth']) + es / 20; c.globalAlpha = .5; c.beginPath(); c.moveTo(gx0, y); c.lineTo(gx0, y - L); c.stroke(); }
+            }
             c.restore();
-            if (p['hinge.color'] !== undefined) { c.fillStyle = p['hinge.color']; c.beginPath(); c.arc(gx0, y, Number(p['hinge.strokeWidth']) + 1.5, 0, 6.2832); c.fill(); }
+            if (comps.indexOf('hinge') >= 0 && p['hinge.color'] !== undefined) { c.fillStyle = p['hinge.color']; c.beginPath(); c.arc(gx0, y, Number(p['hinge.strokeWidth']) + 1.5, 0, 6.2832); c.fill(); }
         } else if (kind === 'window') {
             const y = H - 36, wp = Object.assign({}, defaultsFor('wall'), { width: 5 });
             strokeSeg(c, [16, y], [W * 0.2, y], wp, 1); strokeSeg(c, [W * 0.4, y], [W * 0.6, y], wp, 1); strokeSeg(c, [W * 0.8, y], [W - 16, y], wp, 1);
@@ -1052,7 +1142,7 @@
     }
     const MAKE = { color: ctlColor, range: ctlRange, select: ctlSelect, seg: ctlSeg, toggle: ctlToggle };
 
-    // Zeile = Beschriftung + Herkunft + Steuerelement + Zurücksetzen
+    // Zeile = Beschriftung + Herkunft + Steuerelement + Zurücksetzen (+ durchsetzen)
     function buildRow(def, onApply, getInfo, onPush) {
         const badge = h('span', { class: 'ds-src' }), rst = h('button', { type: 'button', class: 'ds-rst', title: 'Gesetzten Wert entfernen (geerbten Wert verwenden)', 'aria-label': def.l + ' zurücksetzen' }, '↺');
         const ctl = MAKE[def.t](def, v => onApply(def.k, v, true), v => onApply(def.k, v, false));
@@ -1111,6 +1201,7 @@
             body.appendChild(det);
         });
         if (s.kind === 'door' && s.type && !schemaFor(s.kind, s.type).length) body.appendChild(h('div', { class: 'ds-empty' }, 'Dieser Türtyp hat keine gestaltbaren Bauteile.'));
+        if (s.kind === 'door' && s.type === 'durchgang') body.appendChild(h('div', { class: 'ds-note' }, 'Ein Durchgang hat nur eine Schwelle. Einstellungen für Türblatt, Öffnungsbogen und Scharnier (z. B. aus „Alle Türen“) gelten für ihn nicht.'));
         if (isObjKind(s.kind)) body.appendChild(h('div', { class: 'ds-note' }, 'Ohne eigene Farbe gilt die Originalfarbe des Objekts. „Deckkraft“ und „Umriss“ wirken im Plan und in der Ansicht.'));
         if (s.kind === 'window') body.appendChild(h('div', { class: 'ds-note' }, 'Fensterfarben wirken im Plan. In 3D zeigen Fenster ihr Glas in den Standardfarben.'));
         if (s.kind === 'wall') body.appendChild(h('div', { class: 'ds-note' }, 'In 3D gilt die Wandfarbe für die ganze Etage (Projekt und Etage). Raum- und Einzelwand-Einstellungen zeigt der Plan.'));
@@ -1142,6 +1233,8 @@
         const n = countAffected(t), where = t.level === 'element' ? 'nur dieses Element' : t.level === 'room' ? 'im Raum „' + roomName() + '“' : t.level === 'floor' ? 'in der Etage „' + floorName() + '“' : 'im ganzen Projekt';
         const what = t.level === 'element' ? '' : (s.kind === 'floor' ? 'Böden' : s.kind === 'wall' ? 'Wände' : (t.type ? typeLabel(s.kind, t.type) : kindInfo(s.kind).plural));
         f.appendChild(h('div', { class: 'ds-foot-s' }, t.level === 'element' ? 'Gilt ' + where + '.' : 'Betrifft ' + n + ' ' + what + ' ' + where + '.'));
+        const pair = s.kind === 'door' && s.el ? pairOf(proj, activeRid(), s.el) : null;
+        if (pair) f.appendChild(h('div', { class: 'ds-hint ds-pairnote' }, 'Verbundene Tür zwischen „' + nameOfRoom(pair.S) + '“ und „' + nameOfRoom(pair.P) + '“: Es ist dieselbe Tür, sie sieht in beiden Räumen gleich aus (bei Konflikten gilt der Primärraum „' + nameOfRoom(pair.P) + '“).'));
         const own = UI.res && keysOf(UI.res.own).length, lower = t.level === 'element' ? 0 : lowerBags(proj, loc, t).length;
         if (lower) {
             const cb = h('input', { type: 'checkbox', id: 'ds-force', checked: UI.force ? true : null, onchange: e => { UI.force = e.target.checked; renderFooter(); } });
@@ -1214,6 +1307,7 @@
         keysOf(proj.rooms).forEach(id => { const r = proj.rooms[id]; [].concat(r.doors || [], Array.isArray(r.windows) ? r.windows : [], r.furniture || [], r.devices || [], r.smartContainers || [], r.garden || []).forEach(e => { if (isObj(e)) out.push(e); }); });
         if (RD) [].concat(RD.doors || [], RD.windows || [], RD.furniture || [], RD.devices || [], RD.smartContainers || [], RD.garden || []).forEach(e => out.push(e));
         keysOf(proj.windows).forEach(id => out.push(proj.windows[id]));
+        keysOf(proj.doors).forEach(id => out.push(proj.doors[id]));
         return out;
     }
     function clearOverrides(proj) {
@@ -1267,7 +1361,7 @@
                 saveLib([{ id: 'u_' + Date.now(), name: nm, desc: 'Eigener Stil', scene: clone(s.scene || {}), defaults: clone(s.defaults || {}) }].concat(loadLib())); toast('Stil „' + nm + '“ gespeichert.'); renderAll();
             } }, 'Speichern')),
             h('div', { class: 'ds-btnrow' }, h('button', { type: 'button', class: 'ds-btn', onclick: () => exportStyle((nameIn.value || '').trim() || (cur && ((PRESETS.find(p => p.id === cur) || {}).name)) || 'Mein Stil') }, '⭳ Stil exportieren'), h('button', { type: 'button', class: 'ds-btn', onclick: () => fileIn.click() }, '⭱ Stil importieren'), fileIn)));
-        body.appendChild(h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Alles zurücksetzen'), h('p', { class: 'ds-p' }, 'Entfernt alle Stile des Projekts (Standards, Etagen, Räume, Elemente, Bühne). Das Projekt sieht danach aus wie vor dem Designer. Rückgängig machen kannst du es mit „Undo“.'),
+        body.appendChild(h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Alles zurücksetzen'), h('p', { class: 'ds-p' }, 'Entfernt alle Stile des Projekts (Standards, Etagen, Räume, Elemente, Bühne). Das Projekt sieht danach aus wie vor dem Designer.'),
             h('button', { type: 'button', class: 'ds-btn danger', onclick: () => { if (global.confirm('Wirklich alle Stile dieses Projekts entfernen?')) { resetAll(); toast('Alle Stile entfernt.'); renderAll(); } } }, 'Alle Stile entfernen')));
         return body;
     }
@@ -1292,7 +1386,7 @@
             if (r.style && r.style.walls && r.style.walls.length) rows.push({ lvl: 'Raum', name: (r.name || id) + ' · einzelne Wände (' + r.style.walls.length + ')', n: r.style.walls.length, clear: () => { delete r.style.walls; delete r.style.wn; if (!keysOf(r.style).length) delete r.style; } });
             const L = (k, a) => ((id === actId && RD0 && Array.isArray(RD0[a])) ? RD0[a] : (r[a] || [])).map(e => [k, e]);
             const els = [].concat(L('door', 'doors'), L('furniture', 'furniture'), L('device', 'devices'), L('smart', 'smartContainers'), L('garden', 'garden'));
-            els.forEach(x => { const e = x[1]; if (isObj(e) && isObj(e.style) && keysOf(e.style).length) rows.push({ lvl: 'Element', name: (r.name || id) + ' · ' + typeLabel(x[0], e.type), n: bagSummary(e.style), clear: () => { delete e.style; } }); });
+            els.forEach(x => { const e = x[1]; if (isObj(e) && isObj(e.style) && keysOf(e.style).length) rows.push({ lvl: 'Element', name: (r.name || id) + ' · ' + typeLabel(x[0], e.type), n: bagSummary(e.style), clear: () => { delete e.style; if (x[0] === 'door') { const p = pairOf(proj, id, e); if (p && p.partner) delete p.partner.style; } } }); });
         });
         const head = h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Gesetzte Anpassungen', h('span', { class: 'ds-count' }, String(rows.length))));
         if (!rows.length) head.appendChild(h('p', { class: 'ds-p' }, 'Es gibt noch keine Anpassungen – alles sieht aus wie bisher.'));
@@ -1305,7 +1399,7 @@
             ['SmartHome-Ansicht', !!(V && V.__ds)], ['3D-Modul', !!(global.Smarthome3D)], ['Hilfe-Modul', !!global.SmartHomeHelp]];
         body.appendChild(h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Verbindung zu Plan, Ansicht und 3D'), h('div', { class: 'ds-checks' }, chk.map(c => h('div', { class: 'ds-chk ' + (c[1] ? 'ok' : 'no') }, h('span', null, c[1] ? '✓' : '–'), c[0]))),
             h('p', { class: 'ds-p ds-dim' }, 'Ein „–“ heißt nur: Diese Datei ist auf dieser Seite nicht vorhanden. Der Designer arbeitet mit allem, was da ist.'), LOG.length ? h('p', { class: 'ds-p ds-dim' }, 'Meldungen: ' + LOG.slice(-3).join(' · ')) : null));
-        body.appendChild(h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Vorrang'), h('p', { class: 'ds-p' }, 'Was näher am Element liegt, gewinnt: ', h('b', null, 'Element › Raum › Etage › Projekt › Standard'), '. Innerhalb einer Ebene schlägt „Nur diese Art“ die Einstellung „Alle der Kategorie“.')));
+        body.appendChild(h('section', { class: 'ds-card' }, h('h3', { class: 'ds-h3' }, 'Vorrang'), h('p', { class: 'ds-p' }, 'Was näher am Element liegt, gewinnt: ', h('b', null, 'Element › Raum › Etage › Projekt › Standard'), '. Innerhalb einer Ebene schlägt „Nur diese Art“ die Einstellung „Alle der Kategorie“. Bei einer Tür zwischen zwei Räumen zählen die Raum-Einstellungen beider Räume (der Primärraum hat Vorrang).')));
         return body;
     }
 
@@ -1477,7 +1571,7 @@
             '.ds-seg.off{opacity:.4}.ds-seg.off .ds-segb{cursor:default}.ds-foot-t.off{opacity:.5}',
             '.ds-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--acc);margin-left:6px;vertical-align:middle}.ds-segb.on .ds-dot{background:#1a0b0b}',
             '.ds-push{flex:none;font:600 11px inherit;color:#ffb347;background:none;border:1px solid rgba(255,179,71,.5);border-radius:999px;padding:2px 8px;cursor:pointer;white-space:nowrap}.ds-push:hover{background:rgba(255,179,71,.18)}.ds-push[hidden]{display:none}',
-            '.ds-force{margin:8px 0 6px;font-size:12px}.ds-force-none{margin:6px 0}',
+            '.ds-force{margin:8px 0 6px;font-size:12px}.ds-force-none{margin:6px 0}.ds-pairnote{margin:4px 0 8px;color:#8fb4ff}',
             '@media (max-width:760px){.ds-root{top:auto;left:0;right:0;width:auto;height:70vh;border-left:0;border-top:1px solid var(--line);border-radius:14px 14px 0 0;transform:translateY(24px)}.ds-presets{grid-template-columns:1fr 1fr}.ds-kinds{grid-template-columns:repeat(4,1fr)}}',
             '@media (pointer:coarse){.ds-push{min-height:36px}.ds-done,.ds-btn,.ds-segb,.ds-kind,.ds-tab,.ds-hex,.ds-num,.ds-text,.ds-select{min-height:44px}.ds-rst,.ds-x{width:36px;height:36px}.ds-chip{width:36px;height:36px}.ds-pal{gap:6px}.ds-sw{height:44px;width:54px}.ds-range{height:32px}.ds-switch{height:38px;width:68px}.ds-switch i{width:32px;height:32px}.ds-switch.on i{transform:translateX(30px)}}',
             '@media (prefers-reduced-motion:reduce){.ds-root{transition:none}}'
@@ -1519,7 +1613,7 @@
     }
 
     const HELP_CHAPTER = {
-        id: 'e-designer', app: 'editor', icon: '🎨', title: 'Designer: Aussehen gestalten', kw: 'designer stil farbe boden wand tuer fenster moebel vorlage szene muster hintergrund raster glow dielen',
+        id: 'e-designer', app: 'editor', icon: '🎨', title: 'Designer: Aussehen gestalten', kw: 'designer stil farbe boden wand tuer fenster moebel vorlage szene muster hintergrund raster glow dielen durchgang verbunden',
         blocks: [
             { p: 'Der **Designer** gestaltet das Aussehen von **Boden, Wänden, Türen, Fenstern, Möbeln, Geräten, Smart-Containern und Gartenelementen**. Dieselben Stile gelten im Plan, in der SmartHome-Ansicht und in 3D.' },
             { p: 'Öffnen: **Designer starten** (unten rechts in der Seitenleiste). **Fertig** schließt ihn wieder. Ein Klick auf ein Element im Plan wählt es aus, ein Klick auf freie Fläche im Raum den **Boden**. In der Etagenansicht wechselt ein Klick in einen anderen Raum in diesen Raum.' },
@@ -1530,6 +1624,8 @@
             { p: 'Was näher am Element liegt, gewinnt: **Element › Raum › Etage › Projekt › Standard**. Neben jedem Wert steht, woher er kommt („hier gesetzt“, „↑ Projekt“ …). Mit **↺** entfernst du einen gesetzten Wert, dann gilt wieder der geerbte.' },
             { p: 'Eine **Einzel-Anpassung** (z. B. nur in einem Raum) bleibt gegenüber einer allgemeinen Einstellung (z. B. Projekt) bestehen. Das siehst du am Hinweis „⚠ in Raum überschrieben“. **↧ durchsetzen** ersetzt die Abweichungen für diesen Wert, oder du setzt den Haken „Auch … abweichende Anpassungen darunter ersetzen“, dann gilt jede neue Einstellung überall.' },
             { tip: 'Beispiel: Alle Wände im Projekt weiß und dünn, nur die Außenwand im Wohnzimmer dick und golden: Wand wählen, „Diese Wand“, Farbe und Stärke setzen. Alles andere bleibt, wie es ist.' },
+            { h: 'Türen zwischen zwei Räumen' },
+            { p: 'Eine Tür, die zwei Räume verbindet (z. B. ein **Durchgang** zwischen Wohnzimmer und Kaminzimmer), ist **eine** Tür. Sie sieht in beiden Räumen und bei jeder Raumwahl gleich aus. Für sie gelten die **Raum-Einstellungen beider Räume** (bei Konflikten hat der Primärraum Vorrang) und die Element-Einstellungen beider Seiten; was du an einer Seite änderst, gilt auch für die andere. Ein **Durchgang** hat nur eine **Schwelle**: Türblatt, Öffnungsbogen und Scharnier aus „Alle Türen“ wirken auf ihn nicht.' },
             { h: 'Was sich einstellen lässt' },
             { table: { head: ['Kategorie', 'Eigenschaften'], rows: [
                 ['Boden', 'Farbe, Deckkraft, **Muster** (Punkte, Gitter, Schraffur, Dielen, Fliesen, Schachbrett) mit Farbe, Stärke und Größe, Körnung'],
@@ -1550,6 +1646,8 @@
         ['new', 'Editor', '**Böden** mit Farbe, Deckkraft und Mustern (Punkte, Gitter, Schraffur, Dielen, Fliesen, Schachbrett); **Wände** mit Farbe, Stärke, Linienart und Leuchteffekt; einzelne Wände überschreibbar.'],
         ['new', 'Editor', '**Stile:** sechs fertige Looks, eigene Stile speichern, exportieren und importieren; **Szene** mit Hintergrund und Raster; **Übersicht** aller Anpassungen.'],
         ['imp', 'Ansicht', 'Die SmartHome-Ansicht und die 3D-Sicht übernehmen Böden, Wände, Türen und Objekte aus dem Designer.'],
+        ['fix', 'Editor', '**Verbundene Türen:** Eine Tür zwischen zwei Räumen (z. B. ein Durchgang) sieht in beiden Räumen und bei jeder Raumwahl gleich aus. Vorher konnte sie sich ändern, je nachdem, welcher Raum gewählt war.'],
+        ['fix', 'Editor', 'Türstile wirken nur auf Bauteile, die der Türtyp hat: Ein Durchgang hat nur eine Schwelle.'],
         ['fix', 'Editor', '**Etagenansicht:** Die Stile jedes Raums gelten nur noch in diesem Raum. Vorher legte sich der Stil des gewählten Raums auf die ganze Etage.'],
         ['new', 'Editor', '**Gilt für / Wo?** getrennt, „Wo?“ wird bei Einzel-Elementen ausgegraut; abweichende Anpassungen lassen sich per „durchsetzen“ gezielt ersetzen.'],
         ['imp', 'Editor', '„Designer starten“ öffnet den Designer sofort; der alte Tür-Designer ist darin aufgegangen (alte Tür-Designs bleiben erhalten).']
@@ -1584,7 +1682,7 @@
         try { hookGlobals(); hookSelection(); hookButton(); } catch (e) { note('Hooks', e.message); }
         try { integrateHelp(); } catch (e) { /* ignore */ }
         try { migrate(); applyScene(); } catch (e) { note('Start', e.message); }
-        if (!booted) { booted = true; onChange(() => { if (UI.open) { UI.sel = null; if (UI.subject && UI.subject.el) UI.subject = { kind: UI.subject.kind, type: null, el: null }; fixScope(); renderAll(); } }); }
+        if (!booted) { booted = true; onChange(() => { if (UI.open) { UI.sel = null; const RD = getRD(); if (RD) RD.designerSelection = null; if (UI.subject && UI.subject.el) UI.subject = { kind: UI.subject.kind, type: null, el: null }; fixScope(); renderAll(); } }); }       // auch die Auswahl des Editors zurücksetzen: sonst gilt ein erneuter Klick auf dasselbe Element dort als „schon gewählt“
     }
 
     global.SmartHomeStyle = { version: VERSION, resolve: resolve, defaultsFor: defaultsFor, kinds: KINDS, presets: PRESETS, anyStyle: anyStyle, unflatDoor: unflatDoor };
@@ -1593,7 +1691,7 @@
         applyPreset: (id, clear) => { const p = PRESETS.concat(loadLib()).find(x => x.id === id); if (!p) return false; applyPreset(p, !!clear); renderAll(); return true; },
         resetAll: () => { resetAll(); renderAll(); }, export: exportStyle,
         import: text => { const r = parseStyleJson(text); if (r.err) return { error: r.err }; applyPreset(r.preset, false); renderAll(); return { ok: true, name: r.preset.name }; },
-        refresh: boot, _touch: () => { touch(); fire(); }, _ui: UI, _log: LOG, _wall3d: WALL3D, _help: HELP_CHAPTER
+        refresh: boot, _touch: () => { touch(); fire(); }, _ui: UI, _log: LOG, _wall3d: WALL3D, _help: HELP_CHAPTER, _dbg: DBG, _pairOf: pairOf, _doorCtx: doorCtx
     };
 
     boot();
