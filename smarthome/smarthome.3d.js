@@ -41,6 +41,8 @@
  * Drehung in der Ansicht: Beim Drehen passt die Ansicht ihren Inhalt (Etage bzw. gewählter Raum) für die neue Ausrichtung selbst maximal groß in die
  * nutzbare Fläche ein (_target); "Gesamt", Raumwahl und Größenänderung tun das ebenfalls. Der Editor passt Zoom und Lage ebenso für die Drehung an
  * (centerView/centerViewOnFloor); ohne diese Methoden im Editor bleibt es beim nachträglichen Verkleinern (rfit).
+ * Übergabe Ansicht → Editor: Beim Klick auf "Editor öffnen" übernimmt der Editor 2D/3D, Drehung, Kippung (Drehen/Kippen) sowie Zoom und Lage der Ansicht
+ * (Zoom als Vielfaches der jeweiligen Einpassung; derselbe Weltpunkt in der Mitte der nutzbaren Fläche).
  * API: Smarthome3D.editor / Smarthome3D.view -> isOn() set(bool) toggle() amount() angles() setAngles(yaw,pitch) resetAngles()
  *      rotate90() rotation() setRotation(grad)
  *      Live (Smart Device): SmartHomeLiveState.set("<Markise-ID>", { markise: 0..100 })
@@ -1143,6 +1145,40 @@
                 };
                 tw = requestAnimationFrame(step);
             };
+            // handoff: Übergabe aus der SmartHome-Ansicht (siehe viewSnapshot). 2D/3D, Drehung (90°-Schritte) und Kippung (Drehen/Kippen) werden sofort
+            // übernommen. Zoom und Lage: Die Ansicht zeigt ihren Inhalt (Etage bzw. Raum) maximal groß ("Einpassung"); ein Zoom oder Verschieben in der Ansicht ist
+            // ein Vielfaches davon. Dasselbe Vielfache gilt im Editor auf SEINER Einpassung (andere Seitenleisten, anderer Rand), und derselbe Weltpunkt liegt in
+            // der Mitte der nutzbaren Fläche. Passen die Koordinaten beider Seiten nicht zusammen, bleibt es bei der Einpassung des Editors.
+            const bboxOf = pts => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; (pts || []).forEach(p => { if (p && Number.isFinite(+p.x) && Number.isFinite(+p.y)) { x0 = Math.min(x0, +p.x); y0 = Math.min(y0, +p.y); x1 = Math.max(x1, +p.x); y1 = Math.max(y1, +p.y); } }); return x1 >= x0 ? { x0: x0, y0: y0, x1: x1, y1: y1 } : null; };
+            const coordMap = snap => {                                          // Verschiebung Ansicht → Editor (nur bei gleichem Maßstab)
+                const P = (typeof project !== 'undefined') ? project : null;
+                if (!P || !P.rooms || !snap.rooms) return null;
+                for (const id of Object.keys(snap.rooms)) {
+                    const pr = P.rooms[id], b1 = snap.rooms[id], b2 = pr && bboxOf(pr.points);
+                    if (!b1 || !b2) continue;
+                    const w1 = b1.x1 - b1.x0, h1 = b1.y1 - b1.y0, w2 = b2.x1 - b2.x0, h2 = b2.y1 - b2.y0;
+                    if (Math.abs(w2 - w1) <= Math.max(1, 0.01 * w1) && Math.abs(h2 - h1) <= Math.max(1, 0.01 * h1)) return { dx: b2.x0 - b1.x0, dy: b2.y0 - b1.y0 };
+                    return null;                                                // gleiche Raum-ID, aber anderer Maßstab: nicht übertragen
+                }
+                return null;
+            };
+            H.handoff = snap => {
+                if (!snap || !RD.canvas) return;
+                cancelAnimationFrame(H.raf); cancelAnimationFrame(H.rotTween); cancelAnimationFrame(tw); H.raf = 0; H.rotTween = 0;
+                H.on = !!snap.on; H.amount = H.from = H.to = H.on ? 1 : 0;
+                H.rot = H.rotA = snap.rot;
+                H.pitch = clamp(Number(snap.pitch), 5, 85); H.yaw = clamp(Number(snap.yaw), -180, 180);
+                try { syncSliders(H); } catch (e) { /* ignore */ }
+                if (H.sync) H.sync();
+                const t0 = fitTarget(snap.rot, false);
+                const map = coordMap(snap);
+                if (t0 && map && snap.focus && snap.kFit > 0 && snap.k > 0) {
+                    const z = clamp(t0.zoom * snap.k / snap.kFit, 0.2, 4), u = usable();
+                    const flat = unprojAt(makeCam(H.on ? 1 : 0, u.W, u.H, H), u.cx, u.cy, 0) || [u.cx, u.cy];
+                    apply({ zoom: z, offsetX: flat[0] / z - (snap.focus[0] + map.dx), offsetY: flat[1] / z - (snap.focus[1] + map.dy) });
+                } else apply(t0);
+                try { RD.render(); } catch (e) { /* ignore */ }
+            };
         }
         const FL = { on: false, rec: null };
 
@@ -1696,8 +1732,39 @@
         ].join('\n');
         document.head.appendChild(s);
     }
+    // handoff: Zustand der SmartHome-Ansicht festhalten, wenn "Editor öffnen" geklickt wird
+    function viewSnapshot() {
+        const V = global.SmartHomeView;
+        if (!V || !V.canvas || !V.cam || !(V.cam.k > 0)) return null;
+        const hv = HOST.view, dpr = V._dpr || 1, W = V.canvas.width, Hh = V.canvas.height;
+        const s = { on: !!hv.on, rot: rotNorm(hv), pitch: hv.pitch, yaw: hv.yaw, k: V.cam.k, kFit: null, focus: null, rooms: {} };
+        try { const t = typeof V._target === 'function' ? V._target() : null; if (t && t.k > 0) s.kFit = t.k; } catch (e) { /* ignore */ }
+        try { ((V.model && V.model.rooms) || []).forEach(r => { if (r && r.id != null && Array.isArray(r.pts)) { const b = bboxOfPts(r.pts); if (b) s.rooms[String(r.id)] = b; } }); } catch (e) { /* ignore */ }
+        try {                                                                  // Weltpunkt in der Mitte der nutzbaren Fläche der Ansicht
+            const vp = V._viewport(), uc = [(vp.l + vp.w - vp.r) / 2, (vp.t + vp.h - vp.b) / 2];
+            const cam = makeCam(s.on ? 1 : 0, W, Hh, { rotA: s.rot, pitch: s.pitch, yaw: s.yaw, refit: true });
+            const q = unprojAt(cam, uc[0] * dpr, uc[1] * dpr, 0);
+            if (q) s.focus = [(q[0] / dpr - V.cam.x) / V.cam.k, (q[1] / dpr - V.cam.y) / V.cam.k];
+        } catch (e) { /* ignore */ }
+        return s;
+    }
+    const bboxOfPts = pts => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; pts.forEach(p => { if (p && Number.isFinite(+p.x) && Number.isFinite(+p.y)) { x0 = Math.min(x0, +p.x); y0 = Math.min(y0, +p.y); x1 = Math.max(x1, +p.x); y1 = Math.max(y1, +p.y); } }); return x1 >= x0 ? { x0: x0, y0: y0, x1: x1, y1: y1 } : null; };
+    let handoffOn = false;
+    function installHandoff() {
+        if (handoffOn) return; handoffOn = true;
+        document.addEventListener('click', ev => {
+            const t = ev.target && ev.target.closest ? ev.target.closest('#btnOpenEditor') : null;
+            if (!t) return;
+            let snap = null;
+            try { snap = viewSnapshot(); } catch (e) { console.warn('[3D] Übergabe (Ansicht)', e); }
+            if (!snap) return;
+            setTimeout(() => { try { if (HOST.editor.handoff) HOST.editor.handoff(snap); } catch (e) { console.warn('[3D] Übergabe (Editor)', e); } }, 0);       // nach dem Editor-Handler
+        }, true);
+    }
+
     function boot() {
         installStyles();
+        try { installHandoff(); } catch (e) { console.warn('[3D] Übergabe fehlgeschlagen', e); }
         try { patchLive(); } catch (e) { console.warn('[3D] Live-Anbindung fehlgeschlagen', e); }
         try { installEditor(); } catch (e) { console.warn('[3D] Editor-Anbindung fehlgeschlagen', e); }
         try { installEditorButton(); } catch (e) { console.warn('[3D] Editor-Knopf fehlgeschlagen', e); }
