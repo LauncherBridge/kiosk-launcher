@@ -2989,6 +2989,7 @@ background: color-mix(in srgb, var(--switch-hover-color) 35%, rgba(255,255,255,0
   <div id="settingsTabs">
     <button class="settingsTab active" data-target="generalSettings">Grundeinstellungen</button>
     <button class="settingsTab" data-target="tileSettings">Kachel</button>
+    <button class="settingsTab" data-target="userSettings">Benutzer</button>
   </div>
 
 
@@ -3252,6 +3253,27 @@ background: color-mix(in srgb, var(--switch-hover-color) 35%, rgba(255,255,255,0
     <div id="tileSettingsContent"></div>
   </div>
 
+  <!-- Inhalt: Benutzer & Rechte (kiosk.users.js) -->
+  <div id="userSettings" class="settingsContent">
+    <h2>👥 Benutzer &amp; Rechte</h2>
+    <div id="kuKioskStatus" class="ku-kiosk-status"></div>
+    <div class="ku-kiosk-actions">
+      <button id="kuOpenAdmin" type="button">Benutzerverwaltung öffnen</button>
+      <button id="kuLoginBtn" type="button">Anmelden</button>
+    </div>
+    <h3>Was wird hier eingestellt?</h3>
+    <ul class="ku-kiosk-list">
+      <li><b>Kiosk</b>: Einstellungen (⚙️) öffnen, Vollbild verlassen</li>
+      <li><b>SmartHome</b>: Editor öffnen, linke Seitenleiste (alle oder ausgewählte Etagen/Räume), Knöpfe und Regler, Geräte schalten, Projekt wechseln</li>
+    </ul>
+    <small class="ku-kiosk-note">
+      Ohne Anmeldung gelten die Rechte des Benutzers <b>Gast</b>. Zum Anmelden oben links im Fensterkopf eines Kiosk-Fensters
+      (z.&nbsp;B. SmartHome) auf <b>Gast · Anmelden</b> tippen und die PIN eingeben.<br>
+      Sobald ein Administrator eingerichtet ist, ersetzt diese Verwaltung die bisherige Vollbild-PIN (Recht „Vollbild verlassen“).
+      Benutzer und Rechte werden mit „Einstellungen exportieren/importieren“ mitgesichert.
+    </small>
+  </div>
+
 </div>
 
 
@@ -3399,6 +3421,8 @@ background: color-mix(in srgb, var(--switch-hover-color) 35%, rgba(255,255,255,0
 
  
   
+<!-- Benutzer, Rechte und Anmeldung (gemeinsam mit SmartHome; Daten im localStorage → Teil von Export/Import) -->
+<script src="kiosk.users.js"></script>
 <script>
 
 // --- Kontextmenü-Blockierung ---
@@ -4588,7 +4612,9 @@ function toggleFullscreen() {
     fullscreenLockActive = true;
     enterFullscreen();
   } else {
-    if (storedPinHash) {
+    if (kuActive()) {
+      kuExitFullscreen();
+    } else if (storedPinHash) {
       pendingExitFullscreen = true;
       showPinDialog();
     } else {
@@ -5021,8 +5047,10 @@ document.getElementById('settings').onclick = () => {
     settingsOpen = false;
     resetMasterFadeTimer(); // Timer wieder aktivieren
   } else {
-    panel.style.display = 'block';
-    settingsOpen = true;
+    const show = () => { panel.style.display = 'block'; settingsOpen = true; };
+    // Benutzerverwaltung: Einstellungen nur mit Recht "Einstellungen öffnen" (sonst Anmeldung anbieten)
+    if (window.KioskUsers) KioskUsers.requireRight('kiosk', 'settings', ok => { if (ok) show(); }, 'Für die Einstellungen bitte mit PIN anmelden.');
+    else show();
   }
 };
 
@@ -5238,11 +5266,33 @@ document.getElementById('masterToggle').onclick = toggleMaster;
 ============================================================ */
 
 document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement && fullscreenLockActive && kuActive()) {
+    // Benutzerverwaltung aktiv: mit Recht einfach verlassen, sonst Anmeldung (Abbruch → zurück ins Vollbild)
+    if (KioskUsers.can('kiosk', 'fullscreen')) { fullscreenLockActive = false; return; }
+    kuExitFullscreen();
+    return;
+  }
   if (!document.fullscreenElement && fullscreenLockActive && storedPinHash) {
     pendingExitFullscreen = true;
     showPinDialog();
   }
 });
+
+/* Benutzerverwaltung (kiosk.users.js) – Vollbild verlassen */
+function kuActive() {
+  return !!(window.KioskUsers && KioskUsers.active());
+}
+function kuExitFullscreen() {
+  KioskUsers.requireRight('kiosk', 'fullscreen', ok => {
+    if (ok) {
+      fullscreenLockActive = false;
+      if (document.fullscreenElement) exitFullscreen();
+    } else {
+      fullscreenLockActive = true;
+      if (!document.fullscreenElement) enterFullscreen();
+    }
+  }, 'Zum Verlassen des Vollbilds bitte mit PIN anmelden.');
+}
 
 
 
@@ -6986,5 +7036,62 @@ alarmPanelAddButton.onclick = (e) => openAddDropdown(e.currentTarget, "alarmPane
 
 
 
+
+<!-- ============================================================
+     BENUTZER & RECHTE – Anmeldeknopf in den Fensterköpfen, Reiter "Benutzer"
+============================================================ -->
+<style id="kuKioskStyle">
+  #userSettings .ku-kiosk-status { margin: 6px 0 12px; padding: 10px 12px; border-radius: 8px; background: rgba(255,255,255,0.08); line-height: 1.5; }
+  #userSettings .ku-kiosk-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  #userSettings .ku-kiosk-list { margin: 4px 0 10px 18px; padding: 0; line-height: 1.5; }
+  #userSettings .ku-kiosk-note { display: block; opacity: 0.8; line-height: 1.45; }
+</style>
+<script>
+(function () {
+  const U = window.KioskUsers;
+  if (!U) { console.warn('[Kiosk] kiosk.users.js nicht geladen – Benutzerverwaltung nicht verfügbar'); return; }
+
+  // Anmeldeknopf spiegelbildlich zur Uhr (Uhr: rechts 100 px, Knopf: links 100 px)
+  ['smartHomePanelHeader', 'appsPanelHeader', 'alarmPanelHeader'].forEach(id => {
+    const h = document.getElementById(id);
+    if (h) U.mountChip(h, { admin: {} });
+  });
+
+  // Reiter "Benutzer" in den Einstellungen
+  const status = document.getElementById('kuKioskStatus');
+  const bAdmin = document.getElementById('kuOpenAdmin');
+  const bLogin = document.getElementById('kuLoginBtn');
+  function render() {
+    if (!status) return;
+    const u = U.current();
+    status.replaceChildren();
+    const line = (label, text) => { const d = document.createElement('div'); const b = document.createElement('b'); b.textContent = label + ': '; d.append(b, document.createTextNode(text)); status.appendChild(d); };
+    if (!U.active()) {
+      line('Status', 'noch nicht eingerichtet – alle dürfen alles');
+      line('Nächster Schritt', '„Benutzerverwaltung einrichten“ legt den ersten Administrator an');
+      bAdmin.textContent = 'Benutzerverwaltung einrichten';
+      bLogin.style.display = 'none';
+    } else {
+      line('Angemeldet', u.role === 'guest' ? 'niemand (Gast-Rechte)' : u.name + (u.role === 'admin' ? ' (Administrator)' : ''));
+      bAdmin.textContent = 'Benutzerverwaltung öffnen';
+      bLogin.style.display = '';
+      bLogin.textContent = u.role === 'guest' ? 'Anmelden' : 'Abmelden';
+    }
+  }
+  if (bAdmin) bAdmin.addEventListener('click', () => U.openAdmin({}));
+  if (bLogin) bLogin.addEventListener('click', () => { if (U.current().role === 'guest') U.openLogin({}); else { U.logout(); U.toast('Abgemeldet – Gast-Rechte gelten.'); } });
+
+  // Rechte geändert / abgemeldet: Einstellungen ohne Recht schließen
+  U.on(() => {
+    render();
+    const panel = document.getElementById('settingsPanel');
+    if (panel && panel.style.display === 'block' && !U.can('kiosk', 'settings')) {
+      panel.style.display = 'none';
+      try { settingsOpen = false; resetMasterFadeTimer(); } catch (e) { /* ignore */ }
+    }
+  });
+  render();
+})();
+</script>
 </body>
 </html>
