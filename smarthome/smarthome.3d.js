@@ -39,7 +39,8 @@
  *   Die Regler (Drehen/Kippen/Reset) stehen in der Ansicht LINKS von "Gesamt"/"3D", dadurch verschiebt sich "3D" beim Einblenden nie.
  *   Passen die Regler nicht mehr in die Zeile (Tablet, schmale Fenster), stehen sie in einer eigenen Zeile unter der Leiste.
  * Drehung in der Ansicht: Beim Drehen passt die Ansicht ihren Inhalt (Etage bzw. gewählter Raum) für die neue Ausrichtung selbst maximal groß in die
- * nutzbare Fläche ein (_target); "Gesamt", Raumwahl und Größenänderung tun das ebenfalls. Der Editor verkleinert das gedrehte Bild wie bisher (rfit).
+ * nutzbare Fläche ein (_target); "Gesamt", Raumwahl und Größenänderung tun das ebenfalls. Der Editor passt Zoom und Lage ebenso für die Drehung an
+ * (centerView/centerViewOnFloor); ohne diese Methoden im Editor bleibt es beim nachträglichen Verkleinern (rfit).
  * API: Smarthome3D.editor / Smarthome3D.view -> isOn() set(bool) toggle() amount() angles() setAngles(yaw,pitch) resetAngles()
  *      rotate90() rotation() setRotation(grad)
  *      Live (Smart Device): SmartHomeLiveState.set("<Markise-ID>", { markise: 0..100 })
@@ -1084,6 +1085,65 @@
         RD.__t3d = true;
         const H = HOST.editor;
         H.redraw = () => { try { RD.render(); } catch (e) { console.warn('[3D]', e); } };
+        // editor-rot-fit: Drehung im Editor (↻ 90°). Statt das ganze Bild nachträglich zu verkleinern (rfit), passt der Editor Zoom und Lage des Raums
+        // (bzw. der Etage) für die gedrehte Ausrichtung selbst maximal groß in die nutzbare Fläche ein – mit denselben Rändern wie bei 0°
+        // (centerView / centerViewOnFloor). Die Drehung läuft um die Canvasmitte (siehe proj()); die Zielmitte wird deshalb zurückgedreht.
+        if (typeof RD.centerView === 'function' && typeof RD.centerViewOnFloor === 'function') {
+            H.refit = true;
+            const usable = () => {
+                const cv = RD.canvas, W = cv.width, Hh = cv.height, flo = RD.floorMode;
+                const ls = document.getElementById('editor-sidebar-left'), rs = document.getElementById('editor-sidebar');
+                const lw = ls ? ls.offsetWidth : 0, rw = rs ? rs.offsetWidth : 0;
+                const aw = Math.max(200, W - lw - rw - 120);
+                let ah, cy;
+                if (flo) { ah = Math.max(200, Hh - 48 - 140); cy = Hh / 2; }
+                else { ah = Math.max(200, Hh - 48 - 160); cy = Hh >= 48 + 160 + 200 ? 48 + 22 + ah / 2 : Hh / 2; }
+                return { W: W, H: Hh, aw: aw, ah: ah, cx: lw + (W - lw - rw) / 2, cy: cy, maxZ: flo ? 2 : 4 };
+            };
+            const boundsNow = () => {
+                const pts = [];
+                if (RD.floorMode && typeof RD._floorRoomIds === 'function' && typeof project !== 'undefined') {
+                    RD._floorRoomIds().forEach(rid => { const src = String(rid) === String(activeRoomId) ? RD.points : ((project.rooms[rid] && project.rooms[rid].points) || []); (src || []).forEach(p => { if (p && Number.isFinite(+p.x) && Number.isFinite(+p.y)) pts.push([+p.x, +p.y]); }); });
+                } else (RD.points || []).forEach(p => { if (p && Number.isFinite(+p.x) && Number.isFinite(+p.y)) pts.push([+p.x, +p.y]); });
+                if (!pts.length || (!RD.floorMode && pts.length < 3)) return null;
+                const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+                const b = { x0: Math.min.apply(null, xs), x1: Math.max.apply(null, xs), y0: Math.min.apply(null, ys), y1: Math.max.apply(null, ys) };
+                return (b.x1 > b.x0 && b.y1 > b.y0) ? b : null;
+            };
+            // Zielwerte für die Ausrichtung ang (Grad); keepZoom: nur neu zentrieren
+            const fitTarget = (ang, keepZoom) => {
+                if (!RD.canvas) return null;
+                const b = boundsNow(); if (!b) return null;
+                const u = usable(), ps = ang * DEG, cs = Math.cos(ps), sn = Math.sin(ps), swap = Math.abs(sn) > 0.5;
+                const bw = b.x1 - b.x0, bh = b.y1 - b.y0;
+                let z = keepZoom ? (RD.zoom || 1) : Math.min(u.aw / (swap ? bh : bw), u.ah / (swap ? bw : bh));
+                if (!Number.isFinite(z) || z <= 0) return null;
+                z = Math.max(0.2, Math.min(u.maxZ, z));
+                const du = u.cx - u.W / 2, dv = u.cy - u.H / 2;
+                const px = u.W / 2 + du * cs + dv * sn, py = u.H / 2 - du * sn + dv * cs;
+                return { zoom: z, offsetX: px / z - (b.x0 + b.x1) / 2, offsetY: py / z - (b.y0 + b.y1) / 2 };
+            };
+            const apply = t => { if (!t) return; RD.zoom = t.zoom; RD.offsetX = t.offsetX; RD.offsetY = t.offsetY; };
+            const settle = keepZoom => { const t = fitTarget(rotNorm(H), keepZoom); if (t) { apply(t); try { RD.render(); } catch (e) { /* ignore */ } } };
+            wrap(RD, 'centerViewOnFloor', o => function () { const r = o.apply(this, arguments); if (rotNorm(H) !== 0) settle(false); return r; });
+            wrap(RD, 'centerView', o => function () {
+                const before = this._fitKey, r = o.apply(this, arguments);
+                if (rotNorm(H) !== 0 && !this.floorMode) settle(this._fitKey === before);                      // neuer Raum: einpassen; derselbe Raum: Zoom behalten
+                return r;
+            });
+            let tw = 0;
+            H.onRotate = () => {
+                const t = fitTarget(H.rot, false); if (!t) return;
+                cancelAnimationFrame(tw);
+                const from = { zoom: RD.zoom, offsetX: RD.offsetX, offsetY: RD.offsetY }, t0 = performance.now(), dur = 380;
+                const step = now => {
+                    const p = Math.min(1, (now - t0) / dur), e = ease(p);
+                    RD.zoom = from.zoom + (t.zoom - from.zoom) * e; RD.offsetX = from.offsetX + (t.offsetX - from.offsetX) * e; RD.offsetY = from.offsetY + (t.offsetY - from.offsetY) * e;
+                    if (p < 1) tw = requestAnimationFrame(step); else apply(t);
+                };
+                tw = requestAnimationFrame(step);
+            };
+        }
         const FL = { on: false, rec: null };
 
         // Beim Zeichnen des Boden-Bildes entfallen: Fenster (werden in 3D gezeichnet), Fadenkreuz (wird am Boden neu gesetzt),
