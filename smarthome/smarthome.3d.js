@@ -124,6 +124,14 @@
         h.rotTween = requestAnimationFrame(step);
     }
     const rotNorm = h => ((h.rot % 360) + 360) % 360;
+    // Beschriftung des Drehknopfs: zeigt die AKTUELLE Ausrichtung (0°, 90°, 180°, 270°); ein Klick dreht um weitere 90°
+    function labelRot(btn, h) {
+        if (!btn) return;
+        const d = rotNorm(h), txt = '↻ ' + d + '°';
+        if (btn.textContent !== txt) btn.textContent = txt;
+        btn.title = 'Ausrichtung: ' + d + '° – klicken dreht um weitere 90°';
+        btn.setAttribute('aria-label', 'Ausrichtung ' + d + ' Grad, um 90 Grad weiterdrehen');
+    }
     const rotActive = h => { const r = ((h.rotA % 360) + 360) % 360; return r > 0.01 && r < 359.99; };
 
     function api(h) {
@@ -1331,8 +1339,8 @@
         let rb = document.getElementById('btnRot90');
         if (!rb) {                                                                   // Bildausrichtung: dreht das Bild in 90°-Schritten (2D und 3D)
             rb = document.createElement('button');
-            rb.id = 'btnRot90'; rb.type = 'button'; rb.className = 'canvas-tool'; rb.textContent = '↻ 90°';
-            rb.title = 'Ansicht um 90° drehen'; rb.setAttribute('aria-label', 'Ansicht um 90° drehen');
+            rb.id = 'btnRot90'; rb.type = 'button'; rb.className = 'canvas-tool'; rb.textContent = '↻ 0°';
+            rb.title = 'Ausrichtung: 0° – klicken dreht um weitere 90°';
             box.insertBefore(rb, b.nextSibling);
             rb.addEventListener('click', () => rotateTo(HOST.editor, HOST.editor.rot + 90));
         }
@@ -1340,6 +1348,7 @@
         HOST.editor.sync = () => {
             b.classList.toggle('active', HOST.editor.on); b.setAttribute('aria-pressed', HOST.editor.on ? 'true' : 'false');
             rb.classList.toggle('active', rotNorm(HOST.editor) !== 0);
+            labelRot(rb, HOST.editor);
             showCtrl(HOST.editor);
         };
         HOST.editor.sync();
@@ -1660,7 +1669,7 @@
             let rb = bar.querySelector('#shv-rot90');
             if (!rb) {                                                               // dreht das Bild in 90°-Schritten (2D und 3D), direkt rechts neben "3D"
                 rb = document.createElement('button');
-                rb.id = 'shv-rot90'; rb.type = 'button'; rb.textContent = '↻ 90°'; rb.title = 'Ansicht um 90° drehen'; rb.setAttribute('aria-label', 'Ansicht um 90° drehen');
+                rb.id = 'shv-rot90'; rb.type = 'button'; rb.textContent = '↻ 0°'; rb.title = 'Ausrichtung: 0° – klicken dreht um weitere 90°';
                 rb.addEventListener('click', () => rotateTo(HOST.view, HOST.view.rot + 90));
                 bar.insertBefore(rb, b.nextSibling);
             }
@@ -1669,6 +1678,7 @@
             b.classList.toggle('shv3d-on', HOST.view.on);
             b.setAttribute('aria-pressed', HOST.view.on ? 'true' : 'false');
             rb.classList.toggle('shv3d-on', rotNorm(HOST.view) !== 0);
+            labelRot(rb, HOST.view);
             showCtrl(HOST.view);
             ctrlKey = ''; layoutCtrl();
         };
@@ -1714,6 +1724,7 @@
             '#btn3D.canvas-tool,#btnRot90.canvas-tool{line-height:18px;background:linear-gradient(to bottom,rgba(60,0,0,.75),rgba(20,0,0,.85));border:1px solid rgba(255,0,0,.45);border-radius:6px;color:#e8e8e8;padding:10px 16px;font-size:14px;letter-spacing:.8px;font-family:"Consolas","Courier New",monospace;text-transform:uppercase;box-shadow:0 0 6px rgba(255,0,0,.35),inset 0 0 4px rgba(255,0,0,.25);transition:all .15s ease-out;cursor:pointer}',
             '#btn3D.canvas-tool:hover,#btnRot90.canvas-tool:hover{background:linear-gradient(to bottom,rgba(100,0,0,.85),rgba(40,0,0,.95));border-color:rgba(255,60,60,.65);box-shadow:0 0 10px rgba(255,0,0,.55),inset 0 0 6px rgba(255,255,255,.25);color:#fff}',
             '#btn3D.canvas-tool.active,#btnRot90.canvas-tool.active{background:linear-gradient(to bottom,rgba(140,0,0,.85),rgba(60,0,0,.95));border-color:rgba(255,80,80,.75);box-shadow:0 0 12px rgba(255,0,0,.75),inset 0 0 8px rgba(255,255,255,.35);color:#fff}',
+            '#btnRot90.canvas-tool,#shv-rot90{min-width:7.2em;text-align:center;font-variant-numeric:tabular-nums}',
             '#shv-3d.shv3d-on,#shv-rot90.shv3d-on{background:rgba(255,184,108,.38)!important;border-color:#FFB86C!important;color:#fff}',
             '.t3d-ctrl{display:none;align-items:center;gap:10px;color:#fff;font:12px "Segoe UI",Arial,sans-serif}.t3d-ctrl.t3d-on{display:flex}',
             '.t3d-ctrl label{display:flex;align-items:center;gap:6px}.t3d-ctrl input[type=range]{width:96px;accent-color:#ff5a5a}',
@@ -1772,7 +1783,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.2', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.3', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
