@@ -38,6 +38,8 @@
  *   Es ist eine eigene Ausrichtung: "Reset" setzt nur Drehen/Kippen der 3D-Regler zurück, nicht die 90°-Ausrichtung.
  *   Die Regler (Drehen/Kippen/Reset) stehen in der Ansicht LINKS von "Gesamt"/"3D", dadurch verschiebt sich "3D" beim Einblenden nie.
  *   Passen die Regler nicht mehr in die Zeile (Tablet, schmale Fenster), stehen sie in einer eigenen Zeile unter der Leiste.
+ * Drehung in der Ansicht: Beim Drehen passt die Ansicht ihren Inhalt (Etage bzw. gewählter Raum) für die neue Ausrichtung selbst maximal groß in die
+ * nutzbare Fläche ein (_target); "Gesamt", Raumwahl und Größenänderung tun das ebenfalls. Der Editor verkleinert das gedrehte Bild wie bisher (rfit).
  * API: Smarthome3D.editor / Smarthome3D.view -> isOn() set(bool) toggle() amount() angles() setAngles(yaw,pitch) resetAngles()
  *      rotate90() rotation() setRotation(grad)
  *      Live (Smart Device): SmartHomeLiveState.set("<Markise-ID>", { markise: 0..100 })
@@ -101,6 +103,7 @@
     // Bildausrichtung in 90°-Schritten (gilt in 2D UND 3D): h.rot = Ziel, h.rotA = aktueller (animierter) Winkel in Grad
     function rotateTo(h, target) {
         h.rot = target;
+        try { if (h.onRotate) h.onRotate(); } catch (err) { /* ignore */ }                // Ansicht: Inhalt für die neue Ausrichtung einpassen
         cancelAnimationFrame(h.rotTween);
         const a0 = h.rotA, t0 = performance.now(), dur = 380;
         const step = now => {
@@ -144,7 +147,7 @@
         const R = Math.hypot(W, H) / 2;
         const rr = ((rotA % 360) + 360) % 360, rotOn = rr > 0.01 && rr < 359.99;
         const rc = Math.abs(Math.cos(rotA * DEG)), rs = Math.abs(Math.sin(rotA * DEG));
-        const rfit = rotOn ? Math.min(W / (W * rc + H * rs), H / (W * rs + H * rc)) : 1;   // gedrehtes Bild: so verkleinern, dass das sichtbare Rechteck hineinpasst
+        const rfit = (rotOn && !(host && host.refit)) ? Math.min(W / (W * rc + H * rs), H / (W * rs + H * rc)) : 1;   // rot-fit: die Ansicht (host.refit) passt ihren Inhalt für die Drehung selbst ein   // gedrehtes Bild: so verkleinern, dass das sichtbare Rechteck hineinpasst
         return {
             amount: amount, scene: amount > 0, on: amount > 0 || rotOn, W: W, H: H, px: W / 2, py: H / 2, D: Math.max(400, CFG.perspective * R),
             m: (1 - (1 - CFG.fit) * amount) * rfit,
@@ -1441,6 +1444,33 @@
         V.__t3d = true;
         const H = HOST.view;
         H.redraw = () => { try { if (V.canvas && V.ctx) V.draw(); } catch (e) { console.warn('[3D]', e); } };
+        // Einpassung bei Drehung: Die Ansicht passt ihren Inhalt (Etage oder gewählten Raum) in die nutzbare Fläche ein (_target). Bei 90°/270° tauschen
+        // Breite und Höhe des Inhalts: Das Bild wird deshalb NICHT mehr nachträglich verkleinert (rfit), sondern der Inhalt wird für die gedrehte
+        // Lage maximal groß eingepasst. Die Kamera (k, x, y) liegt vor der Drehung; die Drehung läuft um die Canvasmitte (siehe proj()).
+        if (typeof V._target === 'function' && typeof V._viewport === 'function' && typeof V._boundsOf === 'function' && typeof V._fit === 'function') {
+            H.refit = true;
+            wrap(V, '_target', o => function () {
+                const t = o.apply(this, arguments);
+                try {
+                    const rot = rotNorm(H);
+                    if (!t || rot < 0.01 || rot > 359.99) return t;
+                    const vp = this._viewport(), m = this.model;
+                    if (!vp || !m || !this.canvas) return t;
+                    const room = this.activeRoom && m.byRoom && m.byRoom[this.activeRoom];
+                    const b = room && room.bounds ? room.bounds : this._boundsOf(this._floorRooms());
+                    if (!b) return t;
+                    const aw = Math.max(50, vp.w - vp.l - vp.r), ah = Math.max(50, vp.h - vp.t - vp.b);          // wie in _target()
+                    const bw = Math.max(1, b.maxX - b.minX), bh = Math.max(1, b.maxY - b.minY);
+                    const ps = rot * DEG, cs = Math.cos(ps), sn = Math.sin(ps), swap = Math.abs(sn) > 0.5;
+                    const k = clamp(Math.min(aw / ((swap ? bh : bw) * 1.12), ah / ((swap ? bw : bh) * 1.12)), 0.02, 4);
+                    const cx = this.canvas.clientWidth / 2, cy = this.canvas.clientHeight / 2;
+                    const u = vp.l + aw / 2 - cx, v = vp.t + ah / 2 - cy;                                         // Mitte der nutzbaren Fläche im Endbild
+                    const px = cx + u * cs + v * sn, py = cy - u * sn + v * cs;                                  // … zurückgedreht: Lage vor der Drehung
+                    return { k: k, x: px - ((b.minX + b.maxX) / 2) * k, y: py - ((b.minY + b.maxY) / 2) * k };
+                } catch (e) { return t; }
+            });
+            H.onRotate = () => { try { V._fit(true); } catch (e) { /* ignore */ } };
+        }
         const FL = { on: false, rec: null };
         wrap(V, '_drawWindow', o => function () { if (FL.on) return; return o.apply(this, arguments); });
         wrap(V, '_drawObject', o => function (c, S, k, obj, alpha, hl) {
