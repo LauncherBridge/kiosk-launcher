@@ -6013,7 +6013,19 @@ function openSmartHomePanel(tile) {
 // SO für deine aktuelle Einbindung
 {
   const shFrame = document.getElementById("smartHomeFrame");
-  if (shFrame && !shFrame.getAttribute("src")) shFrame.setAttribute("src", shFrame.dataset.src);
+  if (shFrame && !shFrame.getAttribute("src")) {
+    // Erstes Öffnen: Die SmartHome-Seite lädt und zeigt ihre Start-Ansicht beim Laden selbst.
+    shFrame.setAttribute("src", shFrame.dataset.src);
+  } else if (shFrame) {
+    // Erneutes Öffnen der Kachel: Start-Ansicht (im Editor festgelegt) wieder anzeigen.
+    try {
+      const w = shFrame.contentWindow;
+      if (w && w.SmartHomeStartView && typeof w.SmartHomeStartView.apply === "function") w.SmartHomeStartView.apply();
+      else if (w) w.postMessage({ type: "smarthome-startview-apply" }, "*");
+    } catch (err) {
+      try { shFrame.contentWindow.postMessage({ type: "smarthome-startview-apply" }, "*"); } catch (err2) { /* ignorieren */ }
+    }
+  }
 }
 
 
