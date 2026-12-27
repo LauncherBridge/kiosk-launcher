@@ -54,6 +54,10 @@
     // Konstanten & kleine Helfer
     // ------------------------------------------------------------------
     const LS_LAST = 'last_project';
+    const LS_VIEW_UI = 'smarthome.view.ui';                                                   // { <Projekt-ID>: { open: { <Etagen-ID>: true|false } } } – auf-/zugeklappte Etagen
+    // Rechte aus der Benutzerverwaltung (kiosk.users.js); ohne Verwaltung ist alles erlaubt
+    const inFrame = () => { try { return global.top !== global; } catch (e) { return true; } };
+    const userCan = (mod, key) => { const U = global.KioskUsers; return !U || typeof U.can !== 'function' || U.can(mod, key); };
     const LS_PREFIX = 'project_';
     const LS_STATE = 'smarthome_view_state_v1';
     const PPM = 40;                       // Editor: PIXELS_PER_METER
@@ -489,7 +493,7 @@
     // View
     // ------------------------------------------------------------------
     const View = {
-        version: '1.7',
+        version: '1.8',
 
         // öffentlicher Zustand
         activeFloor: null,
@@ -550,6 +554,7 @@
             if (this.activeRoom && !(m && m.byRoom[this.activeRoom] && m.byRoom[this.activeRoom].floorId === this.activeFloor)) {
                 this.activeRoom = null;
             }
+            this._enforceAcl();
             this._hideLegacyChrome();
             this._ensureRootFills();
             this._renderSidebar();
@@ -589,6 +594,7 @@
         setActiveFloor(id) {
             const m = this.model;
             if (!m || !m.floors.some(f => f.id === sid(id))) return;
+            if (!this._floorOk(id)) return;                                                     // eingeschränkte Seitenleiste
             this.activeFloor = sid(id);
             this.activeRoom = null;
             this.closePopup();
@@ -601,6 +607,7 @@
             const m = this.model;
             const r = m && m.byRoom[sid(id)];
             if (!r) return;
+            if (!this._roomOk(r.id)) return;                                                     // eingeschränkte Seitenleiste
             if (r.floorId !== this.activeFloor) { this.activeFloor = r.floorId; this._emit('floorChanged', { floorId: this.activeFloor }); }
             this.activeRoom = r.id;
             this.closePopup();
@@ -1307,7 +1314,24 @@
             if (!this._anim) this._fit(false); else this.draw();
         },
 
-        canOpenEditor() { return typeof this.onOpenEditor === 'function' || !!$('btnOpenEditor') || !!this.editorUrl; },
+        canOpenEditor() { return (typeof this.onOpenEditor === 'function' || !!$('btnOpenEditor') || !!this.editorUrl) && userCan('smarthome', 'editor'); },
+
+        // Rechte (Benutzerverwaltung kiosk.users.js): sichtbare Etagen/Räume bei eingeschränkter Seitenleiste
+        _acl() { const U = global.KioskUsers; return U && typeof U.allowFor === 'function' ? U.allowFor(this.projectId) : null; },
+        _roomOk(id) { const a = this._acl(); return !a || a.rooms.has(sid(id)); },
+        _floorOk(id) {
+            const a = this._acl(), m = this.model;
+            if (!a || a.empty) return true;
+            return a.floors.has(sid(id)) || (!!m && m.rooms.some(r => r.floorId === sid(id) && a.rooms.has(r.id)));
+        },
+        // nach Rechte-Änderung: Auswahl auf Erlaubtes zurückführen
+        _enforceAcl() {
+            const m = this.model; if (!m) return false;
+            let changed = false;
+            if (this.activeFloor && !this._floorOk(this.activeFloor)) { const f = m.floors.find(x => this._floorOk(x.id)); this.activeFloor = f ? f.id : this.activeFloor; this.activeRoom = null; changed = true; }
+            if (this.activeRoom && !this._roomOk(this.activeRoom)) { this.activeRoom = null; changed = true; }
+            return changed;
+        },
 
         // Editor öffnen: 1) eigener Hook, 2) Editor-Seite (Knopf #btnOpenEditor), 3) editorUrl (z. B. im Kiosk)
         openEditor() {
@@ -1332,6 +1356,23 @@
             }
         },
 
+        // Linke Seitenleiste – Aufbau und Gestaltung wie im Editor (Klassen floor-group/floor-header/room-entry aus smarthome.css):
+        // Pfeil klappt die Etage auf/zu (wird je Projekt gemerkt), Etagenname zeigt die ganze Etage, Raum wählt den Raum.
+        _uiState() {
+            try { const all = JSON.parse(global.localStorage.getItem(LS_VIEW_UI) || '{}'); return isObj(all) ? all : {}; } catch (e) { return {}; }
+        },
+        _floorOpen(fid) {
+            const st = this._uiState(), p = st[this.projectId], o = p && p.open;
+            if (o && Object.prototype.hasOwnProperty.call(o, fid)) return !!o[fid];
+            return fid === this.activeFloor;                                                    // Standard: die aktive Etage ist aufgeklappt
+        },
+        _setFloorOpen(fid, open) {
+            const st = this._uiState(); if (!isObj(st[this.projectId])) st[this.projectId] = {};
+            const p = st[this.projectId]; if (!isObj(p.open)) p.open = {};
+            p.open[fid] = !!open;
+            try { global.localStorage.setItem(LS_VIEW_UI, JSON.stringify(st)); } catch (e) { /* ignore */ }
+        },
+
         _renderSidebar() {
             const box = $('sh-floor-list');
             if (!box) return;
@@ -1340,7 +1381,7 @@
             const m = this.model;
             const projects = listProjects();
 
-            if (projects.length > 1) {
+            if (projects.length > 1 && userCan('smarthome', 'project')) {
                 const sel = make('select', 'shv-project');
                 sel.setAttribute('aria-label', 'Projekt wählen');
                 projects.forEach(p => {
@@ -1355,26 +1396,59 @@
                 });
                 box.appendChild(sel);
             } else {
-                box.appendChild(make('div', 'shv-title', m ? m.name : 'SmartHome'));
+                const ph = make('div', 'floor-header project-header'), pl = make('div', 'floor-left');
+                pl.appendChild(make('span', 'floor-name', m ? m.name : 'SmartHome'));
+                ph.appendChild(pl); box.appendChild(ph);
             }
 
-            if (!m) { box.appendChild(make('p', 'shv-note', 'Noch kein gespeichertes Editor-Projekt. Über „Editor öffnen“ ein Projekt anlegen.')); return; }
-            if (!m.floors.length) { box.appendChild(make('p', 'shv-note', 'Dieses Projekt hat noch keine Etagen.')); return; }
+            const list = make('div', 'shv-loc');
+            box.appendChild(list);
+            if (!m) { list.appendChild(make('p', 'shv-note', 'Noch kein gespeichertes Editor-Projekt. Über „Editor öffnen“ ein Projekt anlegen.')); return; }
+            if (!m.floors.length) { list.appendChild(make('p', 'shv-note', 'Dieses Projekt hat noch keine Etagen.')); return; }
 
-            m.floors.forEach(f => {
-                const b = make('button', 'sh-floor-item' + (f.id === this.activeFloor ? ' active' : ''), f.name);
-                b.type = 'button';
-                b.addEventListener('click', () => this.setActiveFloor(f.id));
-                box.appendChild(b);
-                if (f.id === this.activeFloor) {
-                    this._floorRooms().forEach(r => {
-                        const rb = make('button', 'sh-floor-item shv-room' + (r.id === this.activeRoom ? ' active' : ''), r.name);
-                        rb.type = 'button';
-                        rb.addEventListener('click', () => this.setRoom(r.id));
-                        box.appendChild(rb);
-                    });
-                }
+            const floors = m.floors.filter(f => this._floorOk(f.id));
+            if (!floors.length) { list.appendChild(make('p', 'shv-note', 'Für diesen Benutzer sind in diesem Projekt keine Etagen freigegeben.')); return; }
+            floors.forEach(f => {
+                const rooms = this._roomsOf(f.id).filter(r => this._roomOk(r.id));
+                const open = this._floorOpen(f.id);
+                const group = make('div', 'floor-group' + (open ? ' open' : ''));
+                group.dataset.floorId = f.id;
+                const head = make('div', 'floor-header' + (f.id === this.activeFloor ? ' active-floor' : ''));
+                const left = make('div', 'floor-left');
+                const arrow = make('span', 'floor-arrow');
+                arrow.title = 'Etage auf-/zuklappen'; arrow.setAttribute('role', 'button'); arrow.setAttribute('aria-label', 'Etage ' + f.name + (open ? ' zuklappen' : ' aufklappen'));
+                arrow.setAttribute('aria-expanded', open ? 'true' : 'false'); arrow.tabIndex = 0;
+                if (!rooms.length) arrow.style.visibility = 'hidden';
+                const name = make('span', 'floor-name', f.name);
+                name.title = 'Gesamte Etage anzeigen'; name.setAttribute('role', 'button'); name.tabIndex = 0;
+                left.appendChild(arrow); left.appendChild(name); head.appendChild(left);
+                const toggle = () => { this._setFloorOpen(f.id, !this._floorOpen(f.id)); this._renderSidebar(); };
+                const pick = () => {
+                    this._setFloorOpen(f.id, true);
+                    if (f.id === this.activeFloor && this.activeRoom) this.showFloor(); else this.setActiveFloor(f.id);
+                    this._renderSidebar();
+                };
+                head.addEventListener('click', ev => { if (ev.target.closest('.floor-arrow')) toggle(); else pick(); });
+                [arrow, name].forEach(el => el.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); if (el === arrow) toggle(); else pick(); } }));
+                const rl = make('div', 'room-list');
+                rooms.forEach(r => {
+                    const re = make('div', 'room-entry' + (r.id === this.activeRoom ? ' active-room' : ''));
+                    re.dataset.roomId = r.id; re.setAttribute('role', 'button'); re.tabIndex = 0;
+                    re.appendChild(make('span', 'room-name', r.name));
+                    re.addEventListener('click', () => this.setRoom(r.id));
+                    re.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); this.setRoom(r.id); } });
+                    rl.appendChild(re);
+                });
+                group.appendChild(head); group.appendChild(rl);
+                list.appendChild(group);
             });
+        },
+
+        // Räume einer Etage in der Reihenfolge der Etage (wie _floorRooms, aber für jede Etage)
+        _roomsOf(fid) {
+            const m = this.model; if (!m) return [];
+            const keep = this.activeFloor; this.activeFloor = fid;
+            try { return this._floorRooms(); } finally { this.activeFloor = keep; }
         },
 
         _renderToolbar() {
@@ -1385,11 +1459,21 @@
             const floor = m && m.floors.find(f => f.id === this.activeFloor);
             const room = m && this.activeRoom ? m.byRoom[this.activeRoom] : null;
 
+            // Pfad Projekt › Etage › Raum – Schrift und Trenner wie im Editor (#editor-breadcrumb, .breadcrumb-sep)
             const crumb = make('div', 'shv-crumb');
-            crumb.appendChild(make('span', '', m ? m.name : 'SmartHome'));
-            if (floor) { crumb.appendChild(make('i', '', '›')); crumb.appendChild(make('span', '', floor.name)); }
-            if (room) { crumb.appendChild(make('i', '', '›')); crumb.appendChild(make('strong', '', room.name)); }
+            crumb.appendChild(make('span', 'shv-crumb-proj', m ? m.name : 'SmartHome'));
+            if (floor) {
+                crumb.appendChild(make('span', 'breadcrumb-sep', '›'));
+                const fe = make('span', room ? 'clickable' : '', floor.name);
+                if (room) { fe.title = 'Gesamte Etage anzeigen'; fe.addEventListener('click', () => this.showFloor()); }
+                crumb.appendChild(fe);
+            }
+            if (room) { crumb.appendChild(make('span', 'breadcrumb-sep', '›')); crumb.appendChild(make('span', '', room.name)); }
             bar.appendChild(crumb);
+            bar.classList.toggle('shv-nocontrols', !userCan('smarthome', 'controls'));
+            // Anmeldeknopf: im Kiosk sitzt er im Fensterkopf, auf der eigenständigen Seite hier links vor dem Pfad
+            const U = global.KioskUsers;
+            if (U && typeof U.mountChip === 'function' && U.active() && !inFrame()) U.mountChip(bar, { inline: true, before: crumb, admin: { modules: ['smarthome'] } });
 
             const btn = (label, title, fn) => {
                 const b = make('button', '', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title);
@@ -1437,7 +1521,7 @@
             const near = {};
             room.doors.forEach(d => { const t = sid(d.item.connectsToRoom); if (t && m.byRoom[t]) near[t] = true; });
             m.rooms.forEach(r => { if (r.id !== room.id && r.doors.some(d => sid(d.item.connectsToRoom) === room.id)) near[r.id] = true; });
-            const ids = Object.keys(near);
+            const ids = Object.keys(near).filter(id => this._roomOk(id));
             if (ids.length) {
                 bar.appendChild(make('span', 'shv-near', 'Angrenzend:'));
                 ids.forEach(id => {
@@ -1503,6 +1587,7 @@
                 if (this._canSwitch(mk)) row('Zustand', this._isOn(mk) ? 'An' : 'Aus');
                 body.appendChild(make('p', 'shv-note', 'Vorschau-Modus: Es besteht noch keine Verbindung zur Hardware.'));
             } else if (this._popupTab === 'actions') {
+                if (!userCan('smarthome', 'devices')) { body.appendChild(make('p', 'shv-note', 'Geräte schalten ist für den aktuellen Benutzer nicht freigegeben. Bitte oben im Fensterkopf anmelden.')); return; }
                 if (!this._canSwitch(mk)) { body.appendChild(make('p', 'shv-note', 'Für diesen Typ sind noch keine Aktionen vorgesehen.')); return; }
                 const on = this._isOn(mk);
                 const b = make('button', 'shv-action', on ? 'Ausschalten' : 'Einschalten'); b.type = 'button';
@@ -1551,16 +1636,28 @@
             s.textContent = [
                 '#smarthome-root.shv-fixed{position:fixed;top:0;left:0;right:0;bottom:0;width:auto;height:auto;z-index:10}',
                 'body:not(.editor-mode) #editor-sidebar-left{display:none!important}',
-                '#sh-floor-list.shv-side{box-sizing:border-box;width:160px;padding:12px 8px;overflow-y:auto}',
-                '#sh-floor-list .shv-title{color:#fff;font-weight:700;font-size:15px;margin:2px 6px 12px;overflow-wrap:anywhere}',
-                '#sh-floor-list .shv-project{width:100%;box-sizing:border-box;margin:0 0 12px;padding:7px;background:#24211F;color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:6px;font:inherit}',
-                '#sh-floor-list .sh-floor-item{width:100%;box-sizing:border-box;border:0;background:transparent;text-align:left;font-family:inherit}',
-                '#sh-floor-list .sh-floor-item.shv-room{padding-left:26px;font-size:13px;font-weight:400;color:#C8C8C8}',
-                '#sh-floor-list .sh-floor-item.shv-room.active{color:#fff}',
+                /* Linke Seitenleiste wie im Editor (#editor-sidebar-left / #editor-location-list); Etagen und Räume nutzen dessen Klassen */
+                '#sh-floor-list.shv-side{box-sizing:border-box;width:calc(var(--sidebar-left-width,220px) + 24px);padding:12px;overflow-y:auto;background:rgba(0,0,0,.35);border-right:1px solid rgba(255,255,255,.08);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);font-family:"Consolas","Courier New",monospace}',
+                '#sh-floor-list .shv-loc{color:#fff;padding:10px;font-size:15px}',
+                '#sh-floor-list .project-header{margin-top:0;cursor:default}',
+                '#sh-floor-list .floor-header{user-select:none;min-height:52px;box-sizing:border-box}',                                      /* Höhe wie im Editor (dort mit ⋮-Menü) */
+                '#sh-floor-list .floor-arrow{cursor:pointer;width:16px;text-align:center}',
+                '#sh-floor-list .floor-name{cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+                '#sh-floor-list .floor-left{min-width:0}',
+                '#sh-floor-list .floor-arrow:focus-visible,#sh-floor-list .floor-name:focus-visible,#sh-floor-list .room-entry:focus-visible{outline:2px solid rgba(255,120,120,.8);outline-offset:2px}',
+                '#sh-floor-list select.shv-project{width:100%;box-sizing:border-box;margin:0;padding:10px;background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:6px;font:bold 15px "Consolas","Courier New",monospace;cursor:pointer}',
+                '#sh-floor-list select.shv-project option{background:#1c1c1c;color:#fff}',
+                '#smarthome-root #hlp-viewdock{padding:0 12px}#smarthome-root.shv-narrow #hlp-viewdock{padding:0 8px}',                      /* Hilfe-Knopf bündig mit den Etagen */
                 '#sh-floor-list .shv-note,#sh-popup-body .shv-note{color:#C8C8C8;font-size:13px;line-height:1.4;margin:10px 6px}',
                 '#shv-toolbar{position:absolute;z-index:35;top:10px;left:var(--shv-left,176px);right:12px;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;min-height:38px;box-sizing:border-box;padding:4px 10px;border-radius:10px;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);color:#fff;font-family:"Segoe UI",Roboto,Arial,sans-serif;font-size:14px}',
-                '#shv-toolbar .shv-crumb{margin-right:auto;flex:1 1 90px;display:flex;gap:7px;align-items:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}',
-                '#shv-toolbar .shv-crumb i{font-style:normal;opacity:.6}',
+                /* Pfad wie #editor-breadcrumb in der Editor-Titelleiste */
+                '#shv-toolbar .shv-crumb{margin-right:auto;flex:1 1 90px;display:flex;gap:6px;align-items:center;overflow:hidden;white-space:nowrap;min-width:0;font-family:"Consolas","Courier New",monospace;font-size:18px;color:#fff}',
+                '#shv-toolbar .shv-crumb > span{overflow:hidden;text-overflow:ellipsis}',
+                '#shv-toolbar .shv-crumb .breadcrumb-sep{opacity:.5;margin:0 4px;flex:none}',
+                '#shv-toolbar .shv-crumb .clickable{cursor:pointer;transition:opacity .15s ease}',
+                '#shv-toolbar .shv-crumb .clickable:hover{opacity:.7}',
+                /* Recht "Knöpfe und Regler": ohne Recht bleiben nur Pfad, Anmeldung und "Editor öffnen" */
+                '#shv-toolbar.shv-nocontrols > button:not(.shv-editor):not(.ku-chip),#shv-toolbar.shv-nocontrols #shv-3d-ctrl,#shv-toolbar.shv-nocontrols .t3d-ctrl{display:none!important}',
                 '#shv-toolbar button,#shv-bottom button{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.12);color:#fff;border-radius:7px;padding:6px 11px;cursor:pointer;font:inherit;min-height:32px}',
                 '#shv-toolbar button:hover,#shv-bottom button:hover{background:rgba(255,255,255,.25)}',
                 '#shv-bottom{position:absolute;z-index:35;left:var(--shv-left,176px);right:12px;bottom:12px;display:none;gap:8px;align-items:center;flex-wrap:wrap;box-sizing:border-box;padding:6px 12px;border-radius:10px;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);color:#fff;font-family:"Segoe UI",Roboto,Arial,sans-serif;font-size:13px}',
@@ -1578,12 +1675,24 @@
                 '#shv-toolbar button.shv-editor:hover{background:rgba(39,174,96,.42)}',
                 '#shv-toolbar,#shv-bottom,#sh-floor-list{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation}',
                 '#smarthome-root.shv-narrow #shv-toolbar,#smarthome-root.shv-narrow #shv-bottom{right:8px}',
-                '#smarthome-root.shv-narrow #sh-floor-list.shv-side{width:120px}',
-                '@media(pointer:coarse){#shv-toolbar button,#shv-bottom button{min-height:44px;min-width:44px;padding:8px 14px}#sh-floor-list .sh-floor-item{min-height:44px;padding-top:10px;padding-bottom:10px}#sh-floor-list .shv-project{min-height:44px}}'
+                '#smarthome-root.shv-narrow #sh-floor-list.shv-side{width:170px;padding:8px}',
+                '#smarthome-root.shv-narrow #sh-floor-list .shv-loc{padding:6px 4px;font-size:14px}',
+                '#smarthome-root.shv-narrow #shv-toolbar .shv-crumb{font-size:15px}',
+                '@media(pointer:coarse){#shv-toolbar button,#shv-bottom button{min-height:44px;min-width:44px;padding:8px 14px}#sh-floor-list .room-entry,#sh-floor-list .floor-header{min-height:44px}#sh-floor-list .shv-project{min-height:44px}#sh-floor-list .floor-arrow{width:28px;padding:8px 0}}'
             ].join('\n');
             document.head.appendChild(s);
         }
     };
+
+    // An-/Abmeldung oder geänderte Rechte (kiosk.users.js): Seitenleiste, Knöpfe und Gerätefenster sofort anpassen
+    document.addEventListener('kioskusers:change', () => {
+        if (!View.root || !View.root.isConnected) return;
+        try {
+            if (View._enforceAcl()) { View.refresh(); return; }
+            View._renderSidebar(); View._renderToolbar(); View._renderBottom();
+            if (View._popupMarker) View._renderPopup();
+        } catch (e) { console.warn('[SmartHomeView] Rechte', e); }
+    });
 
     global.SmartHomeView = View;
 })(window);
