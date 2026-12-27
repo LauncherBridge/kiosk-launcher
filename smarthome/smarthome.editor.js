@@ -9894,42 +9894,57 @@ Object.assign(RoomDesigner, {
         return set;
     },
 
-    // Hintergrund-Räume (alle anderen Räume der Etage) mit den normalen Zeichenfunktionen zeichnen
+    // Hintergrund-Räume (alle anderen Räume der Etage) mit den normalen Zeichenfunktionen zeichnen.
+    // EBENENWEISE über alle Hintergrund-Räume: erst alle Böden, dann alle Wände, Fenster, Türen und Objekte.
+    // So liegen Türen und Schwellen immer über sämtlichen Wänden. Zeichnete man Raum für Raum, deckte die halbtransparente
+    // Wand eines später gezeichneten Nachbarraums die Schwelle einer verschmolzenen Tür (z. B. Durchgang) fast vollständig zu:
+    // sichtbar ist von einer verbundenen Tür nur die Hälfte des Primärraums (der in der Etage zuerst steht), und der wird zuerst gezeichnet.
     drawFloorContext() {
         if (!this.floorMode || !this.ctx) return;
         this._ensureFloorCache();
         const ctx = this.ctx;
+        const z = this.zoom || 1;
         const moving = new Set(((this.draggingRoom ? this.draggingRoom.cluster : this._hoverCluster) || []).map(String));
+        const rooms = [];
         for (const rid of this._floorRoomIds()) {
             const snap = this._floorCache[rid];
-            if (!snap) continue;
-            const saved = this._swapIn(snap);
-            this._drawRoomId = String(rid);
-            ctx.save();
-            ctx.globalAlpha = 0.55;
-            try {
-                this.drawFloor();
-                this.drawWalls();
-                this.drawWindows();
-                this.drawDoors();
-                this.drawRoomObjects(true);
-                // Räume, die mit dem berührten/gezogenen Anker mitwandern, hervorheben
-                if (moving.has(String(rid)) && this.points.length >= 3) {
-                    ctx.globalAlpha = 1;
-                    ctx.setLineDash([8 / (this.zoom || 1), 5 / (this.zoom || 1)]);
-                    ctx.strokeStyle = "#66aaff";
-                    ctx.lineWidth = 3 / (this.zoom || 1);
-                    ctx.beginPath();
-                    this.points.forEach((p, i) => { if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); });
-                    ctx.closePath();
-                    ctx.stroke();
+            if (snap) rooms.push({ rid: String(rid), snap: snap });
+        }
+        // Ruft fn für jeden Hintergrund-Raum mit dessen Daten auf (Daten tauschen, Raum merken, halbtransparent zeichnen)
+        const each = fn => {
+            for (const r of rooms) {
+                const saved = this._swapIn(r.snap);
+                this._drawRoomId = r.rid;
+                ctx.save();
+                ctx.globalAlpha = 0.55;
+                try {
+                    fn(r);
+                } catch (err) {
+                    console.warn("[Etagenansicht] Zeichnen fehlgeschlagen:", r.rid, err);
+                } finally {
+                    ctx.restore();
+                    this._swapOut(saved);
                 }
-            } catch (err) {
-                console.warn("[Etagenansicht] Zeichnen fehlgeschlagen:", rid, err);
-            } finally {
-                ctx.restore();
-                this._swapOut(saved);
             }
+        };
+        each(() => this.drawFloor());
+        each(() => this.drawWalls());
+        each(() => this.drawWindows());
+        each(() => this.drawDoors());
+        each(() => this.drawRoomObjects(true));
+        // Räume, die mit dem berührten/gezogenen Anker mitwandern, hervorheben (zuoberst)
+        if (moving.size) {
+            each(r => {
+                if (!moving.has(r.rid) || this.points.length < 3) return;
+                ctx.globalAlpha = 1;
+                ctx.setLineDash([8 / z, 5 / z]);
+                ctx.strokeStyle = "#66aaff";
+                ctx.lineWidth = 3 / z;
+                ctx.beginPath();
+                this.points.forEach((p, i) => { if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); });
+                ctx.closePath();
+                ctx.stroke();
+            });
         }
         this._drawRoomId = String(activeRoomId);
     },
