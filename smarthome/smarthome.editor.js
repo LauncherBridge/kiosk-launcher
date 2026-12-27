@@ -2276,10 +2276,21 @@ centerView() {
         if (!this._keepFloorView) this.centerViewOnFloor();
         return;
     }
+    // Einpassen: Beim ersten Anzeigen eines Raums (Raumwechsel, Editor öffnen) wird der Zoom so gesetzt, dass der Raum die
+    // nutzbare Fläche maximal ausfüllt (gleiche Ränder wie centerViewOnFloor). Bleibt der Raum derselbe (z. B. Rückgängig,
+    // Neuladen nach Änderungen), bleibt der vom Benutzer gewählte Zoom erhalten.
+    const fitKey = String(project?.meta?.id ?? "") + "|" + String(activeRoomId ?? "");
+    const needFit = this._fitKey !== fitKey;
+    this._fitKey = fitKey;
+
     if (!this.points || this.points.length === 0) return;
 
     const canvas = this.canvas;
     if (!canvas) return;
+
+    // Nutzbare Höhe: unter der Kopfleiste (48 px + Rand) und über der unteren Werkzeugleiste (GRID / 3D / 90°)
+    const fitTop = 48 + 22;
+    const fitH = Math.max(200, canvas.height - 48 - 160);
 
     // Raum-Mitte
     const xs = this.points.map(p => p.x);
@@ -2295,7 +2306,7 @@ centerView() {
 
     // Canvas-Mitte im Welt-Raum
     const canvasCenterX = canvas.width / 2;
-    const canvasCenterY = canvas.height / 2;
+    const canvasCenterY = canvas.height >= 48 + 160 + 200 ? fitTop + fitH / 2 : canvas.height / 2;   // Mitte der nutzbaren Fläche
 
     // Sidebar-Breiten
     const leftSidebar  = document.getElementById("editor-sidebar-left");
@@ -2303,6 +2314,12 @@ centerView() {
 
     const leftWidth  = leftSidebar  ? leftSidebar.offsetWidth  : 0;
     const rightWidth = rightSidebar ? rightSidebar.offsetWidth : 0;
+
+    if (needFit && this.points.length >= 3 && maxX > minX && maxY > minY) {
+        const availW = Math.max(200, canvas.width - leftWidth - rightWidth - 120);
+        const z = Math.min(availW / (maxX - minX), fitH / (maxY - minY));
+        if (Number.isFinite(z) && z > 0) this.zoom = Math.max(0.2, Math.min(4.0, z));
+    }
 
     // Dynamische Korrektur: Differenz der Sidebars halbieren
     const correctionWorld = (rightWidth - leftWidth) / 2 / this.zoom;
@@ -8988,6 +9005,71 @@ function normalizeProjectIds() {
 
 
 
+// ------------------------------------------------------------
+// Auswahl der SmartHome-Ansicht → Editor
+// Liest Projekt, Etage und Einzelraum aus SmartHomeView. Die Ansicht arbeitet mit den gespeicherten Projektdaten des
+// Editors; Räume werden daher über ihre Projekt-ID zugeordnet (Fallback: Raumname innerhalb der Etage).
+// ------------------------------------------------------------
+function readViewSelectionForEditor() {
+    const V = window.SmartHomeView;
+    if (!V) return null;
+    const str = v => (v === null || v === undefined || v === "") ? null : String(typeof v === "object" ? (v.id ?? "") : v) || null;
+    const sel = { projectId: str(V.projectId), roomId: str(V.activeRoom), roomName: null, floorId: null, floorRoomIds: [] };
+    for (const c of [V.activeFloor, V.activeFloorId, V.floorId, V.currentFloor]) {
+        const f = str(c);
+        if (f) { sel.floorId = f; break; }
+    }
+    try {
+        const rooms = typeof V._floorRooms === "function" ? (V._floorRooms() || []) : [];
+        sel.floorRoomIds = rooms.map(r => r && r.id).filter(id => id !== null && id !== undefined).map(String);
+        if (sel.roomId) {
+            const r = rooms.find(x => x && String(x.id) === sel.roomId) || (V.model && V.model.byRoom && V.model.byRoom[sel.roomId]);
+            if (r && r.name) sel.roomName = String(r.name);
+        }
+    } catch (err) { console.warn("[Editor öffnen] Auswahl der Ansicht", err); }
+    return sel;
+}
+
+function applyViewSelectionToEditor(sel) {
+    if (!sel || !project || !project.rooms || !project.floors) return null;
+    const findKey = (obj, id) => id == null ? null : (Object.keys(obj).find(k => String(k) === String(id) || String(obj[k]?.id) === String(id)) ?? null);
+
+    // Etage der Ansicht (direkt oder über die dort gezeigten Räume)
+    let floorKey = findKey(project.floors, sel.floorId);
+    if (floorKey == null) {
+        for (const rid of sel.floorRoomIds) {
+            const rk = findKey(project.rooms, rid);
+            const fk = rk != null ? findKey(project.floors, project.rooms[rk].floorId) : null;
+            if (fk != null) { floorKey = fk; break; }
+        }
+    }
+
+    // Einzelraum der Ansicht
+    let roomKey = findKey(project.rooms, sel.roomId);
+    if (roomKey == null && sel.roomName) {
+        roomKey = Object.keys(project.rooms).find(k => {
+            const r = project.rooms[k];
+            return r && r.name === sel.roomName && (floorKey == null || String(r.floorId) === String(project.floors[floorKey]?.id ?? floorKey));
+        }) ?? null;
+    }
+
+    if (roomKey != null) {
+        activeRoomId = roomKey;
+        activeFloorId = project.rooms[roomKey].floorId;
+        return { mode: "room", roomId: roomKey, floorId: activeFloorId };
+    }
+    if (floorKey != null) {
+        const floor = project.floors[floorKey];
+        activeFloorId = floor?.id ?? floorKey;
+        const rooms = Array.isArray(floor?.rooms) ? floor.rooms.filter(r => project.rooms[r]) : [];
+        activeRoomId = rooms.length ? rooms[0] : null;
+        return { mode: "floor", floorId: activeFloorId };
+    }
+    return null;
+}
+
+
+
 window.addEventListener("DOMContentLoaded", () => {
     const openBtn = document.getElementById("btnOpenEditor");
     if (!openBtn) return;
@@ -9018,6 +9100,9 @@ window.addEventListener("DOMContentLoaded", () => {
         const sidebar = document.getElementById("editor-sidebar");
         if (sidebar) sidebar.style.display = "flex";
 
+        // ⭐ Auswahl der SmartHome-Ansicht merken (Projekt, Etage, Raum), bevor der Editor etwas verändert
+        const viewSel = readViewSelectionForEditor();
+
         // ⭐ Editor initialisieren
         RoomDesigner.init();
 
@@ -9026,11 +9111,15 @@ window.addEventListener("DOMContentLoaded", () => {
         let loaded = false;
 
         if (projects.length > 0) {
+            // Zuerst das Projekt, das die Ansicht gerade zeigt
+            if (viewSel && viewSel.projectId && localStorage.getItem("project_" + viewSel.projectId) && loadProject(viewSel.projectId)) {
+                loaded = true;
+            }
             // Versuche last_project zu laden
             const last = localStorage.getItem("last_project");
-            if (last && loadProject(last)) {
+            if (!loaded && last && loadProject(last)) {
                 loaded = true;
-            } else {
+            } else if (!loaded) {
                 // Fallback: erstes Projekt laden
                 if (loadProject(projects[0])) {
                     loaded = true;
@@ -9045,8 +9134,19 @@ window.addEventListener("DOMContentLoaded", () => {
             loadProject(project.meta.id);
         }
 
+        // ⭐ Auswahl der Ansicht übernehmen: Einzelraum → Raum, sonst die gezeigte Etage als Etagenansicht
+        const selTarget = applyViewSelectionToEditor(viewSel);
+        if (selTarget && selTarget.mode === "room" && RoomDesigner.floorMode && typeof RoomDesigner.exitFloorView === "function") {
+            RoomDesigner.exitFloorView({ silent: true });
+        }
+        RoomDesigner._fitKey = null;   // beim Öffnen immer maximal einpassen
+
         // ⭐ Jetzt erst importieren (vorher wäre project leer!)
         importToEditor();
+
+        if (selTarget && selTarget.mode === "floor" && typeof RoomDesigner.enterFloorView === "function") {
+            RoomDesigner.enterFloorView(selTarget.floorId);
+        }
 
         // ⭐ Titel aktualisieren
         updateEditorTitle();
