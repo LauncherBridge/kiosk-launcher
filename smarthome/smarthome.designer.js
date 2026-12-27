@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.0)
+ * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.1)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.3d.js und smarthome.help.js:
  *     <script src="smarthome.designer.js"></script>
@@ -24,13 +24,17 @@
  *   window   closedColor, openColor, lineScale
  *   objekte  color, alpha, outlineColor
  *
+ * Etagenansicht: Der Editor zeichnet mehrere Räume nacheinander. Die Stile werden deshalb JE GEZEICHNETEM RAUM aufgelöst (nicht für den
+ *   aktiven Raum allein): Die Darstellung hängt nie davon ab, welcher Raum gerade ausgewählt ist.
+ * Bedienung: "Gilt für" (Dieses · Nur diese Art · Alle der Kategorie) und "Wo?" (Raum · Etage · Projekt). Wirkt es nur auf ein einzelnes Element,
+ *   ist "Wo?" ausgegraut. Abweichende Anpassungen darunter lassen sich gezielt ersetzen ("durchsetzen").
  * API: SmartHomeDesigner.open()/close()/toggle()/isOpen()/version · SmartHomeStyle.resolve(…) · SmartHomeDesigner.export()/import()
  * ========================================================================== */
 (function (global) {
     'use strict';
     if (global.SmartHomeDesigner) return;
 
-    const VERSION = '1.0';
+    const VERSION = '1.1';
     const doc = global.document;
     const $ = id => doc.getElementById(id);
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -188,6 +192,8 @@
     let REV = 1;
     const ANY = { p: null, rev: 0, v: false };
     const touch = () => { REV++; ANY.p = null; };
+    // Die Etagenansicht hält Kopien der anderen Räume; nach Änderungen an Daten außerhalb des aktiven Raums muss sie neu aufgebaut werden
+    const dirtyFloor = () => { const RD = getRD(); if (RD) RD._floorCacheDirty = true; };
 
     function bagsAt(root, kind, type) {
         const out = [], d = root && root.defaults;
@@ -462,26 +468,63 @@
     // ==================================================================
     // EDITOR (2D und 3D)
     // ==================================================================
-    function editorState(RD) {
+    // Zustand EINES Zeichendurchgangs (render). In der Etagenansicht zeichnet der Editor mehrere Räume nacheinander: drawFloorContext
+    // tauscht die Daten je Raum aus und setzt _drawRoomId. Darum werden Stile JE GEZEICHNETEM RAUM aufgelöst – nie für den aktiven Raum allein.
+    // (Sonst würde sich der Stil eines Raums beim Raumwechsel auf die ganze Etage legen.)
+    let PASS = null;
+    function newPass(RD) {
         const proj = getProject();
         if (!proj || !proj.rooms || !RD) return null;
-        const loc = locOf(proj), room = proj.rooms[loc.roomId];
-        const els = [].concat(RD.doors || [], RD.windows || [], RD.furniture || [], RD.devices || [], RD.smartContainers || [], RD.garden || []);
         let any = anyStyle(proj);
-        if (!any) any = els.some(e => isObj(e) && isObj(e.style) && keysOf(e.style).length);
-        if (!any) return null;
-        const st = { proj: proj, loc: loc, room: room, scene: sceneOf(proj) };
-        if (room && room.style && room.style.walls && RD.walls && room.style.wn !== RD.walls.length) { try { normalizeWalls(room, RD.walls); } catch (e) { /* ignore */ } }
-        const wb = room ? wallItems(room, RD.walls) : null, wc = {};
+        if (!any) { const els = [].concat(RD.doors || [], RD.windows || [], RD.furniture || [], RD.devices || [], RD.smartContainers || [], RD.garden || []); any = els.some(e => isObj(e) && isObj(e.style) && keysOf(e.style).length); }
+        return { proj: proj, any: any, scene: sceneOf(proj), cache: {} };
+    }
+    const activeRid = () => String(safe(() => activeRoomId, '') || '');
+    function roomState(RD) {
+        const P = PASS;
+        if (!P || !P.any) return null;
+        const rid = String(RD._drawRoomId || activeRid());
+        if (Object.prototype.hasOwnProperty.call(P.cache, rid)) return P.cache[rid];
+        const proj = P.proj, room = proj.rooms[rid];
+        if (!room) return (P.cache[rid] = null);
+        const loc = { roomId: rid, floorId: room.floorId }, st = { proj: proj, loc: loc, room: room, rid: rid, scene: P.scene }, walls = RD.walls;
+        if (rid === activeRid() && room.style && room.style.walls && walls && room.style.wn !== walls.length) { try { normalizeWalls(room, walls); } catch (e) { /* ignore */ } }
+        const wb = wallItems(room, walls), wc = {};
         st.floor = resolve(proj, loc, 'floor', null, null).props;
         st.floorOn = !isDefaultProps('floor', null, st.floor);
-        st.wallProps = i => { const key = i; if (wc[key]) return wc[key]; return (wc[key] = resolve(proj, loc, 'wall', null, i >= 0 && wb ? wb[i] : null).props); };
+        st.wallProps = i => { if (wc[i]) return wc[i]; return (wc[i] = resolve(proj, loc, 'wall', null, i >= 0 && wb ? wb[i] : null).props); };
         st.wallOn = !isDefaultProps('wall', null, st.wallProps(-1)) || !!(wb && keysOf(wb).length);
         st.winProps = w => resolve(proj, loc, 'window', w.type, w.style).props;
         st.winOn = (RD.windows || []).some(w => !isDefaultProps('window', w.type, st.winProps(w)));
         st.objProps = (kind, el) => resolve(proj, loc, kind, el.type, el.style).props;
         st.objOn = OBJ_KINDS.some(k => (RD[LIST_OF[k]] || []).some(el => !isDefaultProps(k, el.type, st.objProps(k, el))));
-        return st;
+        return (P.cache[rid] = st);
+    }
+
+    // Überlagerungen (nur während des Zeichnens, danach werden die Originaldaten wiederhergestellt)
+    function overlayDoors(list, proj, loc, undo) {
+        (list || []).forEach(d => {
+            if (!isObj(d)) return;
+            const p = resolve(proj, loc, 'door', d.type, d.style).props;
+            if (isDefaultProps('door', d.type, p)) return;                      // kein Stil: das eigene Design der Tür bleibt unberührt
+            const bak = d.design; d.design = unflatDoor(p, bak); undo.push(() => { d.design = bak; });
+        });
+    }
+    function overlayColors(lists, proj, loc, undo) {
+        OBJ_KINDS.forEach(k => (lists[k] || []).forEach(el => {
+            if (!isObj(el)) return;
+            const p = resolve(proj, loc, k, el.type, el.style).props;
+            if (p.color) { const bak = el.color; el.color = p.color; undo.push(() => { el.color = bak; }); }
+        }));
+    }
+    const entriesOf = (arr, table) => (Array.isArray(arr) ? arr : []).map(e => (typeof e === 'string' || typeof e === 'number') ? (table && table[e]) : e).filter(isObj);
+    const threeOn = () => !!safe(() => global.Smarthome3D && global.Smarthome3D.editor.amount() > 0, false);
+    // 3D-Wandfarbe: in der Etagenansicht gilt EIN Wert für die ganze Etage (Projekt + Etage), im Einzelraum der Wert dieses Raums.
+    // So hängt die Darstellung nie davon ab, welcher Raum gerade ausgewählt ist.
+    function wall3dProps(RD, proj) {
+        if (RD.floorMode) return resolve(proj, { roomId: null, floorId: safe(() => activeFloorId, null) }, 'wall', null, null).props;
+        const aid = activeRid(), room = proj.rooms[aid];
+        return resolve(proj, { roomId: aid, floorId: room ? room.floorId : null }, 'wall', null, null).props;
     }
 
     let DEPTH = 0;
@@ -490,10 +533,10 @@
         if (!RD || typeof RD.render !== 'function') return false;
         if (!RD.__dsHooks) {
             RD.__dsHooks = true;
-            const oFloor = RD.drawFloor, oWalls = RD.drawWalls, oWin = RD.drawWindows, oObj = RD.drawRoomObjects, oPoly = RD.drawPolygon;
+            const oFloor = RD.drawFloor, oWalls = RD.drawWalls, oWin = RD.drawWindows, oObj = RD.drawRoomObjects, oPoly = RD.drawPolygon, oDoors = RD.drawDoors;
 
             if (typeof oFloor === 'function') RD.drawFloor = function () {
-                const st = this.__ds;
+                const st = roomState(this);
                 if (!st || !st.floorOn || !this.points || this.points.length < 3) return oFloor.apply(this, arguments);
                 const ctx = this.ctx, p = st.floor, pts = this.points;
                 const path = () => { ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y); if (this.isClosed) ctx.closePath(); };
@@ -505,17 +548,17 @@
             };
 
             if (typeof oWalls === 'function') RD.drawWalls = function () {
-                const st = this.__ds;
+                const st = roomState(this);
                 if (!st || !st.wallOn) return oWalls.apply(this, arguments);
                 const ctx = this.ctx;
                 let segs = null;
-                try { segs = capture(ctx, () => oWalls.call(this)); } catch (e) { note('Wände', e.message); return oWalls.apply(this, arguments); }
+                try { segs = capture(ctx, () => oWalls.apply(this, arguments)); } catch (e) { note('Wände', e.message); return oWalls.apply(this, arguments); }
                 segs.forEach(sg => strokeSeg(ctx, sg.a, sg.b, st.wallProps(matchWall(this.walls, sg)), 1));
             };
 
             // Der Raum-Umriss (dünne Linie unter den Wänden) folgt der Wandfarbe; bei gestrichelten/gepunkteten, sehr dünnen oder transparenten Wänden entfällt er
             if (typeof oPoly === 'function') RD.drawPolygon = function () {
-                const st = this.__ds;
+                const st = roomState(this);
                 if (!st || !st.wallOn) return oPoly.apply(this, arguments);
                 const ctx = this.ctx, p = st.wallProps(-1);
                 if (p.dash !== 'solid' || p.width <= 2 || p.alpha < 100) {
@@ -526,47 +569,58 @@
                 try { return oPoly.apply(this, arguments); } finally { un(); }
             };
 
+            // Türen: das Design jeder Tür wird für den GERADE gezeichneten Raum aufgelöst
+            if (typeof oDoors === 'function') RD.drawDoors = function () {
+                const st = roomState(this);
+                if (!st) return oDoors.apply(this, arguments);
+                const undo = [];
+                try { overlayDoors(this.doors, st.proj, st.loc, undo); return oDoors.apply(this, arguments); } finally { undo.forEach(f => f()); }
+            };
+
             if (typeof oWin === 'function') RD.drawWindows = function () {
-                const st = this.__ds;
+                const st = roomState(this);
                 if (!st || !st.winOn) return oWin.apply(this, arguments);
-                const ctx = this.ctx, all = this.windows || [], hit = global.hit;
+                const ctx = this.ctx, all = this.windows || [], hit = global.hit, args = arguments;
                 try {
                     all.forEach((w, i) => {
                         const p = st.winProps(w);
                         this.windows = [w];
                         global.hit = (hit && hit.type === 'window') ? (hit.index === i ? Object.assign({}, hit, { index: 0 }) : { type: 'none' }) : hit;
                         const un = intercept(ctx, { stroke: v => mapWinColor(v, p), fill: v => mapWinColor(v, p), shadow: v => mapWinColor(v, p), width: v => v * p.lineScale / 100 });
-                        try { oWin.call(this); } finally { un(); }
+                        try { oWin.apply(this, args); } finally { un(); }
                     });
                 } finally { this.windows = all; global.hit = hit; }
             };
 
+            // Möbel, Geräte, Smart-Container, Garten (Parameter "noSelection" der Etagenansicht wird durchgereicht)
             if (typeof oObj === 'function') RD.drawRoomObjects = function () {
-                const st = this.__ds;
+                const st = roomState(this);
                 if (!st || !st.objOn) return oObj.apply(this, arguments);
-                const self = this, ctx = this.ctx, hit = global.hit;
+                const self = this, ctx = this.ctx, hit = global.hit, args = arguments, noSel = !!args[0];
                 const lists = {}; OBJ_KINDS.forEach(k => { lists[k] = this[LIST_OF[k]] || []; });
+                const undo = [];
+                overlayColors(lists, st.proj, st.loc, undo);
                 const special = [], rest = {};
                 OBJ_KINDS.forEach(k => { rest[k] = lists[k].filter(el => { const p = st.objProps(k, el); if (p.alpha !== 100 || p.outlineColor) { special.push({ k: k, el: el, p: p }); return false; } return true; }); });
-                const remap = (k, subset) => (hit && hit.type === k) ? (subset.indexOf(lists[k][hit.index]) >= 0 ? Object.assign({}, hit, { index: subset.indexOf(lists[k][hit.index]) }) : { type: 'none' }) : hit;
+                const remap = (k, subset) => (!noSel && hit && hit.type === k) ? (subset.indexOf(lists[k][hit.index]) >= 0 ? Object.assign({}, hit, { index: subset.indexOf(lists[k][hit.index]) }) : { type: 'none' }) : hit;
                 const assign = sets => { OBJ_KINDS.forEach(k => { self[LIST_OF[k]] = sets[k]; }); };
                 try {
-                    if (OBJ_KINDS.some(k => rest[k].length)) { assign(rest); global.hit = (hit && rest[hit.type]) ? remap(hit.type, rest[hit.type]) : hit; oObj.call(this); }
+                    if (OBJ_KINDS.some(k => rest[k].length)) { assign(rest); global.hit = (hit && rest[hit.type]) ? remap(hit.type, rest[hit.type]) : hit; oObj.apply(this, args); }
                     special.forEach(sp => {
                         const sets = {}; OBJ_KINDS.forEach(k => { sets[k] = k === sp.k ? [sp.el] : []; });
-                        assign(sets); global.hit = (hit && hit.type === sp.k) ? (lists[sp.k][hit.index] === sp.el ? Object.assign({}, hit, { index: 0 }) : { type: 'none' }) : hit;
+                        assign(sets); global.hit = (!noSel && hit && hit.type === sp.k) ? (lists[sp.k][hit.index] === sp.el ? Object.assign({}, hit, { index: 0 }) : { type: 'none' }) : hit;
                         const un = intercept(ctx, { alpha: v => v * sp.p.alpha / 100, stroke: v => { const c = parseColor(v); return (sp.p.outlineColor && nearWhite(c)) ? rgbaOf(sp.p.outlineColor, c[3]) : v; } });
-                        try { oObj.call(this); } finally { un(); }
+                        try { oObj.apply(this, args); } finally { un(); }
                     });
-                } finally { OBJ_KINDS.forEach(k => { self[LIST_OF[k]] = lists[k]; }); global.hit = hit; }
+                } finally { OBJ_KINDS.forEach(k => { self[LIST_OF[k]] = lists[k]; }); global.hit = hit; undo.forEach(f => f()); }
             };
 
             const oGrid = RD.drawGrid;
             if (typeof oGrid === 'function') RD.drawGrid = function () {
-                const st = this.__ds;
-                if (!st || !st.scene || (!st.scene.gridColor && st.scene.gridAlpha === undefined)) return oGrid.apply(this, arguments);
-                const bak = [this.gridColor, this.gridAlpha, this.gridAlphaSnap], a = st.scene.gridAlpha === undefined ? null : st.scene.gridAlpha / 100;
-                if (st.scene.gridColor) this.gridColor = st.scene.gridColor;
+                const sc = PASS && PASS.any ? PASS.scene : null;
+                if (!sc || (!sc.gridColor && sc.gridAlpha === undefined)) return oGrid.apply(this, arguments);
+                const bak = [this.gridColor, this.gridAlpha, this.gridAlphaSnap], a = sc.gridAlpha === undefined ? null : sc.gridAlpha / 100;
+                if (sc.gridColor) this.gridColor = sc.gridColor;
                 if (a !== null) { this.gridAlpha = a; this.gridAlphaSnap = Math.min(1, a * 1.8); }
                 try { return oGrid.apply(this, arguments); } finally { this.gridColor = bak[0]; this.gridAlpha = bak[1]; this.gridAlphaSnap = bak[2]; }
             };
@@ -580,18 +634,32 @@
         if (inner.__dsw) return;
         const w = function () {
             if (DEPTH > 0) return inner.apply(this, arguments);
-            let st = null;
-            try { st = editorState(this); } catch (e) { note('Zustand', e.message); }
-            this.__ds = st;
-            if (!st) { setWall3D(null); return inner.apply(this, arguments); }
-            DEPTH++;
+            let pass = null;
+            try { pass = newPass(this); } catch (e) { note('Zustand', e.message); }
+            if (!pass || !pass.any) { PASS = null; setWall3D(null); return inner.apply(this, arguments); }
+            PASS = pass; DEPTH++;
             const undo = [];
             try {
-                (this.doors || []).forEach(d => { const p = resolve(st.proj, st.loc, 'door', d.type, d.style).props, bak = d.design; d.design = unflatDoor(p, bak); undo.push(() => { d.design = bak; }); });
-                OBJ_KINDS.forEach(k => (this[LIST_OF[k]] || []).forEach(el => { const p = st.objProps(k, el); if (p.color) { const bak = el.color; el.color = p.color; undo.push(() => { el.color = bak; }); } }));
-                setWall3D(st.wallProps(-1));
+                const proj = pass.proj, aid = activeRid(), arm = proj.rooms[aid];
+                // Die 3D-Szene liest Türdesign und Objektfarbe direkt aus den Daten: für den aktiven Raum aus dem Editor …
+                if (arm) {
+                    const loc = { roomId: aid, floorId: arm.floorId };
+                    overlayDoors(this.doors, proj, loc, undo);
+                    const lists = {}; OBJ_KINDS.forEach(k => { lists[k] = this[LIST_OF[k]] || []; }); overlayColors(lists, proj, loc, undo);
+                }
+                // … und in der Etagenansicht die übrigen Räume aus dem Projekt (sonst zeigte 3D sie ohne Stil)
+                if (this.floorMode && threeOn()) {
+                    safe(() => this._floorRoomIds(), []).forEach(rid => {
+                        if (String(rid) === aid) return;
+                        const room = proj.rooms[rid]; if (!room) return;
+                        const loc = { roomId: String(rid), floorId: room.floorId };
+                        overlayDoors(entriesOf(room.doors, proj.doors), proj, loc, undo);
+                        const lists = {}; OBJ_KINDS.forEach(k => { lists[k] = entriesOf(room[LIST_OF[k]]); }); overlayColors(lists, proj, loc, undo);
+                    });
+                }
+                setWall3D(wall3dProps(this, proj));
                 return inner.apply(this, arguments);
-            } finally { DEPTH--; undo.forEach(f => f()); this.__ds = null; setWall3D(null); }
+            } finally { DEPTH--; undo.forEach(f => f()); PASS = null; setWall3D(null); }
         };
         w.__dsw = true; w.__inner = inner;
         RD.render = w;
@@ -674,7 +742,7 @@
             const proj = getProject();
             if (proj && anyStyle(proj) && sceneOf(proj).view !== false) {
                 const act = this.activeRoom || (this.model && this.model.rooms && this.model.rooms[0] && this.model.rooms[0].id), pr = proj.rooms && proj.rooms[act];
-                if (pr) setWall3D(resolve(proj, { roomId: act, floorId: pr.floorId }, 'wall', null, null).props);
+                if (pr || this.activeFloor) setWall3D(resolve(proj, { roomId: null, floorId: this.activeFloor || pr.floorId }, 'wall', null, null).props);        // 3D: ein Wert je Etage (unabhängig vom gewählten Raum)
             }
             try { return oDraw.apply(this, arguments); } finally { setWall3D(null); }
         };
@@ -691,7 +759,7 @@
         ['importToEditor', 'loadProject'].forEach(n => {
             const o = global[n];
             if (typeof o !== 'function' || o.__ds) return;
-            const w = function () { const r = o.apply(this, arguments); try { touch(); migrate(); applyScene(); fire(); } catch (e) { note('Hook ' + n, e.message); } return r; };
+            const w = function () { const r = o.apply(this, arguments); try { touch(); dirtyFloor(); migrate(); applyScene(); fire(); } catch (e) { note('Hook ' + n, e.message); } return r; };
             w.__ds = true; global[n] = w;
         });
         const V = global.SmartHomeView;
@@ -762,7 +830,16 @@
         const proj = getProject(); if (!proj) return;
         const loc = locOf(proj), bag = bagOf(proj, loc, t, true); if (!bag) return;
         if (value === undefined) delete bag[key]; else bag[key] = value;
-        tidy(proj, loc, t); touch(); redraw(); queueSave(t);
+        tidy(proj, loc, t);
+        if (UI.force && value !== undefined && t.level !== 'element') forceKeys(t, [key], true);          // darunterliegende Abweichungen gleich mit ersetzen
+        touch(); redraw(); queueSave(t);
+    }
+    function forceKeys(t, keys, quiet) {
+        const proj = getProject(); if (!proj || !t) return 0;
+        const loc = locOf(proj); let n = 0;
+        lowerBags(proj, loc, t).forEach(b => { keys.forEach(k => { if (Object.prototype.hasOwnProperty.call(b.bag, k)) { delete b.bag[k]; n++; } }); });
+        if (n) { pruneStyles(proj); dirtyFloor(); if (!quiet) { touch(); redraw(); DIRTY.proj = DIRTY.room = true; clearTimeout(SAVE_T); SAVE_T = setTimeout(flushSave, 350); } else { DIRTY.proj = DIRTY.room = true; } }
+        return n;
     }
     function clearBag(t) {
         const proj = getProject(); if (!proj) return;
@@ -778,11 +855,45 @@
         touch(); applyScene(); redraw(); queueSave({ level: 'project' });
     }
 
+    // Alle Stil-Hüllen unterhalb von t (zum gezielten Ersetzen): spezifischere Art auf gleicher Ebene, Etagen, Räume, Elemente, Einzelwände
+    function lowerBags(proj, loc, t) {
+        const out = [], kind = t.kind, type = t.type, kindMode = !type, L = t.level;
+        if (L === 'element') return out;
+        const match = key => kindMode ? (key === kind || key.indexOf(kind + ':') === 0) : key === kind + ':' + type;
+        const finer = key => kindMode && key.indexOf(kind + ':') === 0;
+        const fromDefaults = (holder, sameLevel) => {
+            const d = holder && holder.style && holder.style.defaults; if (!isObj(d)) return;
+            Object.keys(d).forEach(key => { if ((sameLevel ? finer(key) : match(key)) && isObj(d[key]) && keysOf(d[key]).length) out.push({ bag: d[key], key: key }); });
+        };
+        const floorIds = L === 'project' ? keysOf(proj.floors) : [];
+        const roomIds = L === 'project' ? keysOf(proj.rooms) : L === 'floor' ? ((proj.floors[loc.floorId] || {}).rooms || []).filter(r => proj.rooms[r]) : [loc.roomId].filter(r => proj.rooms[r]);
+        fromDefaults(L === 'project' ? { style: proj.style } : L === 'floor' ? proj.floors[loc.floorId] : proj.rooms[loc.roomId], true);
+        floorIds.forEach(id => fromDefaults(proj.floors[id], false));
+        if (L !== 'room') roomIds.forEach(id => fromDefaults(proj.rooms[id], false));
+        if (kind === 'wall') roomIds.forEach(id => { const r = proj.rooms[id]; ((r && r.style && r.style.walls) || []).forEach(it => { if (isObj(it.s) && keysOf(it.s).length) out.push({ bag: it.s }); }); });
+        else if (kind !== 'floor') roomIds.forEach(id => elementsIn(proj, id, kind).forEach(e => { if ((!type || e.type === type) && isObj(e.style) && keysOf(e.style).length) out.push({ bag: e.style }); }));
+        return out;
+    }
+    // Leere Hüllen entfernen (Standards, Etagen, Räume, Einzelwände, Elemente)
+    function pruneStyles(proj) {
+        const prune = holder => {
+            if (!holder || !isObj(holder.style)) return;
+            const st = holder.style;
+            if (isObj(st.defaults)) { Object.keys(st.defaults).forEach(k => { if (!isObj(st.defaults[k]) || !keysOf(st.defaults[k]).length) delete st.defaults[k]; }); if (!keysOf(st.defaults).length) delete st.defaults; }
+            if (Array.isArray(st.walls)) { st.walls = st.walls.filter(it => isObj(it.s) && keysOf(it.s).length); if (!st.walls.length) { delete st.walls; delete st.wn; } }
+            if (!keysOf(st).length) delete holder.style;
+        };
+        const projHolder = { style: proj.style }; prune(projHolder); if (proj.style && !keysOf(proj.style).length) delete proj.style; else if (!projHolder.style) delete proj.style;
+        keysOf(proj.floors).forEach(id => prune(proj.floors[id]));
+        keysOf(proj.rooms).forEach(id => prune(proj.rooms[id]));
+        allElements(proj).forEach(e => { if (isObj(e) && isObj(e.style) && !keysOf(e.style).length) delete e.style; });
+    }
+
     // ==================================================================
     // Zustand der Oberfläche
     // ==================================================================
     const PALETTE = ['#ffffff', '#e6e9ee', '#9fb3c8', '#4aa3ff', '#59c3ff', '#46d28a', '#ffcc00', '#ffa94d', '#ff5a5a', '#c792ea', '#8b4513', '#222222'];
-    const UI = { open: false, tab: 'design', root: null, sel: null, subject: null, scope: 'element', mode: 'type', rows: [], res: null, prevSidebar: '', clearOver: false };
+    const UI = { open: false, tab: 'design', root: null, sel: null, subject: null, what: 'kind', where: 'room', force: false, rows: [], res: null, prevSidebar: '', clearOver: false };
     const TABS = [['design', 'Gestalten', '✎'], ['scene', 'Szene', '◐'], ['styles', 'Stile', '✦'], ['overview', 'Übersicht', '☰']];
 
     function subjectFromSel(sel) {
@@ -793,11 +904,17 @@
         return null;
     }
     function hasEl(s) { return !!(s && (s.el || (s.kind === 'wall' && s.wallIdx != null))); }
-    function fixScope() { if (UI.subject && UI.scope === 'element' && !hasEl(UI.subject)) UI.scope = 'room'; }
+    // "Gilt für": this = nur dieses Element · type = alle dieser Art · kind = alle der Kategorie.   "Wo?": room · floor · project
+    function fixScope() {
+        const s = UI.subject; if (!s) return;
+        if (UI.what === 'this' && !hasEl(s)) UI.what = s.type ? 'type' : 'kind';
+        if (UI.what === 'type' && (!s.type || s.kind === 'floor' || s.kind === 'wall')) UI.what = 'kind';
+    }
     function targetNow() {
         const s = UI.subject; if (!s) return null;
-        let level = UI.scope; if (level === 'element' && !hasEl(s)) level = 'room';
-        const typed = s.type && UI.mode === 'type' && s.kind !== 'floor' && s.kind !== 'wall';
+        fixScope();
+        const level = UI.what === 'this' ? 'element' : UI.where;
+        const typed = UI.what === 'type' && s.type && s.kind !== 'floor' && s.kind !== 'wall';
         return { level: level, kind: s.kind, type: typed ? s.type : null, key: typed ? s.kind + ':' + s.type : s.kind, el: s.el, wallIdx: s.wallIdx, subject: s };
     }
     function resolveUI(t) {
@@ -936,11 +1053,13 @@
     const MAKE = { color: ctlColor, range: ctlRange, select: ctlSelect, seg: ctlSeg, toggle: ctlToggle };
 
     // Zeile = Beschriftung + Herkunft + Steuerelement + Zurücksetzen
-    function buildRow(def, onApply, getInfo) {
+    function buildRow(def, onApply, getInfo, onPush) {
         const badge = h('span', { class: 'ds-src' }), rst = h('button', { type: 'button', class: 'ds-rst', title: 'Gesetzten Wert entfernen (geerbten Wert verwenden)', 'aria-label': def.l + ' zurücksetzen' }, '↺');
         const ctl = MAKE[def.t](def, v => onApply(def.k, v, true), v => onApply(def.k, v, false));
-        const el = h('div', { class: 'ds-row t-' + def.t }, h('div', { class: 'ds-rowhead' }, h('span', { class: 'ds-lab' }, def.l), badge, rst), ctl.el);
+        const push = h('button', { type: 'button', class: 'ds-push', hidden: true, title: 'Diesen Wert überall dort durchsetzen, wo er durch eine Einzel-Anpassung überschrieben ist', 'aria-label': def.l + ' durchsetzen' }, '↧ durchsetzen');
+        const el = h('div', { class: 'ds-row t-' + def.t }, h('div', { class: 'ds-rowhead' }, h('span', { class: 'ds-lab' }, def.l), badge, push, rst), ctl.el);
         rst.addEventListener('click', () => onApply(def.k, undefined, false));
+        push.addEventListener('click', () => { if (onPush) onPush(def.k); });
         return { def: def, el: el, badge: badge, rst: rst, ctl: ctl, update() {
             const I = getInfo(); if (!I) return;
             const p = I.upTo.props, v = p[def.k], src = I.upTo.src[def.k], here = Object.prototype.hasOwnProperty.call(I.own, def.k);
@@ -951,6 +1070,7 @@
             const fs = I.full.src[def.k], over = fs !== 'default' && LEVEL_NO[fs] > LEVEL_NO[I.level] && !eq(I.full.props[def.k], v);
             badge.textContent = here ? '● hier gesetzt' : (src === 'default' ? 'Standard' : '↑ ' + LEVEL_LABEL[src]);
             badge.className = 'ds-src' + (here ? ' here' : (src === 'default' ? '' : ' inh'));
+            push.hidden = !(over && onPush);
             if (over) { badge.textContent += ' · ⚠ in ' + LEVEL_LABEL[I.full.src[def.k]] + ' überschrieben'; badge.classList.add('warn'); }
         } };
     }
@@ -984,14 +1104,16 @@
         UI.rows = [];
         infoNow();
         const getInfo = () => UI.res;
+        const onPushRow = k => { const n = forceKeys(targetNow(), [k]); refreshRows(); toast(n ? n + (n === 1 ? ' abweichende Anpassung ersetzt.' : ' abweichende Anpassungen ersetzt.') : 'Nichts zu ersetzen.'); };
         schemaFor(s.kind, s.type).forEach(g => {
             const det = h('details', { class: 'ds-group', open: true }, h('summary', null, g.g));
-            g.items.forEach(def => { const row = buildRow(def, onApplyRow, getInfo); UI.rows.push(row); det.appendChild(row.el); });
+            g.items.forEach(def => { const row = buildRow(def, onApplyRow, getInfo, onPushRow); UI.rows.push(row); det.appendChild(row.el); });
             body.appendChild(det);
         });
         if (s.kind === 'door' && s.type && !schemaFor(s.kind, s.type).length) body.appendChild(h('div', { class: 'ds-empty' }, 'Dieser Türtyp hat keine gestaltbaren Bauteile.'));
         if (isObjKind(s.kind)) body.appendChild(h('div', { class: 'ds-note' }, 'Ohne eigene Farbe gilt die Originalfarbe des Objekts. „Deckkraft“ und „Umriss“ wirken im Plan und in der Ansicht.'));
         if (s.kind === 'window') body.appendChild(h('div', { class: 'ds-note' }, 'Fensterfarben wirken im Plan. In 3D zeigen Fenster ihr Glas in den Standardfarben.'));
+        if (s.kind === 'wall') body.appendChild(h('div', { class: 'ds-note' }, 'In 3D gilt die Wandfarbe für die ganze Etage (Projekt und Etage). Raum- und Einzelwand-Einstellungen zeigt der Plan.'));
         UI.rows.forEach(r => r.update());
         return body;
     }
@@ -1000,15 +1122,32 @@
         f.replaceChildren();
         if (UI.tab !== 'design' || !UI.subject) { f.hidden = true; return; }
         f.hidden = false;
-        const s = UI.subject, t = targetNow(), el = hasEl(s);
-        const seg = (opts, cur, onPick) => h('div', { class: 'ds-seg wide', role: 'group' }, opts.map(o => h('button', { type: 'button', class: 'ds-segb' + (o[0] === cur ? ' on' : ''), 'aria-pressed': o[0] === cur ? 'true' : 'false', disabled: o[2] ? true : null, onclick: () => onPick(o[0]) }, o[1])));
-        f.appendChild(h('div', { class: 'ds-foot-t' }, 'Wo soll es gelten?'));
-        f.appendChild(seg([['element', s.kind === 'wall' ? 'Diese Wand' : 'Dieses', !el], ['room', 'Raum'], ['floor', 'Etage'], ['project', 'Projekt']], t.level, v => { UI.scope = v; renderAll(); }));
-        if (s.type && s.kind !== 'floor' && s.kind !== 'wall' && t.level !== 'element') f.appendChild(seg([['type', 'Nur ' + typeLabel(s.kind, s.type)], ['kind', 'Alle ' + kindInfo(s.kind).plural]], UI.mode, v => { UI.mode = v; renderAll(); }));
+        const s = UI.subject, t = targetNow(), el = hasEl(s), proj = getProject(), loc = locOf(proj), kindOnly = s.kind === 'floor' || s.kind === 'wall';
+        const plural = s.kind === 'floor' ? 'Böden' : s.kind === 'wall' ? 'Wände' : kindInfo(s.kind).plural;
+        // Markierung: auf dieser Ebene sind für den Gegenstand bereits Werte gesetzt
+        const has = lvl => { try { const b = bagOf(proj, loc, Object.assign({}, t, { level: lvl }), false); return !!(b && keysOf(b).length); } catch (e) { return false; } };
+        const seg = (opts, cur, onPick, off, marks) => h('div', { class: 'ds-seg wide' + (off ? ' off' : ''), role: 'group' }, opts.map(o => {
+            const on = !off && o[0] === cur, mk = marks && marks(o[0]);
+            return h('button', { type: 'button', class: 'ds-segb' + (on ? ' on' : ''), 'aria-pressed': on ? 'true' : 'false', disabled: off ? true : null, title: mk ? 'Hier sind bereits Werte gesetzt' : null, onclick: () => onPick(o[0]) }, o[1], mk ? h('i', { class: 'ds-dot', 'aria-hidden': 'true' }) : null);
+        }));
+        const whatOpts = [];
+        if (el) whatOpts.push(['this', s.kind === 'wall' ? 'Diese Wand' : 'Dieses']);
+        if (s.type && !kindOnly) whatOpts.push(['type', 'Nur ' + typeLabel(s.kind, s.type)]);
+        whatOpts.push(['kind', 'Alle ' + plural]);
+        f.appendChild(h('div', { class: 'ds-foot-t' }, 'Gilt für'));
+        f.appendChild(seg(whatOpts, UI.what, v => { UI.what = v; renderAll(); }, false, v => v === 'this' && el && has('element')));
+        const noWhere = UI.what === 'this';
+        f.appendChild(h('div', { class: 'ds-foot-t' + (noWhere ? ' off' : '') }, noWhere ? 'Wo? – nicht nötig' : 'Wo?'));
+        f.appendChild(seg([['room', 'Raum'], ['floor', 'Etage'], ['project', 'Projekt']], UI.where, v => { UI.where = v; renderAll(); }, noWhere, v => !noWhere && has(v)));
         const n = countAffected(t), where = t.level === 'element' ? 'nur dieses Element' : t.level === 'room' ? 'im Raum „' + roomName() + '“' : t.level === 'floor' ? 'in der Etage „' + floorName() + '“' : 'im ganzen Projekt';
         const what = t.level === 'element' ? '' : (s.kind === 'floor' ? 'Böden' : s.kind === 'wall' ? 'Wände' : (t.type ? typeLabel(s.kind, t.type) : kindInfo(s.kind).plural));
         f.appendChild(h('div', { class: 'ds-foot-s' }, t.level === 'element' ? 'Gilt ' + where + '.' : 'Betrifft ' + n + ' ' + what + ' ' + where + '.'));
-        const own = UI.res && keysOf(UI.res.own).length;
+        const own = UI.res && keysOf(UI.res.own).length, lower = t.level === 'element' ? 0 : lowerBags(proj, loc, t).length;
+        if (lower) {
+            const cb = h('input', { type: 'checkbox', id: 'ds-force', checked: UI.force ? true : null, onchange: e => { UI.force = e.target.checked; renderFooter(); } });
+            f.appendChild(h('label', { class: 'ds-check ds-force' }, cb, ' Auch ' + lower + (lower === 1 ? ' abweichende Anpassung' : ' abweichende Anpassungen') + ' darunter ersetzen'));
+            if (own) f.appendChild(h('button', { type: 'button', class: 'ds-btn', onclick: () => { const k = keysOf(UI.res.own).filter(x => x.charAt(0) !== '_'), c = forceKeys(t, k); refreshRows(); toast(c ? c + (c === 1 ? ' abweichende Anpassung ersetzt.' : ' abweichende Anpassungen ersetzt.') : 'Nichts zu ersetzen.'); } }, '↧ Gesetzte Werte jetzt überall durchsetzen'));
+        } else if (t.level !== 'element') f.appendChild(h('div', { class: 'ds-hint ds-force-none' }, 'Keine abweichenden Anpassungen darunter.'));
         f.appendChild(h('button', { type: 'button', class: 'ds-btn', disabled: own ? null : true, onclick: () => { clearBag(t); refreshRows(); toast('Auf dieser Ebene zurückgesetzt.'); } }, '↺ Diese Ebene zurücksetzen'));
     }
 
@@ -1078,6 +1217,7 @@
         return out;
     }
     function clearOverrides(proj) {
+        dirtyFloor();
         keysOf(proj.floors).forEach(id => { if (proj.floors[id]) delete proj.floors[id].style; });
         keysOf(proj.rooms).forEach(id => { if (proj.rooms[id]) delete proj.rooms[id].style; });
         allElements(proj).forEach(e => { if (isObj(e) && e.style) delete e.style; });
@@ -1158,7 +1298,7 @@
         if (!rows.length) head.appendChild(h('p', { class: 'ds-p' }, 'Es gibt noch keine Anpassungen – alles sieht aus wie bisher.'));
         const list = h('div', { class: 'ds-list' });
         rows.forEach(rw => list.appendChild(h('div', { class: 'ds-li' }, h('span', { class: 'ds-lvl l-' + rw.lvl }, rw.lvl), h('span', { class: 'nm' }, rw.name), h('span', { class: 'ds-dim' }, rw.n + (rw.n === 1 ? ' Wert' : ' Werte')),
-            h('button', { type: 'button', class: 'ds-x', title: 'Entfernen', 'aria-label': 'Anpassung entfernen', onclick: () => { rw.clear(); touch(); applyScene(); redraw(); DIRTY.proj = DIRTY.room = true; flushSave(); renderAll(); } }, '✕'))));
+            h('button', { type: 'button', class: 'ds-x', title: 'Entfernen', 'aria-label': 'Anpassung entfernen', onclick: () => { rw.clear(); touch(); dirtyFloor(); applyScene(); redraw(); DIRTY.proj = DIRTY.room = true; flushSave(); renderAll(); } }, '✕'))));
         head.appendChild(list); body.appendChild(head);
         const RD = getRD(), V = global.SmartHomeView;
         const chk = [['Plan: Boden', RD && typeof RD.drawFloor === 'function'], ['Plan: Wände', RD && typeof RD.drawWalls === 'function'], ['Plan: Türen', typeof global.createDoorDesign === 'function'], ['Plan: Fenster', RD && typeof RD.drawWindows === 'function'], ['Plan: Möbel, Geräte, Garten', !!(RD && typeof RD.drawRoomObjects === 'function')],
@@ -1201,7 +1341,7 @@
         const RD = getRD(), hit = global.hit;
         if (hit && RD) {
             const arr = hit.type === 'door' ? RD.doors : hit.type === 'window' ? RD.windows : isObjKind(hit.type) ? RD[LIST_OF[hit.type]] : null;
-            if (arr && arr[hit.index]) { const el = arr[hit.index]; UI.sel = { category: hit.type, index: hit.index, data: el, subCategory: el.type }; UI.subject = subjectFromSel(UI.sel); UI.scope = 'element'; return; }
+            if (arr && arr[hit.index]) { const el = arr[hit.index]; UI.sel = { category: hit.type, index: hit.index, data: el, subCategory: el.type }; UI.subject = subjectFromSel(UI.sel); UI.what = 'this'; return; }
         }
         UI.sel = null; UI.subject = UI.subject && !UI.subject.el ? UI.subject : { kind: 'floor', type: null, el: null }; fixScope();
     }
@@ -1232,11 +1372,13 @@
     }
     const togglePanel = () => (UI.open ? closePanel() : openPanel());
 
-    // Touch und Stift: Der Editor wählt im Designer-Modus nur per Maus aus. Ein kurzer Tipp im Plan wählt hier genauso aus.
-    function tapSelect(cx, cy) {
-        const RD = getRD(); if (!RD || !RD.canvas || typeof RD.hitTest !== 'function') return;
-        const r = RD.canvas.getBoundingClientRect(), hit = RD.hitTest(cx - r.left, cy - r.top);
-        if (!hit || hit.type === 'empty') return;
+    // Auswahl im Plan per Klick oder Tipp.
+    //  - Elemente (Tür, Fenster, Wand, Objekt): Die Maus wählt der Editor selbst; Touch und Stift wählen hier (der Editor reagiert im Designer-Modus nur auf die Maus).
+    //  - freie Fläche im aktiven Raum: wählt den BODEN dieses Raums
+    //  - freie Fläche in einem ANDEREN Raum der Etagenansicht: wechselt in diesen Raum (im Designer-Modus tut der Editor das nicht)
+    //  Ein Ziehen verschiebt weiter nur die Ansicht.
+    const planFlat = () => !safe(() => { const e = global.Smarthome3D && global.Smarthome3D.editor; return !!e && (e.isOn() || (typeof e.rotation === 'function' && e.rotation() !== 0)); }, false);
+    function selectHit(RD, hit) {
         let el = null;
         if (hit.type === 'door') el = RD.doors[hit.index]; else if (hit.type === 'window') el = RD.windows[hit.index]; else if (hit.type === 'point') el = RD.points[hit.index]; else if (hit.type === 'wall') el = hit.data;
         else if (isObjKind(hit.type)) el = (RD[LIST_OF[hit.type]] || [])[hit.index];
@@ -1246,16 +1388,31 @@
         RD.designerSelection = sel;
         RD.openDesignerPanel(sel); redraw();
     }
+    function pickAt(cx, cy, mouse) {
+        const RD = getRD(); if (!RD || !RD.canvas || typeof RD.hitTest !== 'function' || !planFlat()) return;
+        const r = RD.canvas.getBoundingClientRect(), mx = cx - r.left, my = cy - r.top, z = RD.zoom || 1, wx = mx / z - RD.offsetX, wy = my / z - RD.offsetY, hit = RD.hitTest(mx, my);
+        if (hit && hit.type !== 'empty') { if (!mouse) selectHit(RD, hit); return; }
+        const inside = !!(RD.isClosed && safe(() => RD.isPointInsideRoom(wx, wy), false));
+        if (RD.floorMode && !inside && typeof RD.getOtherRoomAt === 'function') {
+            const other = safe(() => RD.getOtherRoomAt(wx, wy), null);
+            if (other !== null && other !== undefined && String(other) !== activeRid()) {
+                RD.switchRoomInFloor(other);
+                const nm = safe(() => project.rooms[other].name, ''); if (nm) toast('Raum „' + nm + '“ gewählt.');
+                return;
+            }
+        }
+        if (inside) { global.hit = null; RD.designerSelection = null; UI.sel = null; UI.subject = { kind: 'floor', type: null, el: null }; UI.what = 'kind'; UI.tab = 'design'; renderAll(); redraw(); }
+    }
     function bindTapSelect() {
         const RD = getRD();
         if (!RD || !RD.canvas || RD.canvas.__dsTap) return;
         RD.canvas.__dsTap = true;
         let s = null;
-        RD.canvas.addEventListener('pointerdown', e => { if (!UI.open || e.pointerType === 'mouse') { s = null; return; } s = { x: e.clientX, y: e.clientY, t: Date.now(), id: e.pointerId }; }, true);
+        RD.canvas.addEventListener('pointerdown', e => { if (!UI.open || (e.pointerType === 'mouse' && e.button !== 0)) { s = null; return; } s = { x: e.clientX, y: e.clientY, t: Date.now(), id: e.pointerId }; }, true);
         RD.canvas.addEventListener('pointerup', e => {
             if (!UI.open || !s || e.pointerId !== s.id) return;
-            const quick = Date.now() - s.t < 600 && Math.hypot(e.clientX - s.x, e.clientY - s.y) < 10; s = null;
-            if (quick) setTimeout(() => { try { tapSelect(e.clientX, e.clientY); } catch (err) { note('Tipp', err.message); } }, 80);
+            const quick = Date.now() - s.t < 600 && Math.hypot(e.clientX - s.x, e.clientY - s.y) < 10, mouse = e.pointerType === 'mouse'; s = null;
+            if (quick) setTimeout(() => { try { pickAt(e.clientX, e.clientY, mouse); } catch (err) { note('Tipp', err.message); } }, mouse ? 30 : 80);
         }, true);
     }
 
@@ -1317,8 +1474,12 @@
             '.ds-checks{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;margin-bottom:8px}.ds-chk{display:flex;gap:6px;font-size:12px}.ds-chk.ok span{color:#46d28a}.ds-chk.no{color:var(--dim)}',
             '.ds-toast{position:fixed;z-index:100010;left:50%;bottom:26px;transform:translateX(-50%);max-width:min(480px,90vw);padding:10px 16px;border-radius:10px;background:#222;color:#fff;border:1px solid rgba(255,255,255,.25);font:13px/1.4 "Segoe UI",Arial,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.6)}',
             'body.ds-open #editor-sidebar{pointer-events:none}',
+            '.ds-seg.off{opacity:.4}.ds-seg.off .ds-segb{cursor:default}.ds-foot-t.off{opacity:.5}',
+            '.ds-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--acc);margin-left:6px;vertical-align:middle}.ds-segb.on .ds-dot{background:#1a0b0b}',
+            '.ds-push{flex:none;font:600 11px inherit;color:#ffb347;background:none;border:1px solid rgba(255,179,71,.5);border-radius:999px;padding:2px 8px;cursor:pointer;white-space:nowrap}.ds-push:hover{background:rgba(255,179,71,.18)}.ds-push[hidden]{display:none}',
+            '.ds-force{margin:8px 0 6px;font-size:12px}.ds-force-none{margin:6px 0}',
             '@media (max-width:760px){.ds-root{top:auto;left:0;right:0;width:auto;height:70vh;border-left:0;border-top:1px solid var(--line);border-radius:14px 14px 0 0;transform:translateY(24px)}.ds-presets{grid-template-columns:1fr 1fr}.ds-kinds{grid-template-columns:repeat(4,1fr)}}',
-            '@media (pointer:coarse){.ds-done,.ds-btn,.ds-segb,.ds-kind,.ds-tab,.ds-hex,.ds-num,.ds-text,.ds-select{min-height:44px}.ds-rst,.ds-x{width:36px;height:36px}.ds-chip{width:36px;height:36px}.ds-pal{gap:6px}.ds-sw{height:44px;width:54px}.ds-range{height:32px}.ds-switch{height:38px;width:68px}.ds-switch i{width:32px;height:32px}.ds-switch.on i{transform:translateX(30px)}}',
+            '@media (pointer:coarse){.ds-push{min-height:36px}.ds-done,.ds-btn,.ds-segb,.ds-kind,.ds-tab,.ds-hex,.ds-num,.ds-text,.ds-select{min-height:44px}.ds-rst,.ds-x{width:36px;height:36px}.ds-chip{width:36px;height:36px}.ds-pal{gap:6px}.ds-sw{height:44px;width:54px}.ds-range{height:32px}.ds-switch{height:38px;width:68px}.ds-switch i{width:32px;height:32px}.ds-switch.on i{transform:translateX(30px)}}',
             '@media (prefers-reduced-motion:reduce){.ds-root{transition:none}}'
         ].join('\n');
         const st = h('style', { id: 'ds-style' }); st.textContent = css; doc.head.appendChild(st);
@@ -1335,7 +1496,7 @@
             try {
                 if (!UI.open) openPanel();
                 const sj = subjectFromSel(sel);
-                if (sj) { UI.sel = sel; UI.subject = sj; UI.scope = 'element'; UI.tab = 'design'; renderAll(); }
+                if (sj) { UI.sel = sel; UI.subject = sj; UI.what = 'this'; UI.tab = 'design'; renderAll(); }
                 else toast('Punkte haben kein eigenes Aussehen – wähle eine Wand, den Boden oder ein Element.');
             } catch (e) { note('Auswahl', e.message); }
         };
@@ -1361,12 +1522,13 @@
         id: 'e-designer', app: 'editor', icon: '🎨', title: 'Designer: Aussehen gestalten', kw: 'designer stil farbe boden wand tuer fenster moebel vorlage szene muster hintergrund raster glow dielen',
         blocks: [
             { p: 'Der **Designer** gestaltet das Aussehen von **Boden, Wänden, Türen, Fenstern, Möbeln, Geräten, Smart-Containern und Gartenelementen**. Dieselben Stile gelten im Plan, in der SmartHome-Ansicht und in 3D.' },
-            { p: 'Öffnen: **Designer starten** (unten rechts in der Seitenleiste). **Fertig** schließt ihn wieder. Ein Klick auf ein Element im Plan wählt es aus.' },
+            { p: 'Öffnen: **Designer starten** (unten rechts in der Seitenleiste). **Fertig** schließt ihn wieder. Ein Klick auf ein Element im Plan wählt es aus, ein Klick auf freie Fläche im Raum den **Boden**. In der Etagenansicht wechselt ein Klick in einen anderen Raum in diesen Raum.' },
             { h: 'Die zwei Fragen' },
             { ol: ['**Was gestalte ich?** Wähle oben eine Kategorie (Boden, Wand, Tür …) oder klicke ein Element im Plan an.',
-                   '**Wo soll es gelten?** Unten: **Dieses** Element, der **Raum**, die **Etage** oder das **Projekt**. Bei Türen, Fenstern und Objekten wählst du außerdem „Nur diese Art“ oder „Alle der Kategorie“.'] },
+                   '**Gilt für …** und **Wo?** Unten wählst du erst, **für was** es gilt: **Dieses** Element, **Nur diese Art** (z. B. nur Zimmertüren) oder **Alle** der Kategorie. Danach, **wo**: im **Raum**, in der **Etage** oder im **Projekt**. Gilt es nur für ein einzelnes Element, ist „Wo?“ ausgegraut. Ein Punkt an einer Schaltfläche zeigt, dass dort schon Werte gesetzt sind.'] },
             { h: 'Vorrang und Herkunft' },
             { p: 'Was näher am Element liegt, gewinnt: **Element › Raum › Etage › Projekt › Standard**. Neben jedem Wert steht, woher er kommt („hier gesetzt“, „↑ Projekt“ …). Mit **↺** entfernst du einen gesetzten Wert, dann gilt wieder der geerbte.' },
+            { p: 'Eine **Einzel-Anpassung** (z. B. nur in einem Raum) bleibt gegenüber einer allgemeinen Einstellung (z. B. Projekt) bestehen. Das siehst du am Hinweis „⚠ in Raum überschrieben“. **↧ durchsetzen** ersetzt die Abweichungen für diesen Wert, oder du setzt den Haken „Auch … abweichende Anpassungen darunter ersetzen“, dann gilt jede neue Einstellung überall.' },
             { tip: 'Beispiel: Alle Wände im Projekt weiß und dünn, nur die Außenwand im Wohnzimmer dick und golden: Wand wählen, „Diese Wand“, Farbe und Stärke setzen. Alles andere bleibt, wie es ist.' },
             { h: 'Was sich einstellen lässt' },
             { table: { head: ['Kategorie', 'Eigenschaften'], rows: [
@@ -1379,7 +1541,7 @@
             { ul: ['**Szene:** Hintergrund und Raster des Plans; ein Schalter bestimmt, ob die Ansicht und 3D den Stil übernehmen.',
                    '**Stile:** fertige Looks (Modern dunkel, Blaupause, Papier hell, Warmes Holz, Neon, Skizze) mit einem Klick. **Meine Stile** speichern, **exportieren** und **importieren** (Datei) funktioniert auch.',
                    '**Übersicht:** alle gesetzten Anpassungen mit Ebene, einzeln entfernbar; zeigt, welche Teile (Plan, Ansicht, 3D) verbunden sind.'] },
-            { warn: 'Alles wird im **Projekt** gespeichert. Ohne Anpassungen sieht das Projekt aus wie vorher. In 3D folgen die Wandfarbe, Türen und Objekte dem Stil; **Fensterfarben** zeigt nur der Plan.' },
+            { warn: 'Alles wird im **Projekt** gespeichert. Ohne Anpassungen sieht das Projekt aus wie vorher. In 3D folgen die Wandfarbe (für die ganze Etage), Türen und Objekte dem Stil; **Fensterfarben** und Raum-Wandfarben zeigt nur der Plan. Die Darstellung hängt nie davon ab, welcher Raum gerade ausgewählt ist.' },
             { show: [{ label: 'Designer-Knopf zeigen', sel: '#btnDesignerStart' }] }
         ]
     };
@@ -1388,6 +1550,8 @@
         ['new', 'Editor', '**Böden** mit Farbe, Deckkraft und Mustern (Punkte, Gitter, Schraffur, Dielen, Fliesen, Schachbrett); **Wände** mit Farbe, Stärke, Linienart und Leuchteffekt; einzelne Wände überschreibbar.'],
         ['new', 'Editor', '**Stile:** sechs fertige Looks, eigene Stile speichern, exportieren und importieren; **Szene** mit Hintergrund und Raster; **Übersicht** aller Anpassungen.'],
         ['imp', 'Ansicht', 'Die SmartHome-Ansicht und die 3D-Sicht übernehmen Böden, Wände, Türen und Objekte aus dem Designer.'],
+        ['fix', 'Editor', '**Etagenansicht:** Die Stile jedes Raums gelten nur noch in diesem Raum. Vorher legte sich der Stil des gewählten Raums auf die ganze Etage.'],
+        ['new', 'Editor', '**Gilt für / Wo?** getrennt, „Wo?“ wird bei Einzel-Elementen ausgegraut; abweichende Anpassungen lassen sich per „durchsetzen“ gezielt ersetzen.'],
         ['imp', 'Editor', '„Designer starten“ öffnet den Designer sofort; der alte Tür-Designer ist darin aufgegangen (alte Tür-Designs bleiben erhalten).']
     ] };
     let HELP_DONE = false;
