@@ -1,35 +1,42 @@
 /* ============================================================================
- * smarthome.shelly.js  –  Smart-Geräte einsammeln, abgleichen und verwalten (Zusatzmodul, Version 1.1)
+ * smarthome.shelly.js  –  Smart-Geräte: suchen, abgleichen, verwalten und im Grundriss zuordnen (Zusatzmodul, Version 2.0)
  *
  * Einbindung: genau EINE Zeile in smarthome/index.html, NACH smarthome.startview.js,
  *             smarthome.commandpacks.js und smarthome.commands.js:
  *     <script src="smarthome.shelly.js"></script>
  *
  * Was es tut
- *   - Editor → rechte Seitenleiste → "Smart Devices & Szenen" → Kategorie "📡 Smart-Geräte":
- *       "Geräte suchen" startet über den Shelly-Helfer (kleines Programm auf dem PC) einen Netzwerk-Scan, darunter die Geräte nach Art gezählt;
- *       ein Klick öffnet das Verwaltungsfenster.
- *   - Verwaltungsfenster: nach HERSTELLER und Art gruppiert, Suche, Filter, Details, eigener Name und Notiz je Gerät, Neu/Nicht erreichbar,
- *     Hinweise auf Ersatzgeräte, Reiter "Befehle" (Befehlsbibliothek, siehe smarthome.commands.js).
- *   - Geräte anderer Hersteller (Tasmota, WLED, Hue, ESPHome, …) lassen sich von Hand anlegen ("＋ Gerät hinzufügen") und bekommen dieselben Möglichkeiten.
- *   - Jede Suche wird mit dem Inventar ABGEGLICHEN: Das Gerät wird über seine MAC-Adresse erkannt (nicht über die IP).
- *     Neue Geräte werden ergänzt, bekannte aktualisiert (eigene Namen, Notizen, Befehls-Zuordnung bleiben), fehlende bleiben als "nicht erreichbar" stehen.
- *     Von Hand angelegte Geräte werden vom Abgleich nie als "nicht erreichbar" gewertet.
- *     Eine Suche ohne Treffer ändert nichts (z. B. falsches Netz) und warnt stattdessen.
- *   - Das Inventar steht im localStorage unter "smarthome.shelly" und ist damit Teil von "JSON exportieren" / Einstellungen-Export.
+ *   - Editor → rechte Seitenleiste → "Smart-Devices & Szenen" → "📡 Smart-Geräte": Übersicht (Anzahl, erreichbar, neu …),
+ *     "Geräte suchen" (über den Shelly-Helfer), Schnellzugriff auf Verwaltung, Gerät anlegen und Befehlsbibliothek.
+ *   - Verwaltungsfenster (Version 2.0 neu aufgebaut):
+ *       Kopf mit Helfer-Status · Werkzeugleiste mit Suche · Kennzahl-Kacheln als Status-Filter (Erreichbar, Nicht erreichbar, Neu,
+ *       Passwort nötig, Ohne Grundriss) · links Hersteller und Art · Mitte Geräteliste nach Art gruppiert · rechts Details mit
+ *       den Reitern "Übersicht", "Befehle" und "Verlauf".
+ *   - NEU: Zuordnung zum Grundriss. Ein Gerät wird einem Smart-Device-Container im Editor zugeordnet (optional mit Kanal).
+ *     Gespeichert wird das im Projekt am Container (deviceBindings: [{ deviceId, channel }]) – das Datenmodell des Editors sieht
+ *     dieses Feld bereits vor, die SmartHome-Ansicht zeigt es unter "Geräte" an.
+ *   - NEU: Ersatzgerät übernehmen. Ist ein Gerät defekt und wurde ein gleichartiges neues gefunden, übernimmt das neue mit einem
+ *     Klick eigenen Namen, Notiz, Befehls-Zuordnung, Variablen und alle Container-Zuordnungen. Der Container (und alles, was
+ *     später an ihm hängt) bleibt also gleich, nur das physische Gerät wird getauscht.
+ *   - Jede Suche wird mit dem Inventar ABGEGLICHEN: Erkennung über die MAC-Adresse (nicht über die IP). Neue Geräte werden ergänzt,
+ *     bekannte aktualisiert (eigene Namen, Notizen, Befehls-Zuordnung bleiben), fehlende bleiben als "nicht erreichbar" stehen.
+ *     Von Hand angelegte Geräte werden nie als "nicht erreichbar" gewertet. Eine Suche ohne Treffer ändert nichts und warnt.
+ *   - Das Inventar steht im localStorage unter "smarthome.shelly" und ist damit Teil von "JSON exportieren".
  *
  * Der Browser darf das Heimnetz nicht selbst absuchen. Deshalb spricht dieses Modul mit dem Shelly-Helfer auf 127.0.0.1
  * (Anschlüsse 48620–48629). Fehlt er, führt eine Anleitung Schritt für Schritt zum Start; ein Import der Inventar-Datei bleibt als Ausweg.
- * Passwörter für geschützte Geräte werden nur für die laufende Suche bzw. den einzelnen Befehl an den Helfer gegeben und nirgends gespeichert.
+ * Passwörter werden nur für die laufende Suche bzw. den einzelnen Befehl an den Helfer gegeben und nirgends gespeichert.
  * Alle Texte von Geräten (Namen, Kanäle …) werden ausschließlich als Text eingesetzt (kein HTML) – ein Gerätename kann nichts ausführen.
  *
- * API: SmartHomeShelly.version · inventory() · devices() · updateDevice(id, fn) · addManual(felder) · merge(inv, scan, jetzt) · scan(opts) · cancel() · open(filter) · state() · config
+ * API: SmartHomeShelly.version · inventory() · devices() · device(id) · displayNameById(id) · updateDevice(id, fn) · addManual(felder)
+ *      merge(inv, scan, jetzt) · scan(opts) · cancel() · open(filter, opts) · state() · counts() · config
+ *      bindings(deviceId) · bind(containerId, deviceId, kanal) · unbind(containerId, deviceId) · containers() · adoptReplacement(altId, neuId)
  * ========================================================================== */
 (function (global) {
     'use strict';
     if (global.SmartHomeShelly) return;
 
-    const VERSION = '1.2';
+    const VERSION = '2.0';
     const doc = global.document;
     const LS_KEY = 'smarthome.shelly', LS_SEEN = 'smarthome.shelly.helperSeen';
     const PORTS = [48620, 48621, 48622, 48623, 48624, 48625, 48626, 48627, 48628, 48629];
@@ -63,7 +70,7 @@
         try { global.localStorage.setItem(LS_KEY, JSON.stringify(inv)); return true; }
         catch (e) { toast('Das Inventar konnte nicht gespeichert werden (Browser-Speicher voll oder gesperrt).'); return false; }
     }
-    function mutate(fn) { const inv = loadInv(); const r = fn(inv); if (r === false) return false; saveInv(inv); emit(); return true; }       // immer frisch laden: kein Datenverlust durch alte Stände
+    function mutate(fn) { const inv = loadInv(); const r = fn(inv); if (r === false) return false; saveInv(inv); emit(true); return true; }       // immer frisch laden: kein Datenverlust durch alte Stände
 
     // ======================================================================
     // Inventar: Abgleich (rein, ohne Browser – wird getestet)
@@ -260,7 +267,13 @@
     // ======================================================================
     const RUN = { state: 'idle', percent: 0, text: '', found: 0, error: '', report: null, slow: false, helper: null, cancelRequested: false };
     const LISTEN = [];
-    function emit() { LISTEN.slice().forEach(fn => { try { fn(); } catch (e) { /* ignore */ } }); try { if (CM() && CM()._notify) CM()._notify(); } catch (e) { /* ignore */ } }    // Bibliothek und Befehlsblöcke mit aktualisieren
+    /** data=true: Inventar/Rechte geändert (Liste, Details und Befehlsblöcke neu) · data=false: nur Suchfortschritt (Kopf, Balken, Meldung).
+     *  Früher wurde bei JEDEM Fortschritt alles neu gebaut – dabei gingen Eingaben in Name/Notiz/Befehls-Parametern verloren. */
+    function emit(data) {
+        const d = data !== false;
+        LISTEN.slice().forEach(fn => { try { fn(d); } catch (e) { console.warn('[Shelly]', e); } });
+        if (d) { try { if (CM() && CM()._notify) CM()._notify(); } catch (e) { /* ignore */ } }
+    }
     const OPTS = { password: '', subnets: '' };                                          // Passwort nur im Arbeitsspeicher
     function parseSubnets(t) { return String(t || '').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean); }
 
@@ -268,127 +281,298 @@
         opts = opts || {};
         if (RUN.state === 'connecting' || RUN.state === 'running') return;
         if (!canManage()) { toast('Für diesen Benutzer ist das Suchen nicht freigegeben.'); return; }
-        RUN.state = 'connecting'; RUN.percent = 0; RUN.text = 'Verbindung zum Helfer …'; RUN.error = ''; RUN.report = null; RUN.slow = false; RUN.cancelRequested = false; emit();
-        const f = await findHelper(() => { RUN.slow = true; emit(); });
-        if (!f.ok) { RUN.state = 'idle'; RUN.slow = false; emit(); openSetup({ afterConnect: true }); return; }
+        RUN.state = 'connecting'; RUN.percent = 0; RUN.text = 'Verbindung zum Helfer …'; RUN.error = ''; RUN.report = null; RUN.slow = false; RUN.cancelRequested = false; emit(false);
+        const f = await findHelper(() => { RUN.slow = true; emit(false); });
+        if (!f.ok) { RUN.state = 'idle'; RUN.slow = false; emit(false); openSetup({ afterConnect: true }); return; }
         RUN.helper = f.info;
-        if (f.info.api !== 1) { RUN.state = 'error'; RUN.error = 'Der Shelly-Helfer ist zu alt oder zu neu für diese Seite. Bitte das Helfer-Paket neu herunterladen.'; emit(); return; }
+        if (f.info.api !== 1) { RUN.state = 'error'; RUN.error = 'Der Shelly-Helfer ist zu alt oder zu neu für diese Seite. Bitte das Helfer-Paket neu herunterladen.'; emit(false); return; }
         const subs = parseSubnets(opts.subnets !== undefined ? opts.subnets : (config.subnets ? config.subnets.join(',') : OPTS.subnets));
         const body = {}; if (subs.length) body.subnets = subs; if (OPTS.password) body.password = OPTS.password; if (config.devicePort) body.devicePort = config.devicePort;
         let r; try { r = await post('/v1/scan', body); } catch (e) { r = { ok: false, json: { error: 'Keine Verbindung zum Helfer.' } }; }
-        if (!r.ok) { RUN.state = 'error'; RUN.error = (r.json && r.json.error) || 'Die Suche konnte nicht gestartet werden.'; emit(); return; }
+        if (!r.ok) { RUN.state = 'error'; RUN.error = (r.json && r.json.error) || 'Die Suche konnte nicht gestartet werden.'; emit(false); return; }
         await pollScan(r.json && r.json.job && r.json.job.id);
     }
     async function pollScan(jobId) {
-        RUN.state = 'running'; emit();
+        RUN.state = 'running'; emit(false);
         let fails = 0;
         for (;;) {
             await sleep(600);
             let r = null; try { r = await get('/v1/scan'); } catch (e) { r = null; }
-            if (!r || !r.ok || !r.json || !r.json.job) { if (++fails >= 6) { RUN.state = 'error'; RUN.error = 'Die Verbindung zum Shelly-Helfer ist abgebrochen. Läuft das Helfer-Fenster noch?'; emit(); return; } continue; }
+            if (!r || !r.ok || !r.json || !r.json.job) { if (++fails >= 6) { RUN.state = 'error'; RUN.error = 'Die Verbindung zum Shelly-Helfer ist abgebrochen. Läuft das Helfer-Fenster noch?'; emit(false); return; } continue; }
             fails = 0;
             const j = r.json.job;
             if (jobId && j.id !== jobId) { jobId = j.id; }
             RUN.percent = j.percent || 0; RUN.text = j.text || ''; RUN.found = j.found || 0;
-            if (j.state === 'running') { emit(); continue; }
-            if (j.state === 'error') { RUN.state = 'error'; RUN.error = j.error || 'Die Suche ist fehlgeschlagen.'; emit(); return; }
+            if (j.state === 'running') { emit(false); continue; }
+            if (j.state === 'error') { RUN.state = 'error'; RUN.error = j.error || 'Die Suche ist fehlgeschlagen.'; emit(false); return; }
             // fertig oder abgebrochen: abgleichen
             const now = new Date().toISOString(); let rep = null;
             const res = j.result || { devices: [], cancelled: true };
             mutate(inv => { rep = merge(inv, res, now); });
-            RUN.report = rep; RUN.state = 'done'; RUN.percent = 100; RUN.text = rep.text; emit();
+            RUN.report = rep; RUN.state = 'done'; RUN.percent = 100; RUN.text = rep.text; emit(false);
             return;
         }
     }
-    async function cancelScan() { RUN.cancelRequested = true; RUN.text = 'Wird abgebrochen …'; emit(); try { if (H.base) await post('/v1/scan/cancel', {}); } catch (e) { /* ignore */ } }
+    async function cancelScan() { RUN.cancelRequested = true; RUN.text = 'Wird abgebrochen …'; emit(false); try { if (H.base) await post('/v1/scan/cancel', {}); } catch (e) { /* ignore */ } }
+    // ======================================================================
+    // Grundriss: Geräte an Smart-Device-Container binden (Projekt-Daten des Editors)
+    //   Container: project.rooms[raumId].smartContainers[] = { id, type, customName, deviceBindings: [{ deviceId, channel? }] }
+    //   Im aktiven Raum arbeitet der Editor auf einer Arbeitskopie (RoomDesigner.smartContainers) – sie wird mitgepflegt.
+    // ======================================================================
+    const CONT_LABEL = { smartcontainer: 'Smart-Container', smartbox: 'Smart-Box' };
+    function liveProject() { try { if (typeof project !== 'undefined' && isObj(project) && isObj(project.meta) && project.meta.id && isObj(project.rooms)) return project; } catch (e) { /* kein Editor */ } return null; }
+    function storedProject() {
+        try { const id = global.localStorage.getItem('last_project'); const p = id ? JSON.parse(global.localStorage.getItem('project_' + id) || 'null') : null; return isObj(p) && isObj(p.rooms) ? p : null; } catch (e) { return null; }
+    }
+    function rdActive() {
+        try { if (typeof RoomDesigner !== 'undefined' && typeof activeRoomId !== 'undefined' && activeRoomId && Array.isArray(RoomDesigner.smartContainers)) return { roomId: activeRoomId, list: RoomDesigner.smartContainers }; } catch (e) { /* ignore */ }
+        return null;
+    }
+    const contLabel = c => str(c.customName).trim() || CONT_LABEL[c.type] || 'Container';
+    /** Alle Smart-Device-Container des aktuellen Projekts: [{ id, c, roomId, room, floor }] */
+    function containers() {
+        const live = liveProject(), p = live || storedProject(), out = [];
+        if (!p) return out;
+        const floors = isObj(p.floors) ? p.floors : {}, rd = live ? rdActive() : null;
+        Object.keys(p.rooms).forEach(rid => {
+            const r = p.rooms[rid]; if (!isObj(r)) return;
+            const list = rd && rd.roomId === rid ? rd.list : (Array.isArray(r.smartContainers) ? r.smartContainers : []);
+            const f = floors[r.floorId] || {};
+            list.forEach(c => { if (isObj(c) && c.id) out.push({ id: c.id, c: c, roomId: rid, room: str(r.name) || 'Raum', floor: str(f.name) || 'Etage', label: contLabel(c) }); });
+        });
+        return out.sort((a, b) => a.floor.localeCompare(b.floor, 'de') || a.room.localeCompare(b.room, 'de') || a.label.localeCompare(b.label, 'de'));
+    }
+    const projectAvailable = () => !!(liveProject() || storedProject());
+    /** Zuordnungen eines Geräts: [{ id, room, floor, label, channel }] */
+    function bindings(devId) {
+        const out = [];
+        containers().forEach(x => (Array.isArray(x.c.deviceBindings) ? x.c.deviceBindings : []).forEach(b => { if (b && b.deviceId === devId) out.push({ id: x.id, room: x.room, floor: x.floor, label: x.label, channel: b.channel }); }));
+        return out;
+    }
+    function boundIds() { const s = new Set(); containers().forEach(x => (x.c.deviceBindings || []).forEach(b => { if (b && b.deviceId) s.add(b.deviceId); })); return s; }
+    function persistProject(p, isLive) {
+        if (isLive) {
+            try { if (typeof saveProject === 'function') saveProject(); else global.localStorage.setItem('project_' + p.meta.id, JSON.stringify(p)); }
+            catch (e) { toast('Das Projekt konnte nicht gespeichert werden.'); return false; }
+            try { if (typeof RoomDesigner !== 'undefined' && typeof RoomDesigner.render === 'function') RoomDesigner.render(); } catch (e) { /* ignore */ }
+            return true;
+        }
+        try { global.localStorage.setItem('project_' + p.meta.id, JSON.stringify(p)); return true; } catch (e) { toast('Das Projekt konnte nicht gespeichert werden.'); return false; }
+    }
+    /** fn(container) wird auf JEDE Kopie des Containers angewandt (Projekt + Arbeitskopie) und muss daher wiederholbar sein. */
+    function patchContainer(containerId, fn) {
+        const live = liveProject(), p = live || storedProject(); if (!p || !p.meta || !p.meta.id) return false;
+        let hit = false;
+        Object.keys(p.rooms).forEach(rid => (Array.isArray(p.rooms[rid] && p.rooms[rid].smartContainers) ? p.rooms[rid].smartContainers : []).forEach(c => { if (c && c.id === containerId) { fn(c); hit = true; } }));
+        const rd = live ? rdActive() : null; if (rd) rd.list.forEach(c => { if (c && c.id === containerId) { fn(c); hit = true; } });
+        if (!hit) return false;
+        const ok = persistProject(p, !!live); emit(true); return ok;
+    }
+    function bind(containerId, devId, channel) {
+        if (!canManage()) { toast('Für diesen Benutzer ist das nicht freigegeben.'); return false; }
+        return patchContainer(containerId, c => {
+            const arr = (Array.isArray(c.deviceBindings) ? c.deviceBindings : []).filter(b => !(b && b.deviceId === devId));
+            const b = { deviceId: devId }; if (channel !== '' && channel !== null && channel !== undefined && Number.isFinite(Number(channel))) b.channel = Number(channel);
+            arr.push(b); c.deviceBindings = arr;
+        });
+    }
+    function unbind(containerId, devId) {
+        if (!canManage()) { toast('Für diesen Benutzer ist das nicht freigegeben.'); return false; }
+        return patchContainer(containerId, c => { c.deviceBindings = (Array.isArray(c.deviceBindings) ? c.deviceBindings : []).filter(b => !(b && b.deviceId === devId)); });
+    }
+    /** Ersetzt in ALLEN gespeicherten Projekten die Geräte-ID in den Container-Zuordnungen. Liefert die Anzahl. */
+    function rebindEverywhere(oldId, newId) {
+        let n = 0; const live = liveProject();
+        const fix = c => { if (!c || !Array.isArray(c.deviceBindings)) return false; let ch = false; c.deviceBindings.forEach(b => { if (b && b.deviceId === oldId) { b.deviceId = newId; ch = true; } }); return ch; };
+        if (live) {
+            let ch = false; Object.keys(live.rooms).forEach(rid => (live.rooms[rid].smartContainers || []).forEach(c => { if (fix(c)) { ch = true; n++; } }));
+            const rd = rdActive(); if (rd) rd.list.forEach(c => { if (fix(c)) ch = true; });
+            if (ch) persistProject(live, true);
+        }
+        try {
+            Object.keys(global.localStorage).filter(k => k.indexOf('project_') === 0 && !(live && k === 'project_' + live.meta.id)).forEach(k => {
+                let p = null; try { p = JSON.parse(global.localStorage.getItem(k)); } catch (e) { return; }
+                if (!isObj(p) || !isObj(p.rooms)) return; let ch = false;
+                Object.keys(p.rooms).forEach(rid => (isObj(p.rooms[rid]) && Array.isArray(p.rooms[rid].smartContainers) ? p.rooms[rid].smartContainers : []).forEach(c => { if (fix(c)) { ch = true; n++; } }));
+                if (ch) global.localStorage.setItem(k, JSON.stringify(p));
+            });
+        } catch (e) { /* ignore */ }
+        return n;
+    }
+    /** Das neue Gerät übernimmt Name, Notiz, Befehls-Zuordnung, Variablen und Container-Zuordnungen des alten (defekten) Geräts. */
+    function adoptReplacement(oldId, newId) {
+        if (!canManage()) { toast('Für diesen Benutzer ist das nicht freigegeben.'); return false; }
+        const inv0 = loadInv(), o0 = inv0.devices[oldId], n0 = inv0.devices[newId]; if (!o0 || !n0 || oldId === newId) return false;
+        const now = new Date().toISOString(), oldName = displayName(o0), newMac = n0.mac || n0.id;
+        const ok = mutate(inv => {
+            const o = inv.devices[oldId], n = inv.devices[newId]; if (!o || !n) return false;
+            if (o.custom) n.custom = o.custom;
+            if (o.note) n.note = n.note ? n.note + ' · ' + o.note : o.note;
+            if (o.cmdSets) n.cmdSets = JSON.parse(JSON.stringify(o.cmdSets));
+            if (o.cmdVars) n.cmdVars = Object.assign({}, JSON.parse(JSON.stringify(o.cmdVars)), n.cmdVars || {});
+            n.isNew = false; n.hidden = false; n.replaces = oldId;
+            pushChange(n, now, 'Ersetzt „' + oldName + '“ (' + (o.mac || o.id) + ') – Name, Notiz, Befehle und Zuordnungen übernommen');
+            o.replacedBy = newId; o.hidden = true; o.isNew = false;
+            pushChange(o, now, 'Ersetzt durch ' + newMac);
+        });
+        if (!ok) return false;
+        const n = rebindEverywhere(oldId, newId); emit(true);
+        return { containers: n };
+    }
 
     // ======================================================================
-    // Stile
+    // Stile – an den Editor angelehnt: Schwarz, rote Kanten, Consolas für Bedienelemente, Blau für Auswahl
     // ======================================================================
     function injectStyles() {
         if (doc.getElementById('shl-style')) return;
         const st = h('style', { id: 'shl-style' });
         st.textContent = [
-            '.shl-ov,.shl-ov *{box-sizing:border-box}',
-            '.shl-ov{position:fixed;inset:0;z-index:2147482000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.6);backdrop-filter:blur(6px);font-family:"Segoe UI",Roboto,Arial,sans-serif;color:#fff;text-align:left}',
-            '.shl-box{position:relative;display:flex;flex-direction:column;max-width:97vw;max-height:95vh;background:linear-gradient(160deg,rgba(38,12,12,.97),rgba(12,10,10,.98));border:1px solid rgba(255,80,80,.35);border-radius:16px;box-shadow:0 20px 70px rgba(0,0,0,.8)}',
-            '.shl-head{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid rgba(255,255,255,.08)}',
-            '.shl-head h2{margin:0;font-size:18px;font-weight:600;flex:1;color:#fff}',
-            '.shl-x{border:0;background:rgba(255,255,255,.08);color:#fff;width:34px;height:34px;border-radius:50%;font-size:18px;cursor:pointer;padding:0}.shl-x:hover{background:rgba(255,255,255,.18)}',
-            '.shl-btn{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#fff;border-radius:8px;padding:8px 14px;cursor:pointer;font:inherit;font-size:13.5px;margin:0}.shl-btn:hover{background:rgba(255,255,255,.16)}.shl-btn:disabled{opacity:.45;cursor:default}',
-            '.shl-btn.pri{background:rgba(255,70,70,.32);border-color:rgba(255,90,90,.7);font-weight:600}.shl-btn.pri:hover{background:rgba(255,70,70,.48)}',
-            '.shl-btn.dan{border-color:rgba(255,90,90,.45);color:#ffb3b3}.shl-btn.sm{padding:4px 10px;font-size:12px}',
-            '.shl-in{background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:8px;padding:8px 10px;font:inherit;font-size:14px;margin:0;width:100%}.shl-in:focus{outline:none;border-color:rgba(255,90,90,.7);box-shadow:0 0 0 3px rgba(255,70,70,.2)}',
-            'select.shl-in option{background:#1c1212;color:#fff}',
-            '.shl-note{font-size:12.5px;opacity:.72;line-height:1.45;margin:6px 0}',
-            '.shl-bar{height:8px;border-radius:5px;background:rgba(255,255,255,.12);overflow:hidden;margin:8px 0 4px}.shl-bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#ff5a5a,#ffb36b);transition:width .35s ease}',
-            '.shl-badge{font-size:11px;padding:2px 9px;border-radius:999px;background:rgba(255,255,255,.12);white-space:nowrap}.shl-badge.new{background:rgba(255,184,108,.25);color:#ffd9a3}.shl-badge.off{background:rgba(255,90,90,.22);color:#ffb3b3}.shl-badge.lock{background:rgba(120,160,255,.22);color:#cfdcff}.shl-badge.man{background:rgba(190,120,255,.22);color:#e6ccff}',
-            '.shl-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:2147483600;background:rgba(20,20,20,.95);color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:10px;padding:10px 16px;font:13.5px "Segoe UI",Arial,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.6);max-width:92vw}',
-            /* Seitenleiste */
-            '.shl-side{padding:6px 10px 10px;color:#f3e9e9;font-size:13px}',
-            '.shl-big{font-size:24px;font-weight:700;line-height:1.1}.shl-sub{opacity:.75;font-size:12px;margin-top:2px}',
-            '.shl-side .shl-btn{width:100%;margin-top:8px;text-align:center}',
-            '.shl-kinds{margin-top:10px;border-top:1px solid rgba(255,255,255,.08)}',
-            '.shl-krow{display:flex;align-items:center;gap:8px;padding:7px 4px;border-bottom:1px solid rgba(255,255,255,.06);cursor:pointer;border-radius:6px}.shl-krow:hover{background:rgba(255,255,255,.08)}',
-            '.shl-krow .n{margin-left:auto;font-weight:600}.shl-krow.hot{color:#ffd9a3}.shl-krow.bad{color:#ffb3b3}',
+            '.shl-ov,.shl-ov *,.shl-side,.shl-side *{box-sizing:border-box}',
+            '.shl-ov{--r:255,40,40;--acc:#4a90e2;--ok:#3ddc84;--warn:#ffb84d;--bad:#ff6b6b;--mono:Consolas,"Courier New",monospace;--sans:"Segoe UI",system-ui,Roboto,Arial,sans-serif;position:fixed;inset:0;z-index:2147482000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.66);backdrop-filter:blur(6px);font-family:var(--sans);color:#eee;text-align:left;animation:shlin .16s ease-out}',
+            '@keyframes shlin{from{opacity:0}to{opacity:1}}',
+            '.shl-box{position:relative;display:flex;flex-direction:column;max-width:97vw;max-height:95vh;background:radial-gradient(1200px 400px at 0 0,rgba(120,0,0,.22),transparent 60%),linear-gradient(180deg,#0d0707,#060404);border:1px solid rgba(var(--r),.32);border-radius:14px;box-shadow:0 0 0 1px rgba(0,0,0,.6),0 24px 80px rgba(0,0,0,.85),0 0 40px rgba(var(--r),.12);overflow:hidden}',
+            '.shl-head{display:flex;align-items:center;gap:14px;padding:14px 18px;border-bottom:1px solid rgba(var(--r),.18);background:linear-gradient(180deg,rgba(255,255,255,.03),transparent)}',
+            '.shl-logo{width:38px;height:38px;flex:none;border-radius:10px;display:grid;place-items:center;font-size:20px;background:rgba(var(--r),.14);border:1px solid rgba(var(--r),.38);box-shadow:0 0 14px rgba(var(--r),.25)}',
+            '.shl-ttl{min-width:0}.shl-head h2{margin:0;font:700 18px/1.2 var(--mono);color:#fff;letter-spacing:.3px;text-shadow:0 0 8px rgba(var(--r),.35)}.shl-head .sub{font-size:12px;opacity:.62;margin-top:2px}',
+            '.shl-chips{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto;align-items:center}',
+            '.shl-chip{display:inline-flex;align-items:center;gap:7px;font:12px var(--mono);padding:5px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);color:#ddd;white-space:nowrap}',
+            'button.shl-chip{cursor:pointer}button.shl-chip:hover{border-color:rgba(255,255,255,.32);color:#fff}',
+            '.shl-dot{width:8px;height:8px;border-radius:50%;flex:none;background:#777}.shl-dot.ok{background:var(--ok);box-shadow:0 0 8px rgba(61,220,132,.7)}.shl-dot.bad{background:transparent;border:1.5px solid #8a8a8a}.shl-dot.warn{background:var(--warn);box-shadow:0 0 8px rgba(255,184,77,.6)}.shl-dot.idle{background:#666}',
+            '.shl-x{border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#fff;width:36px;height:36px;border-radius:10px;font-size:20px;line-height:1;cursor:pointer;padding:0;flex:none}.shl-x:hover{background:rgba(var(--r),.25);border-color:rgba(var(--r),.5)}',
+            /* Knöpfe und Felder */
+            '.shl-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid rgba(var(--r),.3);background:rgba(40,0,0,.45);color:#e8e8e8;border-radius:8px;padding:8px 14px;cursor:pointer;font:13px/1.2 var(--mono);margin:0;text-decoration:none;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}',
+            '.shl-btn:hover{background:rgba(90,0,0,.6);border-color:rgba(var(--r),.55);color:#fff}.shl-btn:disabled{opacity:.4;cursor:not-allowed}',
+            '.shl-btn.pri{background:linear-gradient(180deg,rgba(220,30,30,.55),rgba(150,10,10,.55));border-color:rgba(255,90,90,.75);color:#fff;font-weight:700;box-shadow:0 0 14px rgba(var(--r),.25)}.shl-btn.pri:hover{background:linear-gradient(180deg,rgba(240,50,50,.7),rgba(170,20,20,.7))}',
+            '.shl-btn.ghost{background:transparent;border-color:rgba(255,255,255,.16)}.shl-btn.ghost:hover{background:rgba(255,255,255,.07)}',
+            '.shl-btn.dan{border-color:rgba(255,107,107,.45);color:#ffb3b3;background:transparent}.shl-btn.dan:hover{background:rgba(255,60,60,.16)}',
+            '.shl-btn.ok{border-color:rgba(61,220,132,.5);color:#b9f5d2;background:rgba(61,220,132,.1)}.shl-btn.ok:hover{background:rgba(61,220,132,.2)}',
+            '.shl-btn.sm{padding:5px 10px;font-size:12px;border-radius:7px}',
+            '.shl-ov :focus-visible,.shl-side :focus-visible{outline:2px solid var(--acc,#4a90e2);outline-offset:2px}',
+            '.shl-in{background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.18);color:#fff;border-radius:8px;padding:8px 10px;font:14px var(--sans);margin:0;width:100%}.shl-in:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px rgba(74,144,226,.25)}.shl-in:disabled{opacity:.55}',
+            'select.shl-in option,select.shl-in optgroup{background:#140d0d;color:#fff}',
+            '.shl-lbl{display:block;font:11px var(--mono);letter-spacing:.06em;text-transform:uppercase;opacity:.6;margin:0 0 4px}',
+            '.shl-note{font-size:12.5px;opacity:.7;line-height:1.45;margin:6px 0}',
+            '.shl-bar{height:6px;border-radius:4px;background:rgba(255,255,255,.1);overflow:hidden;margin:8px 0 4px}.shl-bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#ff3b3b,#ffb84d);box-shadow:0 0 10px rgba(255,80,80,.6);transition:width .35s ease}',
+            '.shl-badge{display:inline-flex;align-items:center;gap:4px;font:600 10.5px var(--mono);letter-spacing:.03em;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.09);color:#ccc;white-space:nowrap}',
+            '.shl-badge.new{background:rgba(255,184,77,.18);color:#ffd59a}.shl-badge.off{background:rgba(255,107,107,.15);color:#ffb3b3}.shl-badge.lock{background:rgba(74,144,226,.18);color:#c9defa}.shl-badge.man{background:rgba(180,120,255,.18);color:#e2ccff}.shl-badge.place{background:rgba(61,220,132,.12);color:#b9f5d2}',
+            '.shl-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:2147483600;background:rgba(14,8,8,.96);color:#fff;border:1px solid rgba(255,60,60,.35);border-radius:10px;padding:10px 16px;font:13px Consolas,"Courier New",monospace;box-shadow:0 8px 30px rgba(0,0,0,.6),0 0 18px rgba(255,0,0,.15);max-width:92vw}',
+            /* Meldungen */
+            '.shl-msg{display:flex;gap:10px;align-items:flex-start;border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.45;margin:10px 18px 0;border:1px solid}',
+            '.shl-msg.ok{background:rgba(61,220,132,.08);border-color:rgba(61,220,132,.35)}.shl-msg.warn{background:rgba(255,184,77,.08);border-color:rgba(255,184,77,.4)}.shl-msg.err{background:rgba(255,60,60,.1);border-color:rgba(255,90,90,.5)}',
+            '.shl-msg .grow{flex:1;min-width:0}.shl-msg .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}',
+            '.shl-callout{border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.45;margin:0 0 10px;border:1px solid rgba(255,184,77,.35);background:rgba(255,184,77,.07)}.shl-callout.info{border-color:rgba(74,144,226,.4);background:rgba(74,144,226,.07)}.shl-callout.bad{border-color:rgba(255,107,107,.4);background:rgba(255,80,80,.07)}',
+            '.shl-callout b{display:block;margin-bottom:2px;font:700 12.5px var(--mono)}.shl-callout .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}',
             /* Verwaltungsfenster */
-            '.shl-admin{width:1240px;height:min(92vh,840px)}',
-            '.shl-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 20px;border-bottom:1px solid rgba(255,255,255,.08)}',
-            '.shl-top .grow{flex:1;min-width:140px}.shl-hstat{font-size:12.5px;opacity:.8}',
-            '.shl-prog{padding:0 20px}',
-            '.shl-body{flex:1;min-height:0;display:flex}',
-            '.shl-filters{width:218px;flex:none;border-right:1px solid rgba(255,255,255,.08);padding:10px;overflow-y:auto}',
-            '.shl-fh{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;opacity:.55;font-weight:600;margin:10px 6px 4px}.shl-fh:first-child{margin-top:2px}',
-            '.shl-f{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;cursor:pointer;border:1px solid transparent;margin-bottom:2px;font-size:13.5px}.shl-f:hover{background:rgba(255,255,255,.08)}.shl-f.on{background:rgba(255,70,70,.22);border-color:rgba(255,90,90,.5)}.shl-f .n{margin-left:auto;opacity:.8;font-size:12.5px}',
-            '.shl-mid{flex:1;min-width:0;display:flex;flex-direction:column}',
-            '.shl-search{padding:10px 14px 6px;display:flex;gap:8px}',
-            '.shl-list{flex:1;min-height:0;overflow-y:auto;padding:0 10px 10px}',
-            '.shl-dev{display:flex;gap:10px;align-items:flex-start;padding:9px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.04);margin:6px 4px;cursor:pointer}.shl-dev:hover{background:rgba(255,255,255,.1)}.shl-dev.sel{background:rgba(255,70,70,.2);border-color:rgba(255,90,90,.55)}',
-            '.shl-dev .ic{font-size:22px;width:30px;text-align:center;flex:none;line-height:1.2}',
-            '.shl-dev .tx{min-width:0;flex:1}.shl-dev .l1{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.shl-dev .l1 b{font-size:14px;overflow-wrap:anywhere}.shl-dev .l2{font-size:12px;opacity:.72;overflow-wrap:anywhere;margin-top:1px}',
-            '.shl-dev.off{opacity:.62}',
-            '.shl-detail{width:540px;flex:none;border-left:1px solid rgba(255,255,255,.08);overflow-y:auto;padding:14px 16px}',
-            '.shl-detail h3{margin:0 0 2px;font-size:16px;color:#fff;overflow-wrap:anywhere}',
-            '.shl-dtabs{display:flex;gap:4px;margin:10px 0 2px;border-bottom:1px solid rgba(255,255,255,.1)}.shl-dtab{padding:7px 14px;border-radius:9px 9px 0 0;border:1px solid transparent;background:rgba(255,255,255,.05);color:#d8d0d0;cursor:pointer;font:inherit;font-size:13px}.shl-dtab.on{background:rgba(255,70,70,.25);border-color:rgba(255,90,90,.5);color:#fff;box-shadow:0 2px 0 #ff5a5a}',
-            '.shl-dpane{display:none;padding-top:8px}.shl-dpane.on{display:block}',
-            '.shl-kv{display:grid;grid-template-columns:110px 1fr;gap:3px 10px;font-size:12.5px;margin:10px 0}.shl-kv dt{opacity:.6}.shl-kv dd{margin:0;overflow-wrap:anywhere}',
-            '.shl-sec{font-size:11px;letter-spacing:.06em;text-transform:uppercase;opacity:.6;margin:14px 0 4px;font-weight:600}',
-            '.shl-li{font-size:12.5px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.06);overflow-wrap:anywhere}',
-            '.shl-act{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}',
-            '.shl-hint{background:rgba(255,184,108,.12);border:1px solid rgba(255,184,108,.35);border-radius:10px;padding:8px 10px;font-size:12.5px;margin:10px 0}',
-            '.shl-warn{background:rgba(255,184,108,.14);border:1px solid rgba(255,184,108,.45);border-radius:10px;padding:10px 12px;font-size:13px;margin:10px 20px}',
-            '.shl-err{background:rgba(255,90,90,.14);border:1px solid rgba(255,90,90,.5);border-radius:10px;padding:10px 12px;font-size:13px;margin:10px 20px}',
-            '.shl-ok{background:rgba(46,204,113,.14);border:1px solid rgba(46,204,113,.45);border-radius:10px;padding:10px 12px;font-size:13px;margin:10px 20px}',
-            '.shl-empty{padding:34px 18px;text-align:center;opacity:.75;font-size:14px}',
-            '.shl-opt{padding:10px 20px;border-bottom:1px solid rgba(255,255,255,.08);display:grid;grid-template-columns:1fr 1fr;gap:10px 16px}.shl-opt label{font-size:12px;opacity:.8;display:block;margin-bottom:3px}.shl-opt .full{grid-column:1/-1}',
-            '.shl-fg{margin:10px 0}.shl-fg>label{display:block;font-size:12px;opacity:.8;margin-bottom:3px}.shl-g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}',
-            /* Anleitung */
-            '.shl-setup{width:640px}.shl-steps{padding:6px 22px 16px}',
+            '.shl-admin{width:min(1500px,97vw);height:min(92vh,920px)}',
+            '.shl-tool{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 18px;border-bottom:1px solid rgba(255,255,255,.06)}',
+            '.shl-tool .q{flex:1;min-width:180px;position:relative}.shl-tool .q input{padding-left:32px}.shl-tool .q:before{content:"⌕";position:absolute;left:11px;top:50%;transform:translateY(-52%);opacity:.55;font-size:16px;pointer-events:none}',
+            '.shl-prog{padding:0 18px}.shl-prog .shl-note{margin:0 0 6px}',
+            '.shl-opt{margin:10px 18px 0;padding:14px;border:1px solid rgba(255,255,255,.1);border-radius:12px;background:rgba(255,255,255,.025);display:grid;grid-template-columns:1fr 1fr;gap:12px 18px}.shl-opt .full{grid-column:1/-1}.shl-opt h4{margin:0 0 2px;font:700 12px var(--mono);letter-spacing:.05em;text-transform:uppercase;opacity:.75}',
+            '.shl-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:8px;padding:12px 18px 10px}',
+            '.shl-kpi{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.03);color:#ddd;cursor:pointer;text-align:left;font:inherit;transition:border-color .15s,background .15s}',
+            '.shl-kpi:hover{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.2)}.shl-kpi[aria-pressed="true"]{border-color:var(--acc);background:rgba(74,144,226,.13);box-shadow:inset 0 0 0 1px rgba(74,144,226,.35)}',
+            '.shl-kpi .v{font:700 22px/1.1 var(--mono);color:#fff;display:flex;align-items:center;gap:8px}.shl-kpi .t{font-size:12px;opacity:.7}',
+            '.shl-kpi.ok .v{color:#b9f5d2}.shl-kpi.bad .v{color:#ffb3b3}.shl-kpi.warn .v{color:#ffd59a}.shl-kpi.lock .v{color:#c9defa}.shl-kpi.zero{opacity:.5}',
+            '.shl-body{position:relative;flex:1;min-height:0;display:flex;border-top:1px solid rgba(255,255,255,.06)}',
+            '.shl-nav{width:240px;flex:none;border-right:1px solid rgba(255,255,255,.06);padding:10px;overflow-y:auto}',
+            '.shl-nh{font:600 10.5px var(--mono);letter-spacing:.1em;text-transform:uppercase;opacity:.5;margin:12px 8px 6px}.shl-nh:first-child{margin-top:4px}',
+            '.shl-nv{display:flex;width:100%;align-items:center;gap:9px;padding:8px 10px;border-radius:8px;cursor:pointer;border:1px solid transparent;background:transparent;color:#d6d6d6;margin:0 0 2px;font:12.5px var(--mono);text-align:left}',
+            '.shl-nv:hover{background:rgba(255,255,255,.06);color:#fff}.shl-nv[aria-pressed="true"]{background:rgba(74,144,226,.16);border-color:rgba(74,144,226,.55);color:#fff}',
+            '.shl-nv .i{width:20px;text-align:center;flex:none}.shl-nv .l{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.shl-nv .n{font-size:11.5px;opacity:.75;background:rgba(255,255,255,.08);border-radius:999px;padding:1px 8px}',
+            '.shl-mid{flex:1;min-width:280px;display:flex;flex-direction:column}',
+            '.shl-listhead{display:flex;align-items:center;gap:8px;padding:10px 14px 4px;font:12px var(--mono);opacity:.75;min-height:34px}.shl-listhead .grow{flex:1}',
+            '.shl-list{flex:1;min-height:0;overflow-y:auto;padding:0 10px 14px}','.shl-msq{display:none;padding:8px 10px 0}',
+            '.shl-gh{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;margin:10px 4px 6px;padding:6px 6px;font:700 11px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:#bbb;background:linear-gradient(180deg,#0b0606 70%,rgba(11,6,6,0));}',
+            '.shl-gh .n{opacity:.6;font-weight:400}',
+            '.shl-dev{display:flex;width:calc(100% - 8px);gap:12px;align-items:center;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.07);background:rgba(255,255,255,.03);margin:0 4px 6px;cursor:pointer;color:#e6e6e6;font:inherit;text-align:left;transition:background .12s,border-color .12s,transform .12s}',
+            '.shl-dev:hover{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.16)}.shl-dev[aria-current="true"]{background:rgba(74,144,226,.14);border-color:rgba(74,144,226,.6);box-shadow:inset 3px 0 0 var(--acc)}',
+            '.shl-dev .ic{position:relative;width:38px;height:38px;flex:none;border-radius:10px;display:grid;place-items:center;font-size:19px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08)}',
+            '.shl-dev .ic .shl-dot{position:absolute;right:-3px;bottom:-3px;border:2px solid #0b0606;width:12px;height:12px}',
+            '.shl-dev .tx{min-width:0;flex:1}.shl-dev .l1{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.shl-dev .l1 b{font:700 13.5px var(--mono);overflow-wrap:anywhere;color:#fff}',
+            '.shl-dev .l2{font-size:12px;opacity:.68;overflow-wrap:anywhere;margin-top:3px}.shl-dev .chev{opacity:.35;font-size:18px;flex:none}',
+            '.shl-dev.off .tx{opacity:.6}.shl-dev.off .ic{filter:grayscale(1);opacity:.7}',
+            '.shl-detail{width:600px;flex:none;border-left:1px solid rgba(255,255,255,.06);display:flex;flex-direction:column;min-height:0;background:rgba(255,255,255,.012)}',
+            '.shl-dscroll{flex:1;min-height:0;overflow-y:auto;padding:0 18px 18px}',
+            '.shl-hero{display:flex;gap:14px;align-items:center;padding:16px 18px 12px}',
+            '.shl-hero .ic{width:54px;height:54px;flex:none;border-radius:14px;display:grid;place-items:center;font-size:28px;background:rgba(var(--r),.1);border:1px solid rgba(var(--r),.32);box-shadow:0 0 16px rgba(var(--r),.15)}',
+            '.shl-hero h3{margin:0;font:700 17px/1.25 var(--mono);color:#fff;overflow-wrap:anywhere}.shl-hero .meta{font-size:12.5px;opacity:.7;margin-top:3px}.shl-hero .st{margin-top:7px;display:flex;gap:6px;flex-wrap:wrap}',
+            '.shl-back{display:none}',
+            '.shl-tabs{display:flex;gap:2px;padding:0 18px;border-bottom:1px solid rgba(255,255,255,.08)}',
+            '.shl-tab{position:relative;padding:10px 14px;border:0;background:transparent;color:#aaa;cursor:pointer;font:13px var(--mono);margin:0}.shl-tab:hover{color:#fff}',
+            '.shl-tab[aria-selected="true"]{color:var(--acc);font-weight:700}.shl-tab[aria-selected="true"]:after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;background:var(--acc);border-radius:2px}',
+            '.shl-tab .n{font-size:11px;opacity:.7;margin-left:5px}',
+            '.shl-pane{padding-top:14px}.shl-pane[hidden]{display:none}',
+            '.shl-card{border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.025);border-radius:12px;padding:12px 14px;margin-bottom:12px}',
+            '.shl-card>h4{margin:0 0 10px;font:700 11.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:#ccc;display:flex;align-items:center;gap:8px}.shl-card>h4 .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}',
+            '.shl-g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.shl-fg{margin:0 0 10px}.shl-fg:last-child{margin-bottom:0}',
+            '.shl-kv{display:grid;grid-template-columns:128px 1fr;gap:5px 12px;font-size:12.5px;margin:0}.shl-kv dt{opacity:.55}.shl-kv dd{margin:0;overflow-wrap:anywhere;font-family:var(--mono);font-size:12px}',
+            '.shl-chans{display:flex;flex-wrap:wrap;gap:6px}.shl-chan{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);font-size:12.5px}',
+            '.shl-bind{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:9px;background:rgba(61,220,132,.06);border:1px solid rgba(61,220,132,.25);margin-bottom:6px}.shl-bind .tx{flex:1;min-width:0;font-size:13px}.shl-bind .tx small{display:block;opacity:.65;font-size:11.5px}',
+            '.shl-bindform{display:grid;grid-template-columns:1fr 130px auto;gap:8px;align-items:end;margin-top:8px}',
+            '.shl-tl{position:relative;margin:0;padding:0 0 0 18px;list-style:none}.shl-tl:before{content:"";position:absolute;left:5px;top:4px;bottom:4px;width:1px;background:rgba(255,255,255,.12)}',
+            '.shl-tl li{position:relative;padding:0 0 10px;font-size:12.5px}.shl-tl li:before{content:"";position:absolute;left:-17px;top:5px;width:9px;height:9px;border-radius:50%;background:#0b0606;border:2px solid rgba(var(--r),.6)}.shl-tl time{display:block;font:11px var(--mono);opacity:.55}',
+            '.shl-acts{display:flex;gap:8px;flex-wrap:wrap}',
+            '.shl-empty{padding:40px 22px;text-align:center;opacity:.8;font-size:14px}.shl-empty .big{font-size:40px;margin-bottom:6px}.shl-empty p{margin:6px 0}',
+            /* Seitenleiste im Editor (Optik wie die übrigen Kategorien) */
+            '.shl-side{padding:4px 2px 6px;color:#eee;font:13px Consolas,"Courier New",monospace}',
+            '.shl-sum{display:flex;align-items:baseline;gap:8px}.shl-sum .v{font-size:26px;font-weight:700;color:#fff;text-shadow:0 0 8px rgba(255,0,0,.35)}.shl-sum .t{opacity:.75}',
+            '.shl-mini{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px}.shl-mini button{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);color:#ddd;font:12px Consolas,"Courier New",monospace;cursor:pointer}.shl-mini button:hover{border-color:rgba(255,255,255,.3);color:#fff}',
+            '.shl-hl{font-size:11.5px;opacity:.75;margin:6px 0 2px;display:flex;align-items:center;gap:7px}.shl-sub2{font-size:11.5px;opacity:.6;margin:2px 0 4px}',
+            '.shl-side .shl-btn{width:100%;margin-top:8px}.shl-side .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}.shl-side .row3 .shl-btn{padding:8px 4px;font-size:12px}',
+            '.shl-krows{margin-top:12px;border-top:1px solid rgba(255,0,0,.18);padding-top:6px}',
+            '.shl-krow{display:flex;width:100%;align-items:center;gap:8px;padding:7px 8px;border-radius:6px;cursor:pointer;border:1px solid transparent;background:transparent;color:#ddd;font:13px Consolas,"Courier New",monospace;text-align:left}.shl-krow:hover{background:rgba(60,0,0,.45);border-color:rgba(255,0,0,.3);color:#fff}.shl-krow .n{margin-left:auto;font-weight:700}',
+            '.shl-side .shl-bar{margin:10px 0 4px}.shl-side .shl-callout{margin:10px 0 0;font-size:12px}',
+            /* Anleitung / kleine Dialoge */
+            '.shl-setup{width:min(660px,96vw)}.shl-steps{padding:6px 22px 12px}',
             '.shl-step{display:flex;gap:14px;padding:12px 0;border-bottom:1px solid rgba(255,255,255,.07)}.shl-step:last-child{border-bottom:0}',
-            '.shl-step .no{flex:none;width:32px;height:32px;border-radius:50%;background:rgba(255,70,70,.3);border:1px solid rgba(255,90,90,.6);display:flex;align-items:center;justify-content:center;font-weight:700}',
-            '.shl-step.done .no{background:rgba(46,204,113,.3);border-color:rgba(46,204,113,.7)}',
-            '.shl-step b{display:block;margin-bottom:2px;font-size:14.5px}.shl-step p{margin:3px 0;font-size:13px;opacity:.85;line-height:1.5}',
-            '.shl-wait{display:flex;align-items:center;gap:10px;padding:10px 22px;font-size:13.5px;border-top:1px solid rgba(255,255,255,.08)}',
-            '.shl-spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.25);border-top-color:#ff8a8a;animation:shlspin 0.9s linear infinite}@keyframes shlspin{to{transform:rotate(360deg)}}',
-            /* breite Bildschirme: Angaben und Befehle nebeneinander */
-            '@media(min-width:1600px){.shl-admin{width:1580px}.shl-detail{width:960px}.shl-detail .shl-dtabs{display:none}.shl-detail .shl-dwrap{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:0 22px}.shl-detail .shl-dpane{display:block;padding-top:0}.shl-detail .shl-dpane.cmd{border-left:1px solid rgba(255,255,255,.08);padding-left:20px}}',
-            '@media(max-width:1180px){.shl-admin{width:97vw}.shl-detail{display:none}.shl-detail.show{display:block;position:absolute;inset:56px 0 0 0;width:auto;background:rgba(14,10,10,.98);border:0;z-index:5}.shl-filters{width:176px}}',
-            '@media(max-width:720px){.shl-body{flex-direction:column}.shl-filters{width:auto;border-right:0;border-bottom:1px solid rgba(255,255,255,.08);display:flex;gap:4px;overflow-x:auto}.shl-f,.shl-fh{flex:none;white-space:nowrap}.shl-opt{grid-template-columns:1fr}}'
+            '.shl-step .no{flex:none;width:32px;height:32px;border-radius:50%;background:rgba(var(--r),.22);border:1px solid rgba(255,90,90,.6);display:flex;align-items:center;justify-content:center;font:700 14px var(--mono)}',
+            '.shl-step.done .no{background:rgba(61,220,132,.25);border-color:rgba(61,220,132,.7)}',
+            '.shl-step b{display:block;margin-bottom:2px;font:700 14px var(--mono)}.shl-step p{margin:3px 0;font-size:13px;opacity:.85;line-height:1.5}',
+            '.shl-foot{display:flex;align-items:center;gap:10px;padding:12px 22px;font-size:13.5px;border-top:1px solid rgba(255,255,255,.08)}',
+            '.shl-spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.25);border-top-color:#ff6b6b;animation:shlspin .9s linear infinite;flex:none}@keyframes shlspin{to{transform:rotate(360deg)}}',
+            '.shl-form{padding:14px 22px 4px}',
+            /* Größen */
+            '@media(min-width:1700px){.shl-detail{width:720px}}',
+            '@media(max-width:1240px){.shl-detail{display:none}.shl-detail.show{display:flex;position:absolute;inset:0;width:auto;z-index:6;background:#080505;border:0}.shl-back{display:inline-flex}}',
+            '@media(max-width:900px){.shl-tool .q{order:3;flex-basis:100%}.shl-body{flex-direction:column}.shl-nav{width:auto;border-right:0;border-bottom:1px solid rgba(255,255,255,.06);display:flex;gap:4px;overflow-x:auto;padding:8px}.shl-nv{width:auto;flex:none}.shl-nh{display:none}.shl-opt{grid-template-columns:1fr}.shl-head .sub{display:none}.shl-bindform{grid-template-columns:1fr}}',
+            '@media(max-width:600px){.shl-ov{align-items:stretch}.shl-admin{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0}.shl-chips{display:none}.shl-tool{padding:8px 10px;flex-wrap:nowrap}.shl-tool .q{display:none}.shl-tool #shl-tl{flex:1;min-width:0;flex-wrap:nowrap;overflow-x:auto}.shl-tool .shl-btn{padding:6px 9px;font-size:12px}.shl-msq{display:block!important}.shl-kpis{display:flex;overflow-x:auto;padding:8px 10px;gap:6px}.shl-kpi{flex:none;min-width:96px;padding:6px 8px}.shl-kpi .v{font-size:17px}.shl-g2{grid-template-columns:1fr}.shl-kv{grid-template-columns:1fr}.shl-hero{padding:12px}.shl-dscroll{padding:0 12px 14px}}',
+            '@media(prefers-reduced-motion:reduce){.shl-ov,.shl-bar>i,.shl-spin{animation:none;transition:none}}'
         ].join('\n');
         doc.head.appendChild(st);
     }
-    function overlay(cls, title) {
-        injectStyles();
+
+    // Fokus über Neuaufbau hinweg erhalten (Elemente mit data-fk)
+    function keepFocus(root, fn) {
+        const a = doc.activeElement, key = a && root && root.contains(a) ? a.getAttribute('data-fk') : null;
+        fn();
+        if (key) { const n = Array.from(root.querySelectorAll('[data-fk]')).find(x => x.getAttribute('data-fk') === key); if (n) { try { n.focus({ preventScroll: true }); } catch (e) { /* ignore */ } } }
+    }
+    const editing = el => !!el && el.contains(doc.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(doc.activeElement.tagName) && doc.activeElement.type !== 'search';
+
+    /** Dialog-Gerüst: Kopf, Fokus-Falle, Escape, Fokus-Rückgabe beim Schließen */
+    function overlay(cls, title, o) {
+        o = o || {}; injectStyles();
+        const opener = doc.activeElement;
         const ov = h('div', { class: 'shl-ov' }), box = h('div', { class: 'shl-box ' + cls, role: 'dialog', 'aria-modal': 'true', 'aria-label': title });
-        const x = h('button', { class: 'shl-x', type: 'button', 'aria-label': 'Schließen', text: '×' });
-        box.appendChild(h('div', { class: 'shl-head' }, h('h2', { text: title }), x));
+        const x = h('button', { class: 'shl-x', type: 'button', 'aria-label': 'Schließen', title: 'Schließen (Esc)', text: '×' });
+        const chips = h('div', { class: 'shl-chips' });
+        box.appendChild(h('div', { class: 'shl-head' }, h('div', { class: 'shl-logo', 'aria-hidden': 'true', text: o.icon || '📡' }), h('div', { class: 'shl-ttl' }, h('h2', { text: title }), o.sub ? h('div', { class: 'sub', text: o.sub }) : null), chips, x));
         ov.appendChild(box); doc.body.appendChild(ov);
-        const st = { onClose: null }, esc = ev => { if (ev.key === 'Escape' && !doc.querySelector('.smc-ov, .smc-menu')) { ev.stopPropagation(); close(); } };
-        const close = () => { if (ov.parentNode) ov.remove(); doc.removeEventListener('keydown', esc, true); if (st.onClose) st.onClose(); };
-        doc.addEventListener('keydown', esc, true);
+        const st = { onClose: null };
+        const key = ev => {
+            if (ov !== Array.from(doc.querySelectorAll('.shl-ov')).pop()) return;                 // nur der oberste Dialog reagiert
+            if (ev.key === 'Escape' && !doc.querySelector('.smc-ov, .smc-menu')) { ev.stopPropagation(); close(); return; }
+            if (ev.key === 'Tab') {
+                const f = Array.from(box.querySelectorAll('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])')).filter(e => !e.disabled && e.offsetParent !== null);
+                if (!f.length) return; const first = f[0], last = f[f.length - 1];
+                if (ev.shiftKey && doc.activeElement === first) { ev.preventDefault(); last.focus(); } else if (!ev.shiftKey && doc.activeElement === last) { ev.preventDefault(); first.focus(); }
+            }
+        };
+        const close = () => { if (!ov.parentNode) return; ov.remove(); doc.removeEventListener('keydown', key, true); if (st.onClose) st.onClose(); try { if (opener && opener.isConnected) opener.focus(); } catch (e) { /* ignore */ } };
+        doc.addEventListener('keydown', key, true);
         x.addEventListener('click', close);
         ov.addEventListener('pointerdown', ev => { if (ev.target === ov) close(); });
-        return { ov: ov, box: box, close: close, st: st };
+        return { ov: ov, box: box, chips: chips, close: close, st: st };
     }
 
     // ======================================================================
@@ -398,28 +582,28 @@
     function openSetup(opts) {
         opts = opts || {};
         if (SETUP) return;
-        const d = overlay('shl-setup', 'Shelly-Helfer starten');
+        const d = overlay('shl-setup', 'Shelly-Helfer starten', { icon: '🧩', sub: 'Einmal einrichten – danach findet der Editor ihn von selbst' });
         SETUP = d; d.st.onClose = () => { SETUP = null; clearInterval(timer); };
-        const intro = h('p', { class: 'shl-note', style: 'padding:10px 22px 0;margin:0', text: 'Zum Suchen im Heimnetz braucht der Editor ein kleines Hilfsprogramm auf diesem PC. Das ist nötig, weil ein Browser aus Sicherheitsgründen nicht selbst im Heimnetz suchen darf. Beim Suchen liest das Programm nur. Befehle sendet es erst, wenn Sie im Editor ausdrücklich auf „▶ Ausführen“ klicken (ändernde Befehle fragen vorher nach).' });
-        const link = h('a', { class: 'shl-btn pri', href: HELPER_ZIP, download: HELPER_ZIP, style: 'display:inline-block;text-decoration:none;margin-top:6px', text: '⬇ Helfer-Paket herunterladen' });
+        const intro = h('p', { class: 'shl-note', style: 'padding:12px 22px 0;margin:0', text: 'Ein Browser darf aus Sicherheitsgründen nicht selbst im Heimnetz suchen. Das übernimmt ein kleines Hilfsprogramm auf diesem PC. Beim Suchen liest es nur. Befehle sendet es erst, wenn Sie ausdrücklich auf „▶ Ausführen“ klicken (ändernde Befehle fragen vorher nach).' });
+        const link = h('a', { class: 'shl-btn pri', href: HELPER_ZIP, download: HELPER_ZIP, style: 'margin-top:8px', text: '⬇ Helfer-Paket herunterladen' });
         const steps = h('div', { class: 'shl-steps' },
             h('div', { class: 'shl-step' }, h('div', { class: 'no', text: '1' }), h('div', null, h('b', { text: 'Paket herunterladen und entpacken' }), h('p', { text: 'Die Datei „' + HELPER_ZIP + '“ speichern, dann mit der rechten Maustaste „Alle extrahieren …“ wählen.' }), link)),
-            h('div', { class: 'shl-step' }, h('div', { class: 'no', text: '2' }), h('div', null, h('b', { text: '„Shelly-Helfer starten“ doppelklicken' }), h('p', { text: 'Windows zeigt eventuell „Der Computer wurde durch Windows geschützt“: auf „Weitere Informationen“ und dann „Trotzdem ausführen“ klicken. Beim allerersten Start lädt der Helfer einmalig ein kleines Hilfsprogramm (Node.js, ca. 30 MB) nach – das dauert etwa eine Minute.' }), h('p', { text: 'Es öffnet sich ein schwarzes Fenster mit „Shelly-Helfer läuft“. Dieses Fenster bitte offen lassen.' }))),
-            h('div', { class: 'shl-step', id: 'shl-step3' }, h('div', { class: 'no', text: '3' }), h('div', null, h('b', { text: 'Hierher zurückkommen' }), h('p', { text: 'Sobald der Helfer läuft, erkennt der Editor ihn von selbst und startet die Suche. Falls Ihr Browser fragt, ob diese Seite auf Geräte im lokalen Netzwerk zugreifen darf, bitte „Zulassen“ wählen.' }), h('p', { text: 'Tipp: Am besten Microsoft Edge oder Google Chrome verwenden.' }))));
-        const spin = h('i', { class: 'shl-spin' }), msg = h('span', { text: 'Suche nach dem Helfer …' });
+            h('div', { class: 'shl-step' }, h('div', { class: 'no', text: '2' }), h('div', null, h('b', { text: '„Shelly-Helfer starten“ doppelklicken' }), h('p', { text: 'Zeigt Windows „Der Computer wurde durch Windows geschützt“: „Weitere Informationen“ → „Trotzdem ausführen“. Beim allerersten Start lädt der Helfer einmalig Node.js (ca. 30 MB) nach – das dauert etwa eine Minute.' }), h('p', { text: 'Es öffnet sich ein schwarzes Fenster mit „Shelly-Helfer läuft“. Dieses Fenster bitte offen lassen.' }))),
+            h('div', { class: 'shl-step', id: 'shl-step3' }, h('div', { class: 'no', text: '3' }), h('div', null, h('b', { text: 'Hierher zurückkommen' }), h('p', { text: 'Sobald der Helfer läuft, erkennt der Editor ihn von selbst' + (opts.afterConnect ? ' und startet die Suche.' : '.') + ' Fragt der Browser, ob diese Seite auf Geräte im lokalen Netzwerk zugreifen darf: „Zulassen“ wählen.' }), h('p', { text: 'Tipp: Microsoft Edge oder Google Chrome verwenden.' }))));
+        const spin = h('i', { class: 'shl-spin', 'aria-hidden': 'true' }), msg = h('span', { role: 'status', text: 'Suche nach dem Helfer …' });
         const again = h('button', { class: 'shl-btn', type: 'button', text: 'Jetzt prüfen' });
-        const manual = h('details', { style: 'padding:6px 22px 14px;font-size:12.5px' }, h('summary', { style: 'cursor:pointer;opacity:.8', text: 'Hilft das nicht?' }),
+        const manual = h('details', { style: 'padding:4px 22px 16px;font-size:12.5px' }, h('summary', { style: 'cursor:pointer;opacity:.8', text: 'Hilft das nicht?' }),
             h('p', { class: 'shl-note', text: '• Läuft das schwarze Fenster? Dann im Browser http://127.0.0.1:48620 öffnen. Steht dort „Eine Seite wurde abgelehnt“, auf „Diese Seite erlauben“ klicken.' }),
-            h('p', { class: 'shl-note', text: '• Haben Sie im Browser „Blockieren“ gewählt? Auf das Schloss-Symbol in der Adresszeile klicken → Website-Einstellungen → „Zugriff auf lokales Netzwerk“ → Zulassen.' }),
-            h('p', { class: 'shl-note', text: '• Kein Windows-PC? Im Paket liegt eine Anleitung (LIES-MICH.txt) für Mac und Linux. Als Notlösung erzeugt „node shelly-engine.js“ eine Datei, die sich im Verwaltungsfenster unter „Optionen → Inventar-Datei importieren“ einlesen lässt.' }));
-        d.box.append(intro, steps, h('div', { class: 'shl-wait' }, spin, msg, h('span', { style: 'flex:1' }), again), manual);
+            h('p', { class: 'shl-note', text: '• Im Browser „Blockieren“ gewählt? Schloss-Symbol in der Adresszeile → Website-Einstellungen → „Zugriff auf lokales Netzwerk“ → Zulassen.' }),
+            h('p', { class: 'shl-note', text: '• Kein Windows-PC? Im Paket liegt eine Anleitung (LIES-MICH.txt) für Mac und Linux. Als Notlösung erzeugt „node shelly-engine.js“ eine Datei, die sich im Verwaltungsfenster unter „⚙ Einstellungen → Inventar importieren“ einlesen lässt.' }));
+        d.box.append(intro, steps, h('div', { class: 'shl-foot' }, spin, msg, h('span', { style: 'flex:1' }), again), manual);
         let busy = false;
         const check = async () => {
             if (busy) return; busy = true; spin.style.display = ''; msg.textContent = 'Suche nach dem Helfer …';
             const f = await findHelper(() => { msg.textContent = 'Falls Ihr Browser jetzt fragt: bitte „Zulassen“ wählen …'; });
             busy = false;
             if (!SETUP) return;
-            if (f.ok) { spin.style.display = 'none'; msg.textContent = '✓ Helfer gefunden.'; const s3 = d.box.querySelector('#shl-step3'); if (s3) s3.classList.add('done'); await sleep(500); d.close(); if (opts.afterConnect) runScan(); emit(); }
+            if (f.ok) { spin.style.display = 'none'; msg.textContent = '✓ Helfer gefunden.'; const s3 = d.box.querySelector('#shl-step3'); if (s3) s3.classList.add('done'); await sleep(500); d.close(); emit(false); if (opts.afterConnect) runScan(); }
             else msg.textContent = 'Der Helfer wurde noch nicht gefunden. Es wird weiter gesucht …';
         };
         again.addEventListener('click', check);
@@ -428,168 +612,359 @@
     }
 
     // ======================================================================
-    // Verwaltungsfenster
+    // Verwaltungsfenster: Zustand, Filter, Zählungen
     // ======================================================================
-    const UI = { filter: 'alle', vendor: '', q: '', sel: null, tab: 'info', showOpt: false, win: null };
+    const STATUS = [
+        ['', '📋', 'Alle Geräte', ''], ['online', '●', 'Erreichbar', 'ok'], ['offline', '○', 'Nicht erreichbar', 'bad'], ['neu', '★', 'Neu gefunden', 'warn'],
+        ['passwort', '🔒', 'Passwort nötig', 'lock'], ['unbound', '📍', 'Ohne Grundriss', ''], ['ausgeblendet', '🙈', 'Ausgeblendet', '']
+    ];
+    const UI = { vendor: '', kind: '', status: '', q: '', sel: null, tab: 'info', showOpt: false, win: null, detSig: '' };
     function devicesList(inv) { return Object.keys(inv.devices).map(k => inv.devices[k]); }
-    function counts(inv) {
-        const raw = devicesList(inv), all = raw.filter(d => !d.hidden);
-        const inV = UI.vendor ? all.filter(d => vendorOf(d) === UI.vendor) : all;
-        const c = { alle: inV.length, neu: 0, offline: 0, passwort: 0, ausgeblendet: raw.filter(d => !d.hidden ? false : (!UI.vendor || vendorOf(d) === UI.vendor)).length, vendors: {}, total: all.length };
-        KINDS.forEach(k => { c[k[0]] = 0; });
-        all.forEach(d => { c.vendors[vendorOf(d)] = (c.vendors[vendorOf(d)] || 0) + 1; });
-        inV.forEach(d => { c[KIND[d.kind] ? d.kind : 'sonstiges']++; if (d.isNew) c.neu++; if (d.reachable === false) c.offline++; if (d.auth && d.auth.enabled && d.auth.ok === false) c.passwort++; });
+    const kindKey = d => KIND[d.kind] ? d.kind : 'sonstiges';
+    const needsPw = d => !!(d.auth && d.auth.enabled && d.auth.ok === false);
+    function statusMatch(d, s, bound) {
+        if (s === 'ausgeblendet') return !!d.hidden;
+        if (d.hidden) return false;
+        if (s === 'online') return d.reachable !== false;
+        if (s === 'offline') return d.reachable === false;
+        if (s === 'neu') return !!d.isNew;
+        if (s === 'passwort') return needsPw(d);
+        if (s === 'unbound') return !bound.has(d.id);
+        return true;
+    }
+    function textMatch(d, q) {
+        if (!q) return true;
+        const hay = [displayName(d), d.name, d.custom, d.note, d.ip, d.mac, d.hostname, d.modelName, d.model, d.summary, kindOf(d).label, vendorInfo(vendorOf(d)).name].concat((d.channels || []).map(c => c.name || '')).join(' ').toLowerCase();
+        return q.split(/\s+/).every(t => hay.indexOf(t) >= 0);
+    }
+    /** Facetten: Hersteller zählt über alles, Art innerhalb des Herstellers, Status innerhalb Hersteller + Art. */
+    function counts(inv, bound) {
+        inv = inv || loadInv(); bound = bound || boundIds();
+        const all = devicesList(inv), vis = all.filter(d => !d.hidden);
+        const c = { total: vis.length, alle: 0, vendors: {}, kinds: {}, status: {}, neu: 0, offline: 0, passwort: 0, hiddenAll: all.length - vis.length };
+        vis.forEach(d => { c.vendors[vendorOf(d)] = (c.vendors[vendorOf(d)] || 0) + 1; });
+        const inV = all.filter(d => !UI.vendor || vendorOf(d) === UI.vendor);
+        inV.filter(d => !d.hidden).forEach(d => { c.kinds[kindKey(d)] = (c.kinds[kindKey(d)] || 0) + 1; });
+        const inVK = inV.filter(d => !UI.kind || kindKey(d) === UI.kind);
+        STATUS.forEach(s => { c.status[s[0]] = inVK.filter(d => statusMatch(d, s[0], bound)).length; });
+        // für Seitenleiste und ältere Aufrufer
+        c.alle = vis.length; KINDS.forEach(k => { c[k[0]] = vis.filter(d => kindKey(d) === k[0]).length; });
+        c.neu = vis.filter(d => d.isNew).length; c.offline = vis.filter(d => d.reachable === false).length; c.passwort = vis.filter(needsPw).length;
+        c.online = vis.length - c.offline; c.unbound = vis.filter(d => !bound.has(d.id)).length; c.bound = vis.length - c.unbound;
         return c;
     }
-    function applyFilter(inv) {
-        const q = UI.q.trim().toLowerCase(), f = UI.filter;
-        return devicesList(inv).filter(d => {
-            if (UI.vendor && vendorOf(d) !== UI.vendor) return false;
-            if (f === 'ausgeblendet') { if (!d.hidden) return false; } else if (d.hidden) return false;
-            if (f === 'neu' && !d.isNew) return false;
-            if (f === 'offline' && d.reachable !== false) return false;
-            if (f === 'passwort' && !(d.auth && d.auth.enabled && d.auth.ok === false)) return false;
-            if (KIND[f] && (KIND[d.kind] ? d.kind : 'sonstiges') !== f) return false;
-            if (q) { const hay = [displayName(d), d.name, d.custom, d.note, d.ip, d.mac, d.hostname, d.modelName, d.model, d.summary, kindOf(d).label, vendorInfo(vendorOf(d)).name].concat((d.channels || []).map(c => c.name || '')).join(' ').toLowerCase(); if (hay.indexOf(q) < 0) return false; }
-            return true;
-        }).sort((a, b) => (b.isNew ? 1 : 0) - (a.isNew ? 1 : 0) || (a.reachable === false ? 1 : 0) - (b.reachable === false ? 1 : 0) || displayName(a).localeCompare(displayName(b), 'de'));
+    function applyFilter(inv, bound) {
+        const q = UI.q.trim().toLowerCase();
+        return devicesList(inv).filter(d => (!UI.vendor || vendorOf(d) === UI.vendor) && (!UI.kind || kindKey(d) === UI.kind) && statusMatch(d, UI.status, bound) && textMatch(d, q))
+            .sort((a, b) => (b.isNew ? 1 : 0) - (a.isNew ? 1 : 0) || (a.reachable === false ? 1 : 0) - (b.reachable === false ? 1 : 0) || displayName(a).localeCompare(displayName(b), 'de'));
     }
+    /** Ältere Aufrufe mit einem einzigen Filterwort (alle, neu, offline, passwort, ausgeblendet oder eine Art) werden übersetzt. */
+    function applyLegacyFilter(f) {
+        if (!f) return;
+        if (f === 'alle') { UI.kind = ''; UI.status = ''; }
+        else if (KIND[f]) { UI.kind = f; UI.status = ''; }
+        else if (STATUS.some(s => s[0] === f)) { UI.status = f; }
+        UI.q = '';
+    }
+
+    // ======================================================================
+    // Verwaltungsfenster: Aufbau
+    // ======================================================================
     function openWindow(filter, opts) {
         opts = opts || {};
-        if (filter) { UI.filter = filter; UI.q = ''; }
+        applyLegacyFilter(filter);
         if (opts.vendor !== undefined) UI.vendor = opts.vendor;
+        if (opts.kind !== undefined) UI.kind = opts.kind;
+        if (opts.status !== undefined) UI.status = opts.status;
         if (opts.select) { UI.sel = opts.select; UI.tab = opts.tab || UI.tab; }
-        if (UI.win && UI.win.ov.isConnected) { renderWindow(); return; }
-        const d = overlay('shl-admin', 'Smart-Geräte'); UI.win = d;
-        const top = h('div', { class: 'shl-top' }), prog = h('div', { class: 'shl-prog' }), note = h('div', { id: 'shl-note' }), opt = h('div', { id: 'shl-opt' });
-        const body = h('div', { class: 'shl-body' }), filt = h('div', { class: 'shl-filters', id: 'shl-filters' }), mid = h('div', { class: 'shl-mid' }), det = h('div', { class: 'shl-detail', id: 'shl-detail' });
-        const search = h('input', { class: 'shl-in', type: 'search', id: 'shl-q', placeholder: 'Suchen: Name, Notiz, IP, Modell, Hersteller …', 'aria-label': 'Geräte suchen', value: UI.q });
-        let tm = null; search.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(() => { UI.q = search.value; renderList(); }, 120); });
-        mid.append(h('div', { class: 'shl-search' }, search), h('div', { class: 'shl-list', id: 'shl-list' }));
-        body.append(filt, mid, det);
-        d.box.append(top, prog, note, opt, body);
-        LISTEN.push(renderWindow); d.st.onClose = () => { UI.win = null; const i = LISTEN.indexOf(renderWindow); if (i >= 0) LISTEN.splice(i, 1); };
-        renderWindow();
+        UI.detSig = '';
+        if (UI.win && UI.win.ov.isConnected) { const s = UI.win.box.querySelector('#shl-q'); if (s) s.value = UI.q; renderWindow(true); return; }
+        const d = overlay('shl-admin', 'Smart-Geräte', { icon: '📡', sub: 'Inventar, Grundriss-Zuordnung und Befehle' }); UI.win = d;
+        const tool = h('div', { class: 'shl-tool', id: 'shl-tool' });
+        const search = h('input', { class: 'shl-in', type: 'search', id: 'shl-q', placeholder: 'Suchen: Name, Notiz, IP, Modell, Hersteller …', 'aria-label': 'Geräte durchsuchen', value: UI.q, autocomplete: 'off' });
+        let tm = null; search.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(() => { UI.q = search.value; renderKpis(); renderList(); }, 120); });
+        tool.append(h('div', { id: 'shl-tl', class: 'shl-acts' }), h('div', { class: 'q' }, search), h('div', { id: 'shl-tr', class: 'shl-acts' }));
+        const body = h('div', { class: 'shl-body' });
+        const msq = h('input', { class: 'shl-in', type: 'search', placeholder: 'Geräte suchen …', 'aria-label': 'Geräte durchsuchen', autocomplete: 'off' });   // schmale Bildschirme
+        msq.addEventListener('input', () => { search.value = msq.value; search.dispatchEvent(new Event('input')); });
+        const mid = h('div', { class: 'shl-mid' }, h('div', { class: 'shl-msq' }, msq), h('div', { class: 'shl-listhead', id: 'shl-lh' }), h('div', { class: 'shl-list', id: 'shl-list', 'aria-label': 'Geräte' }));
+        body.append(h('nav', { class: 'shl-nav', id: 'shl-nav', 'aria-label': 'Filter nach Hersteller und Art' }), mid, h('section', { class: 'shl-detail', id: 'shl-detail', 'aria-label': 'Gerätedetails' }));
+        d.box.append(tool, h('div', { class: 'shl-prog', id: 'shl-prog' }), h('div', { id: 'shl-note' }), h('div', { id: 'shl-opt' }), h('div', { class: 'shl-kpis', id: 'shl-kpis', role: 'group', 'aria-label': 'Status-Filter' }), body);
+        const onEmit = data => renderWindow(data); LISTEN.push(onEmit);
+        d.st.onClose = () => { UI.win = null; const i = LISTEN.indexOf(onEmit); if (i >= 0) LISTEN.splice(i, 1); };
+        renderWindow(true);
         setTimeout(() => { try { search.focus(); } catch (e) { /* ignore */ } }, 50);
+        // Helfer-Status still prüfen, wenn er hier schon einmal lief (sonst keine Browser-Rückfrage auslösen)
+        if (!H.info && safe(() => global.localStorage.getItem(LS_SEEN), '')) findHelper().then(() => emit(false)).catch(() => { /* ignore */ });
     }
-    function renderWindow() {
+    function renderWindow(data) {
         const win = UI.win; if (!win || !win.ov.isConnected) return;
-        const inv = loadInv(), box = win.box, c = counts(inv), manage = canManage();
-        // obere Leiste
-        const top = box.querySelector('.shl-top'); top.replaceChildren();
-        const hs = RUN.helper || H.info;
-        const scanBtn = h('button', { class: 'shl-btn pri', type: 'button', id: 'shl-scan', text: RUN.state === 'running' || RUN.state === 'connecting' ? '⏳ Suche läuft …' : '🔍 Shelly-Geräte suchen', disabled: RUN.state === 'running' || RUN.state === 'connecting' || !manage, title: 'Sucht Shelly-Geräte im Heimnetz (über den Shelly-Helfer)', onclick: () => runScan() });
-        top.append(scanBtn);
-        if (RUN.state === 'running' || RUN.state === 'connecting') top.append(h('button', { class: 'shl-btn', type: 'button', text: 'Abbrechen', onclick: cancelScan }));
-        top.append(h('button', { class: 'shl-btn', type: 'button', id: 'shl-add', text: '＋ Gerät hinzufügen', disabled: !manage, title: 'Gerät eines anderen Herstellers (Tasmota, WLED, Hue …) von Hand anlegen', onclick: () => openAddDevice() }));
-        top.append(h('button', { class: 'shl-btn', type: 'button', id: 'shl-lib', text: '📚 Befehlsbibliothek', disabled: !CM(), onclick: () => CM() && CM().openLibrary({ vendor: UI.vendor || undefined }) }));
-        top.append(h('span', { class: 'shl-hstat grow', text: 'Letzte Suche: ' + ago(inv.lastScanAt) + (hs ? ' · Helfer ' + hs.version + ' verbunden' : (safe(() => global.localStorage.getItem(LS_SEEN), '') ? ' · Helfer nicht verbunden' : '')) }));
-        top.append(h('button', { class: 'shl-btn sm', type: 'button', text: (UI.showOpt ? '▾' : '▸') + ' Optionen', onclick: () => { UI.showOpt = !UI.showOpt; renderWindow(); } }));
+        renderChrome();
+        if (data !== false) { renderKpis(); renderNav(); renderList(); renderDetail(); }
+    }
+    const running = () => RUN.state === 'running' || RUN.state === 'connecting';
+    function renderChrome() {
+        const win = UI.win, box = win.box, inv = loadInv(), manage = canManage(), hs = RUN.helper || H.info;
+        // Kopf: Helfer-Status und letzte Suche
+        win.chips.replaceChildren(
+            hs ? h('span', { class: 'shl-chip', title: 'Der Shelly-Helfer läuft auf diesem PC (Anschluss ' + (H.base ? H.base.port : '?') + ').' }, h('i', { class: 'shl-dot ok' }), 'Helfer ' + (hs.version || '') + ' verbunden')
+               : h('button', { class: 'shl-chip', type: 'button', title: 'Helfer prüfen bzw. Anleitung zum Starten öffnen', onclick: async () => { const f = await findHelper(); if (!f.ok) openSetup({}); emit(false); } }, h('i', { class: 'shl-dot idle' }), 'Helfer nicht verbunden'),
+            h('span', { class: 'shl-chip', title: inv.lastScanAt ? fmtDT(inv.lastScanAt) : 'Noch keine Suche' }, '⟳ Letzte Suche: ' + ago(inv.lastScanAt)));
+        // Werkzeugleiste (das Suchfeld bleibt stehen – es darf beim Neuaufbau nie den Fokus verlieren)
+        const tl = box.querySelector('#shl-tl'), tr = box.querySelector('#shl-tr');
+        keepFocus(tl, () => tl.replaceChildren(running()
+                ? h('button', { class: 'shl-btn', type: 'button', 'data-fk': 'cancel', text: '■ Suche abbrechen', onclick: cancelScan })
+                : h('button', { class: 'shl-btn pri', type: 'button', id: 'shl-scan', 'data-fk': 'scan', text: '🔍 Geräte suchen', disabled: !manage, title: manage ? 'Sucht Shelly-Geräte im Heimnetz (über den Shelly-Helfer) und gleicht sie mit dem Inventar ab' : 'Für diesen Benutzer nicht freigegeben', onclick: () => runScan() }),
+            h('button', { class: 'shl-btn', type: 'button', id: 'shl-add', 'data-fk': 'add', text: '＋ Gerät hinzufügen', disabled: !manage, title: 'Gerät eines anderen Herstellers (Tasmota, WLED, Hue …) von Hand anlegen', onclick: () => openAddDevice() }),
+            h('button', { class: 'shl-btn', type: 'button', id: 'shl-lib', 'data-fk': 'lib', text: '📚 Befehlsbibliothek', disabled: !CM(), onclick: () => CM() && CM().openLibrary({ vendor: UI.vendor || undefined }) })));
+        keepFocus(tr, () => tr.replaceChildren(h('button', { class: 'shl-btn ghost', type: 'button', 'data-fk': 'opt', 'aria-expanded': UI.showOpt ? 'true' : 'false', 'aria-controls': 'shl-opt', text: '⚙ Einstellungen', onclick: () => { UI.showOpt = !UI.showOpt; renderChrome(); } })));
         // Fortschritt
-        const prog = box.querySelector('.shl-prog'); prog.replaceChildren();
-        if (RUN.state === 'running' || RUN.state === 'connecting') {
-            prog.append(h('div', { class: 'shl-bar' }, h('i', { style: 'width:' + Math.max(RUN.state === 'connecting' ? 3 : 2, RUN.percent) + '%' })), h('div', { class: 'shl-note', text: (RUN.state === 'connecting' ? (RUN.slow ? 'Falls Ihr Browser jetzt fragt, ob diese Seite auf Geräte im lokalen Netzwerk zugreifen darf: bitte „Zulassen“ wählen …' : RUN.text) : RUN.text + (RUN.found ? ' – bisher ' + RUN.found + ' Shelly' : '')) }));
-        }
+        const prog = box.querySelector('#shl-prog'); prog.replaceChildren();
+        if (running()) prog.append(h('div', { class: 'shl-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(RUN.percent || 0)) }, h('i', { style: 'width:' + Math.max(3, RUN.percent || 0) + '%' })),
+            h('div', { class: 'shl-note', role: 'status', text: RUN.state === 'connecting' ? (RUN.slow ? 'Falls Ihr Browser jetzt fragt, ob diese Seite auf Geräte im lokalen Netzwerk zugreifen darf: bitte „Zulassen“ wählen …' : RUN.text) : RUN.text + (RUN.found ? ' – bisher ' + RUN.found + ' gefunden' : '') }));
         // Meldung
         const note = box.querySelector('#shl-note'); note.replaceChildren();
-        if (RUN.state === 'error') note.append(h('div', { class: 'shl-err', text: RUN.error, role: 'alert' }));
+        if (RUN.state === 'error') note.append(h('div', { class: 'shl-msg err', role: 'alert' }, h('div', { class: 'grow' }, h('b', { text: 'Suche fehlgeschlagen: ' }), RUN.error), h('button', { class: 'shl-btn sm ghost', type: 'button', text: 'OK', onclick: () => { RUN.state = 'idle'; emit(false); } })));
         else if (RUN.state === 'done' && RUN.report) {
             const r = RUN.report;
-            note.append(h('div', { class: r.warning ? 'shl-warn' : 'shl-ok', role: 'status' },
-                h('b', { text: r.warning ? 'Bitte prüfen: ' : 'Suche abgeschlossen: ' }), doc.createTextNode(r.warning || (r.found + ' Shelly gefunden – ' + r.text + '.')),
+            note.append(h('div', { class: 'shl-msg ' + (r.warning ? 'warn' : 'ok'), role: 'status' }, h('div', { class: 'grow' },
+                h('b', { text: r.warning ? 'Bitte prüfen: ' : 'Suche abgeschlossen: ' }), r.warning || (r.found + ' gefunden – ' + r.text + '.'),
                 r.changed.length ? h('div', { class: 'shl-note', text: 'Geändert: ' + r.changed.slice(0, 4).map(x => displayName(inv.devices[x.id] || {}) + ' (' + x.what + ')').join('; ') + (r.changed.length > 4 ? ' … und ' + (r.changed.length - 4) + ' weitere' : '') }) : null,
-                h('div', { class: 'shl-act', style: 'margin-top:6px' }, r.news.length ? h('button', { class: 'shl-btn sm', type: 'button', text: '🆕 Neue anzeigen (' + r.news.length + ')', onclick: () => { UI.filter = 'neu'; renderWindow(); } }) : null, r.missing.length ? h('button', { class: 'shl-btn sm', type: 'button', text: '⚠ Nicht erreichbare anzeigen (' + r.missing.length + ')', onclick: () => { UI.filter = 'offline'; renderWindow(); } }) : null, h('button', { class: 'shl-btn sm', type: 'button', text: 'OK', onclick: () => { RUN.state = 'idle'; RUN.report = null; emit(); } }))));
+                h('div', { class: 'acts' },
+                    r.news.length ? h('button', { class: 'shl-btn sm', type: 'button', text: '★ Neue anzeigen (' + r.news.length + ')', onclick: () => { UI.status = 'neu'; UI.kind = ''; emit(true); } }) : null,
+                    r.missing.length ? h('button', { class: 'shl-btn sm', type: 'button', text: '○ Nicht erreichbare anzeigen (' + r.missing.length + ')', onclick: () => { UI.status = 'offline'; UI.kind = ''; emit(true); } }) : null)),
+                h('button', { class: 'shl-btn sm ghost', type: 'button', text: 'OK', onclick: () => { RUN.state = 'idle'; RUN.report = null; emit(false); } })));
         }
-        // Optionen
-        const opt = box.querySelector('#shl-opt'); opt.replaceChildren(); opt.className = UI.showOpt ? 'shl-opt' : '';
-        if (UI.showOpt) {
-            const pw = h('input', { class: 'shl-in', type: 'password', autocomplete: 'off', placeholder: 'nur nötig bei geschützten Geräten', value: OPTS.password }); pw.addEventListener('input', () => { OPTS.password = pw.value; });
-            const sn = h('input', { class: 'shl-in', type: 'text', placeholder: 'leer lassen = automatisch (z. B. 192.168.1.0/24, 192.168.20.0/24)', value: OPTS.subnets }); sn.addEventListener('input', () => { OPTS.subnets = sn.value; });
-            const file = h('input', { type: 'file', accept: 'application/json,.json', style: 'display:none' }); file.addEventListener('change', () => { if (file.files[0]) importFile(file.files[0]); file.value = ''; });
-            opt.append(h('div', null, h('label', { text: 'Passwort der Shelly-Geräte (wird nicht gespeichert)' }), pw), h('div', null, h('label', { text: 'Weitere Suchbereiche (z. B. anderes Netz / VLAN)' }), sn),
-                h('div', { class: 'full shl-act' }, h('button', { class: 'shl-btn sm', type: 'button', text: '📥 Inventar-Datei importieren', disabled: !manage, onclick: () => file.click() }), file,
-                    h('button', { class: 'shl-btn sm', type: 'button', text: '📤 Inventar exportieren', onclick: exportInv }),
-                    h('button', { class: 'shl-btn sm dan', type: 'button', text: '🗑 Inventar leeren', disabled: !manage, onclick: clearInv }),
-                    h('span', { class: 'shl-note', style: 'margin:0', text: 'Das Inventar ist Teil von „JSON exportieren“ und wird mit gesichert.' })));
-        }
-        // Filter: Hersteller + Art
-        const filt = box.querySelector('#shl-filters'); filt.replaceChildren();
-        const vrow = (id, icon, label, n) => h('div', { class: 'shl-f' + (UI.vendor === id ? ' on' : ''), role: 'button', tabindex: '0', 'data-vendor': id, onclick: () => { UI.vendor = id; UI.sel = null; renderWindow(); } }, h('span', { text: icon }), h('span', { text: label }), h('span', { class: 'n', text: String(n) }));
-        const fusedVendors = vendorList().filter(v => c.vendors[v.id]);
-        Object.keys(c.vendors).forEach(id => { if (!fusedVendors.some(v => v.id === id)) fusedVendors.push(vendorInfo(id)); });
-        if (fusedVendors.length > 1 || UI.vendor) { filt.append(h('div', { class: 'shl-fh', text: 'Hersteller' }), vrow('', '🌐', 'Alle Hersteller', c.total)); fusedVendors.forEach(v => filt.append(vrow(v.id, v.icon || '•', v.name, c.vendors[v.id] || 0))); filt.append(h('div', { class: 'shl-fh', text: 'Art' })); }
-        const frow = (key, icon, label, cls) => h('div', { class: 'shl-f' + (UI.filter === key ? ' on' : ''), role: 'button', tabindex: '0', 'data-filter': key, onclick: () => { UI.filter = key; UI.sel = null; renderWindow(); } }, h('span', { text: icon }), h('span', { text: label }), h('span', { class: 'n', text: String(c[key] || 0) }));
-        filt.append(frow('alle', '📋', 'Alle Geräte'));
-        KINDS.forEach(k => { if (c[k[0]]) filt.append(frow(k[0], k[1], k[2])); });
-        filt.append(h('div', { class: 'shl-fh', text: 'Status' }), frow('neu', '🆕', 'Neu gefunden'), frow('offline', '⚠', 'Nicht erreichbar'), frow('passwort', '🔒', 'Passwort nötig'), frow('ausgeblendet', '👁', 'Ausgeblendet'));
-        renderList(); renderDetail();
+        // Einstellungen
+        const opt = box.querySelector('#shl-opt');
+        if (!UI.showOpt) { opt.replaceChildren(); opt.className = ''; return; }
+        if (opt.className === 'shl-opt' && opt.childNodes.length) return;                     // offen lassen, Eingaben nicht verlieren
+        opt.className = 'shl-opt';
+        const pw = h('input', { class: 'shl-in', type: 'password', id: 'shl-pw', autocomplete: 'off', placeholder: 'nur nötig bei geschützten Geräten', value: OPTS.password }); pw.addEventListener('input', () => { OPTS.password = pw.value; });
+        const sn = h('input', { class: 'shl-in', type: 'text', id: 'shl-sn', placeholder: 'leer = automatisch, z. B. 192.168.20.0/24', value: OPTS.subnets }); sn.addEventListener('input', () => { OPTS.subnets = sn.value; });
+        const file = h('input', { type: 'file', accept: 'application/json,.json', style: 'display:none' }); file.addEventListener('change', () => { if (file.files[0]) importFile(file.files[0]); file.value = ''; });
+        opt.append(h('div', null, h('h4', { text: 'Suche' })), h('div'),
+            h('div', null, h('label', { class: 'shl-lbl', for: 'shl-pw', text: 'Passwort der Shelly-Geräte' }), pw, h('div', { class: 'shl-note', text: 'Wird nicht gespeichert – nur für Suche und Befehle in dieser Sitzung.' })),
+            h('div', null, h('label', { class: 'shl-lbl', for: 'shl-sn', text: 'Weitere Netzbereiche (VLAN, Gäste-Netz …)' }), sn, h('div', { class: 'shl-note', text: 'Mehrere mit Komma trennen.' })),
+            h('div', { class: 'full' }, h('h4', { text: 'Inventar' })),
+            h('div', { class: 'full shl-acts' }, h('button', { class: 'shl-btn sm', type: 'button', text: '📥 Inventar importieren', disabled: !canManage(), onclick: () => file.click() }), file,
+                h('button', { class: 'shl-btn sm', type: 'button', text: '📤 Inventar exportieren', onclick: exportInv }),
+                h('a', { class: 'shl-btn sm', href: HELPER_ZIP, download: HELPER_ZIP, text: '⬇ Helfer-Paket' }),
+                h('button', { class: 'shl-btn sm ghost', type: 'button', text: '🧩 Anleitung Helfer', onclick: () => openSetup({}) }),
+                h('span', { style: 'flex:1' }),
+                h('button', { class: 'shl-btn sm dan', type: 'button', text: '🗑 Inventar leeren', disabled: !canManage(), onclick: clearInv })),
+            h('div', { class: 'full shl-note', style: 'margin:0', text: 'Das Inventar ist Teil von „JSON exportieren“ und wird damit gesichert.' }));
+    }
+    function renderKpis() {
+        const win = UI.win; if (!win) return;
+        const el = win.box.querySelector('#shl-kpis'), inv = loadInv(), bound = boundIds(), c = counts(inv, bound), proj = projectAvailable();
+        keepFocus(el, () => {
+            el.replaceChildren();
+            STATUS.forEach(s => {
+                const n = c.status[s[0]] || 0;
+                if (s[0] === 'ausgeblendet' && !n && UI.status !== 'ausgeblendet') return;
+                if (s[0] === 'unbound' && !proj) return;
+                if ((s[0] === 'passwort') && !n && UI.status !== s[0]) return;
+                el.append(h('button', { class: 'shl-kpi ' + s[3] + (n ? '' : ' zero'), type: 'button', 'data-fk': 'kpi:' + s[0], 'aria-pressed': UI.status === s[0] ? 'true' : 'false', title: s[0] ? 'Nur „' + s[2] + '“ anzeigen' : 'Alle anzeigen', onclick: () => { UI.status = UI.status === s[0] ? '' : s[0]; UI.sel = null; UI.detSig = ''; renderKpis(); renderList(); renderDetail(); } },
+                    h('span', { class: 'v' }, s[3] === 'ok' ? h('i', { class: 'shl-dot ok' }) : null, String(n)), h('span', { class: 't', text: s[2] })));
+            });
+        });
+    }
+    function renderNav() {
+        const win = UI.win; if (!win) return;
+        const nav = win.box.querySelector('#shl-nav'), inv = loadInv(), c = counts(inv);
+        keepFocus(nav, () => {
+            nav.replaceChildren();
+            const item = (fk, icon, label, n, on, fn) => h('button', { class: 'shl-nv', type: 'button', 'data-fk': fk, 'aria-pressed': on ? 'true' : 'false', onclick: fn }, h('span', { class: 'i', 'aria-hidden': 'true', text: icon }), h('span', { class: 'l', text: label }), h('span', { class: 'n', text: String(n) }));
+            const vs = vendorList().filter(v => c.vendors[v.id]); Object.keys(c.vendors).forEach(id => { if (!vs.some(v => v.id === id)) vs.push(vendorInfo(id)); });
+            if (vs.length > 1 || UI.vendor) {
+                nav.append(h('div', { class: 'shl-nh', text: 'Hersteller' }), item('v:', '🌐', 'Alle Hersteller', c.total, !UI.vendor, () => { UI.vendor = ''; UI.sel = null; emit(true); }));
+                vs.forEach(v => nav.append(item('v:' + v.id, v.icon || '•', v.name, c.vendors[v.id] || 0, UI.vendor === v.id, () => { UI.vendor = v.id; UI.kind = ''; UI.sel = null; emit(true); })));
+            }
+            nav.append(h('div', { class: 'shl-nh', text: 'Art' }), item('k:', '▦', 'Alle Arten', Object.keys(c.kinds).reduce((s, k) => s + c.kinds[k], 0), !UI.kind, () => { UI.kind = ''; UI.sel = null; emit(true); }));
+            KINDS.forEach(k => { if (c.kinds[k[0]] || UI.kind === k[0]) nav.append(item('k:' + k[0], k[1], k[2], c.kinds[k[0]] || 0, UI.kind === k[0], () => { UI.kind = k[0]; UI.sel = null; emit(true); })); });
+        });
     }
     function renderList() {
         const win = UI.win; if (!win) return;
-        const inv = loadInv(), list = win.box.querySelector('#shl-list'); if (!list) return; list.replaceChildren();
-        const items = applyFilter(inv), multi = new Set(devicesList(inv).map(vendorOf)).size > 1;
-        if (!items.length) {
-            const total = devicesList(inv).length;
-            list.append(h('div', { class: 'shl-empty' }, total ? 'Keine Geräte für diesen Filter.' : h('div', null, h('div', { style: 'font-size:34px', text: '📡' }), h('p', { text: 'Noch keine Geräte im Inventar.' }), h('p', { class: 'shl-note', text: 'Auf „Shelly-Geräte suchen“ klicken – oder mit „＋ Gerät hinzufügen“ ein Gerät eines anderen Herstellers anlegen.' }))));
-            return;
-        }
-        items.forEach(d => {
-            const k = kindOf(d), vi = vendorInfo(vendorOf(d));
-            list.append(h('div', { class: 'shl-dev' + (UI.sel === d.id ? ' sel' : '') + (d.reachable === false ? ' off' : ''), role: 'button', tabindex: '0', 'data-id': d.id, onclick: () => { UI.sel = d.id; renderList(); renderDetail(); const dt = win.box.querySelector('#shl-detail'); if (dt) dt.classList.add('show'); } },
-                h('div', { class: 'ic', text: k.icon }),
-                h('div', { class: 'tx' }, h('div', { class: 'l1' }, h('b', { text: displayName(d) }), multi ? h('span', { class: 'shl-badge', text: (vi.icon || '') + ' ' + vi.name }) : null, d.manual ? h('span', { class: 'shl-badge man', text: 'manuell' }) : null, d.isNew ? h('span', { class: 'shl-badge new', text: 'NEU' }) : null, d.reachable === false ? h('span', { class: 'shl-badge off', text: 'nicht erreichbar' }) : null, d.auth && d.auth.enabled && d.auth.ok === false ? h('span', { class: 'shl-badge lock', text: '🔒 Passwort' }) : null),
-                    h('div', { class: 'l2', text: oneLine(d) }), h('div', { class: 'l2', text: (d.ip || '–') + (d.note ? ' · ' + d.note : '') }))));
+        const inv = loadInv(), list = win.box.querySelector('#shl-list'), lh = win.box.querySelector('#shl-lh'); if (!list) return;
+        const bound = boundIds(), items = applyFilter(inv, bound), multi = new Set(devicesList(inv).map(vendorOf)).size > 1, total = devicesList(inv).length;
+        // Kopf der Liste: was ist gefiltert?
+        const f = []; if (UI.vendor) f.push(vendorInfo(UI.vendor).name); if (UI.kind) f.push(KIND[UI.kind].label); if (UI.status) f.push((STATUS.find(s => s[0] === UI.status) || [])[2]); if (UI.q.trim()) f.push('„' + UI.q.trim() + '“');
+        lh.replaceChildren(...[h('span', { class: 'grow', text: items.length + (items.length === 1 ? ' Gerät' : ' Geräte') + (f.length ? ' · ' + f.join(' · ') : '') }),
+            f.length ? h('button', { class: 'shl-btn sm ghost', type: 'button', text: '✕ Filter zurücksetzen', onclick: () => { UI.vendor = ''; UI.kind = ''; UI.status = ''; UI.q = ''; const s = win.box.querySelector('#shl-q'); if (s) s.value = ''; emit(true); } }) : null].filter(Boolean));
+        keepFocus(list, () => {
+            list.replaceChildren();
+            if (!items.length) {
+                list.append(h('div', { class: 'shl-empty' }, total
+                    ? h('div', null, h('div', { class: 'big', text: '🔎' }), h('p', { text: 'Keine Geräte für diese Auswahl.' }))
+                    : h('div', null, h('div', { class: 'big', text: '📡' }), h('p', { style: 'font-weight:600', text: 'Noch keine Geräte im Inventar.' }), h('p', { class: 'shl-note', text: '„Geräte suchen“ findet Shelly-Geräte im Heimnetz. Geräte anderer Hersteller legen Sie mit „＋ Gerät hinzufügen“ an.' }),
+                        h('div', { class: 'shl-acts', style: 'justify-content:center;margin-top:12px' }, h('button', { class: 'shl-btn pri', type: 'button', text: '🔍 Geräte suchen', disabled: !canManage() || running(), onclick: () => runScan() }), h('button', { class: 'shl-btn', type: 'button', text: '＋ Gerät hinzufügen', disabled: !canManage(), onclick: () => openAddDevice() })))));
+                return;
+            }
+            const groups = UI.kind ? [[UI.kind, items]] : KINDS.map(k => [k[0], items.filter(d => kindKey(d) === k[0])]).filter(g => g[1].length);
+            groups.forEach(g => {
+                const k = KIND[g[0]];
+                if (groups.length > 1) list.append(h('div', { class: 'shl-gh', role: 'presentation' }, h('span', { 'aria-hidden': 'true', text: k.icon }), h('span', { text: k.label }), h('span', { class: 'n', text: '· ' + g[1].length })));
+                g[1].forEach(d => list.append(deviceRow(d, inv, bound, multi)));
+            });
         });
     }
-    function renderDetail() {
-        const win = UI.win; if (!win) return;
-        const dt = win.box.querySelector('#shl-detail'); if (!dt) return; dt.replaceChildren();
-        const inv = loadInv(), d = UI.sel ? inv.devices[UI.sel] : null, manage = canManage();
-        if (!d) { dt.classList.remove('show'); dt.append(h('div', { class: 'shl-empty', text: 'Ein Gerät in der Liste anklicken, um alle Angaben und Befehle zu sehen.' })); return; }
-        const k = kindOf(d), hints = replacementHints(inv, d), vi = vendorInfo(vendorOf(d));
-        const nameIn = h('input', { class: 'shl-in', type: 'text', maxlength: '60', value: d.custom || '', placeholder: d.name || d.modelName || 'Eigener Name', 'aria-label': 'Eigener Name', disabled: !manage });
-        const saveName = () => { const v = nameIn.value.trim(); if (v === (d.custom || '')) return; mutate(inv2 => { if (inv2.devices[d.id]) { inv2.devices[d.id].custom = v; pushChange(inv2.devices[d.id], new Date().toISOString(), v ? 'Eigener Name: ' + v : 'Eigener Name entfernt'); } }); };
-        nameIn.addEventListener('change', saveName); nameIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); nameIn.blur(); } });
-        const noteIn = h('textarea', { class: 'shl-in', rows: '2', maxlength: '300', placeholder: 'Notiz (z. B. Raum, Einbauort, Gerät dahinter)', 'aria-label': 'Notiz', disabled: !manage }); noteIn.value = d.note || '';
-        noteIn.addEventListener('change', () => { mutate(inv2 => { if (inv2.devices[d.id]) inv2.devices[d.id].note = noteIn.value.trim(); }); });
-        const kv = (a, b) => [h('dt', { text: a }), h('dd', { text: b })];
-        const back = h('button', { class: 'shl-btn sm', type: 'button', text: '← Liste', style: 'margin-bottom:8px', onclick: () => dt.classList.remove('show') });
-        dt.append(back, h('div', { style: 'display:flex;gap:10px;align-items:center' }, h('div', { style: 'font-size:30px', text: k.icon }), h('div', null, h('h3', { text: displayName(d) }), h('div', { class: 'shl-note', style: 'margin:0', text: vi.name + ' · ' + k.label + (d.kindGuess ? ' (Vermutung nach Modellnummer)' : '') + (d.manual ? ' · von Hand angelegt' : '') }))));
-        // Reiter (schmale Fenster) bzw. zwei Spalten (breite Fenster)
-        const info = h('div', { class: 'shl-dpane info' + (UI.tab === 'info' ? ' on' : '') }), cmd = h('div', { class: 'shl-dpane cmd' + (UI.tab === 'cmd' ? ' on' : '') });
-        const tabs = h('div', { class: 'shl-dtabs' }, h('button', { class: 'shl-dtab' + (UI.tab === 'info' ? ' on' : ''), type: 'button', id: 'shl-tab-info', text: 'Angaben', onclick: () => { UI.tab = 'info'; info.classList.add('on'); cmd.classList.remove('on'); tabs.querySelectorAll('.shl-dtab').forEach(b => b.classList.toggle('on', b.id === 'shl-tab-info')); } }),
-            h('button', { class: 'shl-dtab' + (UI.tab === 'cmd' ? ' on' : ''), type: 'button', id: 'shl-tab-cmd', text: '⌘ Befehle', onclick: () => { UI.tab = 'cmd'; cmd.classList.add('on'); info.classList.remove('on'); tabs.querySelectorAll('.shl-dtab').forEach(b => b.classList.toggle('on', b.id === 'shl-tab-cmd')); } }));
-        dt.append(tabs); const wrap = h('div', { class: 'shl-dwrap' }, info, cmd); dt.append(wrap);
-        if (d.isNew) info.append(h('div', { class: 'shl-hint', text: 'Neu gefunden am ' + fmtDT(d.firstSeen) + '.' }));
-        if (d.reachable === false) info.append(h('div', { class: 'shl-hint', text: 'Nicht erreichbar – zuletzt gesehen ' + ago(d.lastSeen) + ' (' + fmtDT(d.lastSeen) + '). Alle Angaben bleiben erhalten. Ist das Gerät defekt, taucht ein Ersatzgerät nach der nächsten Suche als „Neu“ auf.' }));
-        if (hints.length) info.append(h('div', { class: 'shl-hint' }, h('b', { text: d.reachable === false ? 'Mögliche Ersatzgeräte (gleiche Art, neu): ' : 'Könnte ein Ersatz sein für: ' }), doc.createTextNode(hints.slice(0, 4).map(x => displayName(x) + ' (' + (x.ip || x.mac) + ')').join(', '))));
-        if (d.auth && d.auth.enabled && d.auth.ok === false) info.append(h('div', { class: 'shl-hint', text: 'Dieses Gerät ist durch ein Passwort geschützt. Unter „Optionen“ das Passwort eintragen und erneut suchen, damit Kanäle und Zustand gelesen werden.' }));
-        info.append(h('div', { class: 'shl-sec', text: 'Bezeichnung' }), h('label', { class: 'shl-note', text: 'Eigener Name' }), nameIn, h('label', { class: 'shl-note', text: 'Notiz' }), noteIn);
-        if (d.manual) {                                                                // von Hand angelegt: Angaben bearbeitbar
-            const ip = h('input', { class: 'shl-in', type: 'text', value: d.ip || '', 'aria-label': 'IP-Adresse', disabled: !manage, placeholder: '192.168.1.50' }), md = h('input', { class: 'shl-in', type: 'text', value: d.model || '', 'aria-label': 'Modell', disabled: !manage, placeholder: 'z. B. Sonoff Basic' });
-            const vs = h('select', { class: 'shl-in', 'aria-label': 'Hersteller', disabled: !manage }); vendorList().forEach(v => vs.appendChild(h('option', { value: v.id, text: (v.icon || '') + ' ' + v.name }))); vs.value = vendorOf(d);
-            const ks = h('select', { class: 'shl-in', 'aria-label': 'Art', disabled: !manage }); KINDS.forEach(x => ks.appendChild(h('option', { value: x[0], text: x[1] + ' ' + x[2] }))); ks.value = KIND[d.kind] ? d.kind : 'sonstiges';
-            const patch = fn => mutate(inv2 => { const x = inv2.devices[d.id]; if (x) fn(x); });
-            ip.addEventListener('change', () => { const v = ip.value.trim(); if (v && !validHost(v)) { toast('Das ist keine gültige IP-Adresse bzw. kein gültiger Rechnername.'); ip.value = d.ip || ''; return; } patch(x => { x.ip = v; }); });
-            md.addEventListener('change', () => patch(x => { x.model = md.value.trim(); x.modelName = x.model; }));
-            vs.addEventListener('change', () => patch(x => { x.vendor = vs.value; })); ks.addEventListener('change', () => patch(x => { x.kind = ks.value; x.kindLabel = KIND[ks.value].label; x.summary = x.summary || ''; }));
-            info.append(h('div', { class: 'shl-sec', text: 'Angaben (von Hand)' }), h('div', { class: 'shl-fg' }, h('label', { class: 'shl-note', text: 'Hersteller' }), vs), h('div', { class: 'shl-g2' }, h('div', { class: 'shl-fg' }, h('label', { class: 'shl-note', text: 'IP-Adresse / Rechnername' }), ip), h('div', { class: 'shl-fg' }, h('label', { class: 'shl-note', text: 'Modell / Typ' }), md)), h('div', { class: 'shl-fg' }, h('label', { class: 'shl-note', text: 'Art' }), ks));
-        } else {
-            info.append(h('div', { class: 'shl-sec', text: 'Technik' }), h('dl', { class: 'shl-kv' }, ...kv('Name am Gerät', d.name || '–'), ...kv('Modell', (d.modelName ? d.modelName + ' (' + d.model + ')' : (d.model || '–')) + (d.gen ? ' · Gen' + d.gen : '')), ...kv('IP-Adresse', d.ip || '–'), ...kv('MAC-Adresse', d.mac || '–'), ...kv('Rechnername', d.hostname || '–'), ...kv('Firmware', d.ver || '–'), ...kv('Zuerst gesehen', fmtDT(d.firstSeen)), ...kv('Zuletzt gesehen', fmtDT(d.lastSeen)), ...kv('Gefunden über', d.via === 'mdns' ? 'Namensdienst (mDNS)' : (d.via === 'sweep' ? 'Adress-Suche' : (d.via || '–')))));
-            info.append(h('div', { class: 'shl-sec', text: 'Kanäle (' + (d.channels || []).length + ')' }));
-            if (!(d.channels || []).length) info.append(h('div', { class: 'shl-li', text: 'Keine Kanäle gelesen.' })); else (d.channels || []).forEach(c => info.append(h('div', { class: 'shl-li', text: describeChannel(c) })));
-        }
-        (d.notes || []).forEach(n => info.append(h('div', { class: 'shl-hint', text: n })));
-        info.append(h('div', { class: 'shl-sec', text: 'Verlauf' }));
-        (d.changes || []).slice(-8).reverse().forEach(ch => info.append(h('div', { class: 'shl-li', text: fmtDT(ch.at) + ' – ' + ch.text })));
-        info.append(h('div', { class: 'shl-act' },
-            d.ip && !d.manual ? h('a', { class: 'shl-btn sm', href: 'http://' + d.ip, target: '_blank', rel: 'noopener noreferrer', style: 'text-decoration:none', text: '🌐 Weboberfläche öffnen' }) : (d.ip ? h('a', { class: 'shl-btn sm', href: 'http://' + d.ip, target: '_blank', rel: 'noopener noreferrer', style: 'text-decoration:none', text: '🌐 Im Browser öffnen' }) : null),
-            d.isNew ? h('button', { class: 'shl-btn sm', type: 'button', text: '✔ Als gesehen markieren', disabled: !manage, onclick: () => mutate(inv2 => { if (inv2.devices[d.id]) inv2.devices[d.id].isNew = false; }) }) : null,
-            h('button', { class: 'shl-btn sm', type: 'button', text: d.hidden ? '👁 Wieder einblenden' : '🙈 Ausblenden', disabled: !manage, onclick: () => mutate(inv2 => { if (inv2.devices[d.id]) inv2.devices[d.id].hidden = !d.hidden; }) }),
-            d.reachable === false || d.manual ? h('button', { class: 'shl-btn sm dan', type: 'button', text: d.manual ? '🗑 Gerät löschen' : '🗑 Aus Inventar entfernen', disabled: !manage, onclick: () => { if (global.confirm('„' + displayName(d) + '“ ' + (d.manual ? 'löschen?' : 'aus dem Inventar entfernen? Wird das Gerät später wieder gefunden, erscheint es als neu.'))) { UI.sel = null; mutate(inv2 => { delete inv2.devices[d.id]; }); } } }) : null));
-        // Befehle
-        if (CM()) cmd.append(CM().renderBlock(d.id)); else cmd.append(h('div', { class: 'shl-hint', text: 'Die Befehlsbibliothek ist nicht geladen. Bitte smarthome.commandpacks.js und smarthome.commands.js in smarthome/index.html vor smarthome.shelly.js einbinden.' }));
+    function deviceRow(d, inv, bound, multi) {
+        const k = kindOf(d), vi = vendorInfo(vendorOf(d)), off = d.reachable === false;
+        const bs = bound.has(d.id) ? bindings(d.id) : [];
+        const second = [(d.modelName || d.model || '–') + (d.gen ? ' · Gen' + d.gen : ''), d.ip || null, d.summary || null, typeof d.power === 'number' ? nf1.format(d.power) + ' W' : null].filter(Boolean).join(' · ');
+        return h('button', { class: 'shl-dev' + (off ? ' off' : ''), type: 'button', 'data-id': d.id, 'data-fk': 'dev:' + d.id, 'aria-current': UI.sel === d.id ? 'true' : 'false', 'aria-label': displayName(d) + ', ' + k.label + (off ? ', nicht erreichbar' : ', erreichbar') + (d.isNew ? ', neu' : ''),
+            onclick: () => { UI.sel = d.id; UI.detSig = ''; Array.from(UI.win.box.querySelectorAll('.shl-dev')).forEach(x => x.setAttribute('aria-current', x.getAttribute('data-id') === d.id ? 'true' : 'false')); renderDetail(); const dt = UI.win.box.querySelector('#shl-detail'); if (dt) { dt.classList.add('show'); const t = dt.querySelector('.shl-tab[aria-selected="true"]'); if (t && global.matchMedia && global.matchMedia('(max-width:1240px)').matches) t.focus(); } } },
+            h('span', { class: 'ic', 'aria-hidden': 'true' }, k.icon, h('i', { class: 'shl-dot ' + (off ? 'bad' : (d.isNew ? 'warn' : 'ok')) })),
+            h('span', { class: 'tx' },
+                h('span', { class: 'l1' }, h('b', { text: displayName(d) }),
+                    d.isNew ? h('span', { class: 'shl-badge new', text: 'NEU' }) : null,
+                    off ? h('span', { class: 'shl-badge off', text: 'nicht erreichbar' }) : null,
+                    needsPw(d) ? h('span', { class: 'shl-badge lock', text: '🔒 Passwort' }) : null,
+                    d.manual ? h('span', { class: 'shl-badge man', text: 'manuell' }) : null,
+                    multi ? h('span', { class: 'shl-badge', text: (vi.icon || '') + ' ' + vi.name }) : null,
+                    bs.length ? h('span', { class: 'shl-badge place', title: bs.map(b => b.floor + ' › ' + b.room + ' › ' + b.label).join('\n'), text: '📍 ' + bs[0].room + (bs.length > 1 ? ' +' + (bs.length - 1) : '') }) : null),
+                h('span', { class: 'l2', style: 'display:block', text: second }),
+                d.note ? h('span', { class: 'l2', style: 'display:block;font-style:italic', text: d.note }) : null),
+            h('span', { class: 'chev', 'aria-hidden': 'true', text: '›' }));
     }
+
+    // ======================================================================
+    // Verwaltungsfenster: Details (Übersicht · Befehle · Verlauf)
+    // ======================================================================
+    function renderDetail(force) {
+        const win = UI.win; if (!win) return;
+        const dt = win.box.querySelector('#shl-detail'); if (!dt) return;
+        const inv = loadInv(), d = UI.sel ? inv.devices[UI.sel] : null, manage = canManage();
+        const bs = d ? bindings(d.id) : [], hints = d ? replacementHints(inv, d) : [];
+        // Nur neu bauen, wenn sich etwas Sichtbares geändert hat – und nie mitten in einer Eingabe
+        const sig = JSON.stringify([UI.sel, d, manage, bs, hints.map(x => x.id), UI.tab, !!CM(), projectAvailable()]);
+        if (!force && sig === UI.detSig) return;
+        if (!force && editing(dt) && d && UI.detSig && JSON.parse(UI.detSig)[0] === UI.sel) {
+            if (!dt.__defer) { dt.__defer = true; dt.addEventListener('focusout', function f() { setTimeout(() => { if (editing(dt)) return; dt.removeEventListener('focusout', f); dt.__defer = false; UI.detSig = ''; renderDetail(); }, 0); }); }
+            return;
+        }
+        UI.detSig = sig;
+        keepFocus(dt, () => buildDetail(dt, inv, d, manage, bs, hints));
+    }
+    function buildDetail(dt, inv, d, manage, bs, hints) {
+        dt.replaceChildren();
+        if (!d) {
+            dt.classList.remove('show');
+            dt.append(h('div', { class: 'shl-empty', style: 'margin:auto' }, h('div', { class: 'big', text: '👈' }), h('p', { text: 'Ein Gerät in der Liste auswählen.' }), h('p', { class: 'shl-note', text: 'Hier stehen dann Zustand, Zuordnung im Grundriss, Befehle und Verlauf.' })));
+            return;
+        }
+        const k = kindOf(d), vi = vendorInfo(vendorOf(d)), off = d.reachable === false;
+        // Kopf
+        const pills = h('div', { class: 'st' },
+            h('span', { class: 'shl-chip' }, h('i', { class: 'shl-dot ' + (off ? 'bad' : 'ok') }), off ? 'Nicht erreichbar · zuletzt ' + ago(d.lastSeen) : (d.manual ? 'Von Hand angelegt' : 'Erreichbar · ' + ago(d.lastSeen))),
+            d.isNew ? h('span', { class: 'shl-badge new', text: 'NEU' }) : null, needsPw(d) ? h('span', { class: 'shl-badge lock', text: '🔒 Passwort' }) : null, d.hidden ? h('span', { class: 'shl-badge', text: '🙈 ausgeblendet' }) : null);
+        dt.append(h('div', { class: 'shl-hero' },
+            h('button', { class: 'shl-btn sm ghost shl-back', type: 'button', 'data-fk': 'back', 'aria-label': 'Zurück zur Liste', text: '←', onclick: () => { dt.classList.remove('show'); const r = UI.win.box.querySelector('.shl-dev[data-id="' + d.id + '"]'); if (r) r.focus(); } }),
+            h('div', { class: 'ic', 'aria-hidden': 'true', text: k.icon }),
+            h('div', { style: 'min-width:0;flex:1' }, h('h3', { text: displayName(d) }), h('div', { class: 'meta', text: vi.name + ' · ' + k.label + (d.kindGuess ? ' (vermutet)' : '') + (d.ip ? ' · ' + d.ip : '') }), pills),
+            d.ip ? h('a', { class: 'shl-btn sm', href: 'http://' + d.ip, target: '_blank', rel: 'noopener noreferrer', title: 'Weboberfläche des Geräts in einem neuen Tab öffnen', text: '↗ Web' }) : null));
+        // Reiter
+        const nCmd = safe(() => CM().setsFor(d).active.reduce((s, a) => s + ((a.set && a.set.cmds) || []).length, 0), 0);
+        const tabs = [['info', 'Übersicht', ''], ['cmd', '⌘ Befehle', nCmd ? String(nCmd) : ''], ['log', 'Verlauf', String((d.changes || []).length)]];
+        const bar = h('div', { class: 'shl-tabs', role: 'tablist', 'aria-label': 'Gerätedetails' }), panes = {};
+        const scroll = h('div', { class: 'shl-dscroll' });
+        const select = id => { UI.tab = id; Array.from(bar.children).forEach(b => { const on = b.getAttribute('data-tab') === id; b.setAttribute('aria-selected', on ? 'true' : 'false'); b.tabIndex = on ? 0 : -1; }); Object.keys(panes).forEach(p => { panes[p].hidden = p !== id; }); UI.detSig = JSON.stringify(JSON.parse(UI.detSig || '[]').map((v, i) => i === 5 ? id : v)); };
+        tabs.forEach((t, i) => {
+            bar.append(h('button', { class: 'shl-tab', type: 'button', role: 'tab', id: 'shl-tab-' + t[0], 'data-tab': t[0], 'data-fk': 'tab:' + t[0], 'aria-controls': 'shl-pane-' + t[0], 'aria-selected': UI.tab === t[0] ? 'true' : 'false', tabindex: UI.tab === t[0] ? '0' : '-1', onclick: () => select(t[0]),
+                onkeydown: e => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); const n = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length][0]; select(n); bar.querySelector('[data-tab="' + n + '"]').focus(); } } },
+                t[1], t[2] ? h('span', { class: 'n', text: t[2] }) : null));
+            panes[t[0]] = h('div', { class: 'shl-pane', role: 'tabpanel', id: 'shl-pane-' + t[0], 'aria-labelledby': 'shl-tab-' + t[0], hidden: UI.tab !== t[0] });
+            scroll.append(panes[t[0]]);
+        });
+        dt.append(bar, scroll);
+        buildInfo(panes.info, inv, d, manage, bs, hints);
+        if (CM()) panes.cmd.append(CM().renderBlock(d.id)); else panes.cmd.append(h('div', { class: 'shl-callout bad' }, h('b', { text: 'Befehlsbibliothek nicht geladen' }), 'Bitte smarthome.commandpacks.js und smarthome.commands.js in smarthome/index.html vor smarthome.shelly.js einbinden.'));
+        const tl = h('ol', { class: 'shl-tl' }); (d.changes || []).slice().reverse().forEach(c => tl.append(h('li', null, h('time', { text: fmtDT(c.at) }), c.text)));
+        panes.log.append(h('div', { class: 'shl-card' }, h('h4', { text: 'Verlauf' }), (d.changes || []).length ? tl : h('div', { class: 'shl-note', text: 'Noch keine Einträge.' })));
+    }
+    function buildInfo(pane, inv, d, manage, bs, hints) {
+        const now = () => new Date().toISOString();
+        const patch = fn => mutate(inv2 => { const x = inv2.devices[d.id]; if (!x) return false; fn(x); });
+        // Hinweise mit direkter Aktion
+        if (d.replacedBy && inv.devices[d.replacedBy]) pane.append(h('div', { class: 'shl-callout info' }, h('b', { text: 'Ersetzt' }), 'Dieses Gerät wurde durch „' + displayName(inv.devices[d.replacedBy]) + '“ ersetzt.', h('div', { class: 'acts' }, h('button', { class: 'shl-btn sm', type: 'button', text: 'Zum neuen Gerät', onclick: () => { UI.sel = d.replacedBy; UI.status = ''; emit(true); } }))));
+        if (hints.length) {
+            const old = d.reachable === false;
+            pane.append(h('div', { class: 'shl-callout' }, h('b', { text: old ? 'Mögliches Ersatzgerät gefunden' : 'Ist das ein Ersatz?' }),
+                old ? 'Ein neues Gerät gleicher Art ist aufgetaucht. Übernehmen bedeutet: Das neue Gerät bekommt Name, Notiz, Befehle und Grundriss-Zuordnung von diesem.' : 'Ein gleichartiges Gerät ist nicht mehr erreichbar. Übernehmen bedeutet: Dieses Gerät bekommt dessen Name, Notiz, Befehle und Grundriss-Zuordnung.',
+                h('div', { class: 'acts' }, ...hints.slice(0, 4).map(x => h('button', { class: 'shl-btn sm ok', type: 'button', disabled: !manage, title: (x.ip || x.mac || ''), text: (old ? '⇄ Übernehmen durch „' : '⇄ Ersetzt „') + displayName(x) + '“',
+                    onclick: () => {
+                        const oldId = old ? d.id : x.id, newId = old ? x.id : d.id;
+                        if (!global.confirm('„' + displayName(inv.devices[newId]) + '“ ersetzt „' + displayName(inv.devices[oldId]) + '“?\n\nÜbernommen werden: eigener Name, Notiz, Befehls-Zuordnung und alle Grundriss-Zuordnungen.\nDas alte Gerät wird ausgeblendet (unter „Ausgeblendet“ weiter sichtbar).')) return;
+                        const r = adoptReplacement(oldId, newId); if (r) { UI.sel = newId; UI.status = ''; UI.detSig = ''; emit(true); toast('Übernommen' + (r.containers ? ' – ' + r.containers + ' Grundriss-Zuordnung(en) umgestellt.' : '.')); }
+                    } })))));
+        }
+        if (d.isNew && !hints.length) pane.append(h('div', { class: 'shl-callout' }, h('b', { text: 'Neu gefunden' }), 'Zuerst gesehen am ' + fmtDT(d.firstSeen) + '.', h('div', { class: 'acts' }, h('button', { class: 'shl-btn sm', type: 'button', disabled: !manage, text: '✔ Als gesehen markieren', onclick: () => patch(x => { x.isNew = false; }) }))));
+        if (d.reachable === false && !hints.length && !d.replacedBy) pane.append(h('div', { class: 'shl-callout bad' }, h('b', { text: 'Nicht erreichbar' }), 'Zuletzt gesehen ' + ago(d.lastSeen) + ' (' + fmtDT(d.lastSeen) + '). Alle Angaben bleiben erhalten. Wird das Gerät ausgetauscht, erscheint das neue nach der nächsten Suche als „Neu“ – dann lässt es sich hier mit einem Klick übernehmen.'));
+        if (needsPw(d)) pane.append(h('div', { class: 'shl-callout info' }, h('b', { text: 'Passwort nötig' }), 'Das Gerät ist geschützt. Passwort unter „⚙ Einstellungen“ eintragen und erneut suchen, damit Kanäle und Zustand gelesen werden.', h('div', { class: 'acts' }, h('button', { class: 'shl-btn sm', type: 'button', text: 'Passwort eintragen', onclick: () => { UI.showOpt = true; renderChrome(); const p = UI.win.box.querySelector('#shl-pw'); if (p) p.focus(); } }))));
+        // Bezeichnung
+        const nameIn = h('input', { class: 'shl-in', type: 'text', id: 'shl-d-name', 'data-fk': 'd:name', maxlength: '60', value: d.custom || '', placeholder: d.name || d.modelName || 'Eigener Name', disabled: !manage });
+        nameIn.addEventListener('change', () => { const v = nameIn.value.trim(); if (v === (d.custom || '')) return; patch(x => { x.custom = v; pushChange(x, now(), v ? 'Eigener Name: ' + v : 'Eigener Name entfernt'); }); });
+        nameIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); nameIn.blur(); } });
+        const noteIn = h('textarea', { class: 'shl-in', id: 'shl-d-note', 'data-fk': 'd:note', rows: '2', maxlength: '300', placeholder: 'z. B. Einbauort, Gerät dahinter', disabled: !manage }); noteIn.value = d.note || '';
+        noteIn.addEventListener('change', () => patch(x => { x.note = noteIn.value.trim(); }));
+        pane.append(h('div', { class: 'shl-card' }, h('h4', { text: 'Bezeichnung' }),
+            h('div', { class: 'shl-fg' }, h('label', { class: 'shl-lbl', for: 'shl-d-name', text: 'Eigener Name' + (d.name && !d.manual ? ' (am Gerät: ' + d.name + ')' : '') }), nameIn),
+            h('div', { class: 'shl-fg' }, h('label', { class: 'shl-lbl', for: 'shl-d-note', text: 'Notiz' }), noteIn)));
+        // Grundriss
+        pane.append(placementCard(d, manage, bs));
+        // Technik
+        if (d.manual) {
+            const ip = h('input', { class: 'shl-in', type: 'text', id: 'shl-d-ip', 'data-fk': 'd:ip', value: d.ip || '', disabled: !manage, placeholder: '192.168.1.50' }), md = h('input', { class: 'shl-in', type: 'text', id: 'shl-d-md', 'data-fk': 'd:md', value: d.model || '', disabled: !manage, placeholder: 'z. B. Sonoff Basic' });
+            const vs = h('select', { class: 'shl-in', id: 'shl-d-vs', 'data-fk': 'd:vs', disabled: !manage }); vendorList().forEach(v => vs.appendChild(h('option', { value: v.id, text: (v.icon || '') + ' ' + v.name }))); vs.value = vendorOf(d);
+            const ks = h('select', { class: 'shl-in', id: 'shl-d-ks', 'data-fk': 'd:ks', disabled: !manage }); KINDS.forEach(x => ks.appendChild(h('option', { value: x[0], text: x[1] + ' ' + x[2] }))); ks.value = kindKey(d);
+            ip.addEventListener('change', () => { const v = ip.value.trim(); if (v && !validHost(v)) { toast('Das ist keine gültige IP-Adresse bzw. kein gültiger Rechnername.'); ip.value = d.ip || ''; return; } patch(x => { if (x.ip !== v) pushChange(x, now(), 'IP-Adresse: ' + (x.ip || '–') + ' → ' + (v || '–')); x.ip = v; }); });
+            md.addEventListener('change', () => patch(x => { x.model = md.value.trim(); x.modelName = x.model; }));
+            vs.addEventListener('change', () => patch(x => { x.vendor = vs.value; })); ks.addEventListener('change', () => patch(x => { x.kind = ks.value; x.kindLabel = KIND[ks.value].label; }));
+            pane.append(h('div', { class: 'shl-card' }, h('h4', { text: 'Angaben (von Hand)' }),
+                h('div', { class: 'shl-g2' }, h('div', { class: 'shl-fg' }, h('label', { class: 'shl-lbl', for: 'shl-d-vs', text: 'Hersteller' }), vs), h('div', { class: 'shl-fg' }, h('label', { class: 'shl-lbl', for: 'shl-d-ks', text: 'Art' }), ks)),
+                h('div', { class: 'shl-g2' }, h('div', { class: 'shl-fg' }, h('label', { class: 'shl-lbl', for: 'shl-d-ip', text: 'IP-Adresse / Rechnername' }), ip), h('div', { class: 'shl-fg' }, h('label', { class: 'shl-lbl', for: 'shl-d-md', text: 'Modell / Typ' }), md))));
+        } else {
+            const chans = d.channels || [];
+            pane.append(h('div', { class: 'shl-card' }, h('h4', null, 'Zustand', h('span', { class: 'r shl-note', style: 'margin:0', text: chans.length ? 'Stand der letzten Suche' : '' })),
+                chans.length ? h('div', { class: 'shl-chans' }, ...chans.map(c => h('span', { class: 'shl-chan' }, h('i', { class: 'shl-dot ' + (c.on === true || c.state === 'open' ? 'ok' : 'idle') }), describeChannel(c))))
+                    : h('div', { class: 'shl-note', text: needsPw(d) ? 'Wegen des Passworts noch nicht gelesen.' : 'Keine Kanäle gelesen.' })));
+            const kvs = [['Name am Gerät', d.name || '–'], ['Modell', (d.modelName ? d.modelName + ' (' + (d.model || '?') + ')' : (d.model || '–')) + (d.gen ? ' · Gen' + d.gen : '')], ['IP-Adresse', d.ip || '–'], ['MAC-Adresse', d.mac || '–'], ['Rechnername', d.hostname || '–'], ['Firmware', d.ver || '–'], ['Zuerst gesehen', fmtDT(d.firstSeen)], ['Zuletzt gesehen', fmtDT(d.lastSeen)], ['Gefunden über', d.via === 'mdns' ? 'Namensdienst (mDNS)' : (d.via === 'sweep' ? 'Adress-Suche' : (d.via || '–'))]];
+            pane.append(h('div', { class: 'shl-card' }, h('h4', { text: 'Technik' }), h('dl', { class: 'shl-kv' }, ...[].concat(...kvs.map(r => [h('dt', { text: r[0] }), h('dd', { text: r[1] })])))));
+        }
+        (d.notes || []).forEach(n => pane.append(h('div', { class: 'shl-callout info', text: n })));
+        // Aktionen
+        pane.append(h('div', { class: 'shl-acts', style: 'margin-top:4px' },
+            h('button', { class: 'shl-btn sm ghost', type: 'button', disabled: !manage, text: d.hidden ? '👁 Wieder einblenden' : '🙈 Ausblenden', title: 'Ausgeblendete Geräte zählen nicht mit und stehen nur unter „Ausgeblendet“.', onclick: () => patch(x => { x.hidden = !x.hidden; }) }),
+            d.reachable === false || d.manual || d.hidden ? h('button', { class: 'shl-btn sm dan', type: 'button', disabled: !manage, text: d.manual ? '🗑 Gerät löschen' : '🗑 Aus Inventar entfernen',
+                onclick: () => { if (!global.confirm('„' + displayName(d) + '“ ' + (d.manual ? 'löschen?' : 'aus dem Inventar entfernen? Wird es später wieder gefunden, erscheint es als neu.') + (bs.length ? '\n\nAchtung: Die Zuordnung zu ' + bs.length + ' Container(n) im Grundriss wird ebenfalls gelöst.' : ''))) return; bs.forEach(b => unbind(b.id, d.id)); UI.sel = null; mutate(inv2 => { delete inv2.devices[d.id]; }); } }) : null));
+    }
+    const chanOptions = d => (d.channels || []).filter(c => ['switch', 'light', 'rgb', 'cover', 'input', 'power'].indexOf(c.type) >= 0);
+    function placementCard(d, manage, bs) {
+        const card = h('div', { class: 'shl-card' }, h('h4', null, '📍 Im Grundriss', h('span', { class: 'r shl-note', style: 'margin:0', text: bs.length ? bs.length + ' Zuordnung' + (bs.length > 1 ? 'en' : '') : '' })));
+        if (!projectAvailable()) { card.append(h('div', { class: 'shl-note', text: 'Kein Editor-Projekt geladen. Im Editor ein Projekt öffnen, um das Gerät einem Smart-Device-Container zuzuordnen.' })); return card; }
+        const all = containers(), chs = chanOptions(d);
+        bs.forEach(b => card.append(h('div', { class: 'shl-bind' }, h('span', { 'aria-hidden': 'true', style: 'font-size:18px', text: '📦' }),
+            h('div', { class: 'tx' }, h('b', { text: b.label }), h('small', { text: b.floor + ' › ' + b.room + (b.channel !== undefined ? ' · Kanal ' + (Number(b.channel) + 1) : ' · ganzes Gerät') })),
+            h('button', { class: 'shl-btn sm dan', type: 'button', disabled: !manage, 'aria-label': 'Zuordnung zu ' + b.label + ' in ' + b.room + ' lösen', text: 'Lösen', onclick: () => unbind(b.id, d.id) }))));
+        if (!all.length) { card.append(h('div', { class: 'shl-note', text: 'Im Projekt gibt es noch keinen Smart-Device-Container. Im Editor unter „Elemente & Werkzeuge“ einen Container in einen Raum setzen – danach lässt sich das Gerät hier zuordnen.' })); return card; }
+        const free = all.filter(x => !bs.some(b => b.id === x.id));
+        if (!free.length) return card;
+        if (!bs.length) card.append(h('div', { class: 'shl-note', style: 'margin-top:0', text: 'Ordnen Sie das Gerät einem Container zu. Fällt es später aus, übernimmt ein Ersatzgerät die Zuordnung mit einem Klick.' }));
+        const sel = h('select', { class: 'shl-in', id: 'shl-bind-c', 'data-fk': 'd:bindc', disabled: !manage }); sel.append(h('option', { value: '', text: '– Container wählen –' }));
+        const byRoom = {}; free.forEach(x => { const g = x.floor + ' › ' + x.room; (byRoom[g] = byRoom[g] || []).push(x); });
+        Object.keys(byRoom).forEach(g => { const og = h('optgroup', { label: g }); byRoom[g].forEach(x => og.append(h('option', { value: x.id, text: x.label + ((x.c.deviceBindings || []).length ? ' (belegt: ' + x.c.deviceBindings.length + ')' : '') }))); sel.append(og); });
+        const ch = h('select', { class: 'shl-in', id: 'shl-bind-ch', 'data-fk': 'd:bindch', disabled: !manage || chs.length < 2 }); ch.append(h('option', { value: '', text: 'Ganzes Gerät' })); chs.forEach(c => ch.append(h('option', { value: String(c.idx), text: 'Kanal ' + (c.idx + 1) + (c.name ? ' – ' + c.name : '') })));
+        const go = h('button', { class: 'shl-btn sm ok', type: 'button', 'data-fk': 'd:bindgo', disabled: true, text: '＋ Zuordnen', onclick: () => { if (!sel.value) return; if (bind(sel.value, d.id, ch.value)) toast('Zugeordnet.'); } });
+        sel.addEventListener('change', () => { go.disabled = !sel.value || !manage; });
+        card.append(h('div', { class: 'shl-bindform' }, h('div', null, h('label', { class: 'shl-lbl', for: 'shl-bind-c', text: 'Container' }), sel), h('div', null, h('label', { class: 'shl-lbl', for: 'shl-bind-ch', text: 'Kanal' }), ch), go));
+        return card;
+    }
+
+    // ======================================================================
+    // Gerät von Hand anlegen
+    // ======================================================================
     const validHost = v => /^(\d{1,3}\.){3}\d{1,3}$/.test(v) ? v.split('.').every(x => Number(x) <= 255) : /^[A-Za-z0-9]([A-Za-z0-9.-]{0,60}[A-Za-z0-9])?$/.test(v);
     function addManual(f) {
         f = f || {}; const now = new Date().toISOString();
@@ -602,49 +977,64 @@
     }
     function openAddDevice() {
         if (!canManage()) { toast('Für diesen Benutzer ist das nicht freigegeben.'); return; }
-        const d = overlay('shl-setup', 'Gerät hinzufügen');
-        const vs = h('select', { class: 'shl-in', 'aria-label': 'Hersteller' }); vendorList().filter(v => v.id !== 'shelly' || true).forEach(v => vs.appendChild(h('option', { value: v.id, text: (v.icon || '') + ' ' + v.name }))); vs.value = UI.vendor && vendorList().some(v => v.id === UI.vendor) && UI.vendor !== 'shelly' ? UI.vendor : (vendorList().some(v => v.id === 'tasmota') ? 'tasmota' : vs.value);
-        const nm = h('input', { class: 'shl-in', type: 'text', maxlength: '60', placeholder: 'z. B. Stehlampe Büro', 'aria-label': 'Name' }), ip = h('input', { class: 'shl-in', type: 'text', placeholder: '192.168.1.50', 'aria-label': 'IP-Adresse' }), md = h('input', { class: 'shl-in', type: 'text', placeholder: 'z. B. Sonoff Basic R3', 'aria-label': 'Modell' });
-        const ks = h('select', { class: 'shl-in', 'aria-label': 'Art' }); KINDS.forEach(x => ks.appendChild(h('option', { value: x[0], text: x[1] + ' ' + x[2] }))); ks.value = 'steckdose';
-        const nt = h('input', { class: 'shl-in', type: 'text', maxlength: '300', placeholder: 'optional', 'aria-label': 'Notiz' }), err = h('div', { class: 'shl-note', style: 'color:#ffb3b3;min-height:18px' });
+        const d = overlay('shl-setup', 'Gerät hinzufügen', { icon: '＋', sub: 'Für Geräte, die die Suche nicht findet' });
+        const vs = h('select', { class: 'shl-in', id: 'shl-a-v' }); vendorList().forEach(v => vs.appendChild(h('option', { value: v.id, text: (v.icon || '') + ' ' + v.name })));
+        vs.value = UI.vendor && UI.vendor !== 'shelly' && vendorList().some(v => v.id === UI.vendor) ? UI.vendor : (vendorList().some(v => v.id === 'tasmota') ? 'tasmota' : vs.value);
+        const nm = h('input', { class: 'shl-in', id: 'shl-a-n', type: 'text', maxlength: '60', placeholder: 'z. B. Stehlampe Büro' }), ip = h('input', { class: 'shl-in', id: 'shl-a-ip', type: 'text', placeholder: '192.168.1.50', inputmode: 'decimal' }), md = h('input', { class: 'shl-in', id: 'shl-a-m', type: 'text', placeholder: 'z. B. Sonoff Basic R3' });
+        const ks = h('select', { class: 'shl-in', id: 'shl-a-k' }); KINDS.forEach(x => ks.appendChild(h('option', { value: x[0], text: x[1] + ' ' + x[2] }))); ks.value = UI.kind || 'steckdose';
+        const nt = h('input', { class: 'shl-in', id: 'shl-a-nt', type: 'text', maxlength: '300', placeholder: 'optional' }), err = h('div', { class: 'shl-note', role: 'alert', style: 'color:#ffb3b3;min-height:18px;opacity:1' });
         const save = () => {
             if (!nm.value.trim()) { err.textContent = 'Bitte einen Namen eingeben.'; nm.focus(); return; }
-            if (!ip.value.trim()) { err.textContent = 'Bitte die IP-Adresse (bzw. bei der Hue-Bridge/FRITZ!Box deren Adresse) eingeben.'; ip.focus(); return; }
+            if (!ip.value.trim()) { err.textContent = 'Bitte die IP-Adresse (bei Hue-Bridge/FRITZ!Box deren Adresse) eingeben.'; ip.focus(); return; }
             if (!validHost(ip.value.trim())) { err.textContent = 'Das ist keine gültige IP-Adresse bzw. kein gültiger Rechnername.'; ip.focus(); return; }
             const rec = addManual({ vendor: vs.value, name: nm.value, ip: ip.value, model: md.value, kind: ks.value, note: nt.value });
             if (!rec) { err.textContent = 'Das Gerät konnte nicht gespeichert werden.'; return; }
-            d.close(); UI.vendor = ''; UI.filter = 'alle'; UI.sel = rec.id; UI.tab = 'cmd'; toast('Gerät angelegt. Rechts siehst du die passenden Befehle.'); openWindow(); renderWindow();
+            d.close(); UI.vendor = ''; UI.kind = ''; UI.status = ''; UI.q = ''; UI.sel = rec.id; UI.tab = 'cmd'; toast('Gerät angelegt – rechts stehen die passenden Befehle.'); openWindow(null, {});
         };
-        d.box.append(h('div', { style: 'padding:6px 22px 4px' }, h('p', { class: 'shl-note', text: 'Für Geräte, die der Shelly-Helfer nicht findet (Tasmota, WLED, Hue, ESPHome, Sonoff, FRITZ!DECT, Home Assistant …). Der Hersteller bestimmt, welche Befehle das Gerät bekommt.' }),
-            h('div', { class: 'shl-fg' }, h('label', { text: 'Hersteller' }), vs), h('div', { class: 'shl-g2' }, h('div', { class: 'shl-fg' }, h('label', { text: 'Name' }), nm), h('div', { class: 'shl-fg' }, h('label', { text: 'IP-Adresse / Rechnername' }), ip)), h('div', { class: 'shl-g2' }, h('div', { class: 'shl-fg' }, h('label', { text: 'Modell / Typ (optional)' }), md), h('div', { class: 'shl-fg' }, h('label', { text: 'Art' }), ks)), h('div', { class: 'shl-fg' }, h('label', { text: 'Notiz' }), nt), err),
-            h('div', { class: 'shl-wait', style: 'justify-content:flex-end' }, h('button', { class: 'shl-btn', type: 'button', text: 'Abbrechen', onclick: d.close }), h('button', { class: 'shl-btn pri', type: 'button', id: 'shl-add-save', text: 'Gerät anlegen', onclick: save })));
+        const fg = (id, label, el) => h('div', { class: 'shl-fg' }, h('label', { class: 'shl-lbl', for: id, text: label }), el);
+        d.box.append(h('div', { class: 'shl-form' }, h('p', { class: 'shl-note', style: 'margin-top:0', text: 'Für Tasmota, WLED, Hue, ESPHome, Sonoff, FRITZ!DECT, Home Assistant … Der Hersteller bestimmt, welche Befehle das Gerät bekommt.' }),
+            fg('shl-a-v', 'Hersteller', vs), h('div', { class: 'shl-g2' }, fg('shl-a-n', 'Name', nm), fg('shl-a-ip', 'IP-Adresse / Rechnername', ip)), h('div', { class: 'shl-g2' }, fg('shl-a-m', 'Modell / Typ (optional)', md), fg('shl-a-k', 'Art', ks)), fg('shl-a-nt', 'Notiz', nt), err),
+            h('div', { class: 'shl-foot', style: 'justify-content:flex-end' }, h('button', { class: 'shl-btn ghost', type: 'button', text: 'Abbrechen', onclick: d.close }), h('button', { class: 'shl-btn pri', type: 'button', id: 'shl-add-save', text: 'Gerät anlegen', onclick: save })));
         [nm, ip, md, nt].forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save(); } })); setTimeout(() => nm.focus(), 30);
     }
+
+    // ======================================================================
+    // Inventar: Export, Import, Leeren
+    // ======================================================================
     function exportInv() {
-        const blob = new Blob([JSON.stringify(Object.assign({ format: 'smarthome-shelly-inventar' }, loadInv()), null, 2)], { type: 'application/json' });
+        const blob = new Blob([JSON.stringify(Object.assign({ format: 'smarthome-shelly-inventar', exported: new Date().toISOString() }, loadInv()), null, 2)], { type: 'application/json' });
         const a = h('a', { href: URL.createObjectURL(blob), download: 'shelly-inventar-export.json' }); doc.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
     }
+    const USER_FIELDS = ['custom', 'note', 'hidden', 'cmdSets', 'cmdVars', 'replaces', 'replacedBy', 'cmdTested'];
+    /** Liest eine Inventar-Datei ein. Beim eigenen Export-Format werden auch eigene Namen, Notizen und Befehls-Zuordnungen
+     *  übernommen (früher gingen sie beim Import in ein leeres Inventar verloren). Vorhandene eigene Angaben haben Vorrang. */
     function importFile(file) {
         const rd = new FileReader();
         rd.onload = () => {
             let j = null; try { j = JSON.parse(String(rd.result)); } catch (e) { toast('Die Datei ist keine gültige JSON-Datei.'); return; }
-            let devs = null;
-            if (j && j.format === 'shelly-inventar' && Array.isArray(j.devices)) devs = j.devices;                                      // Ausgabe von shelly-scan.js
-            else if (j && j.format === 'smarthome-shelly-inventar' && isObj(j.devices)) devs = Object.keys(j.devices).map(k => j.devices[k]);   // Export dieses Fensters
+            let devs = null, own = false;
+            if (j && j.format === 'shelly-inventar' && Array.isArray(j.devices)) devs = j.devices;                                                  // Ausgabe von shelly-engine.js
+            else if (j && j.format === 'smarthome-shelly-inventar' && isObj(j.devices)) { devs = Object.keys(j.devices).map(k => j.devices[k]); own = true; }   // Export dieses Fensters
             if (!devs) { toast('Das ist keine Shelly-Inventar-Datei.'); return; }
             const man = devs.filter(x => isObj(x) && x.manual && x.id);
-            let rep = null; mutate(inv => { rep = merge(inv, { devices: devs, fromFile: true }, new Date().toISOString()); man.forEach(x => { if (!inv.devices[x.id]) inv.devices[x.id] = x; }); });
-            RUN.report = rep; RUN.state = 'done'; emit(); toast('Import: ' + rep.text + (man.length ? ' · ' + man.length + ' von Hand angelegte' : '') + '.');
+            let rep = null, restored = 0;
+            mutate(inv => {
+                rep = merge(inv, { devices: devs.filter(x => isObj(x) && !x.manual).map(x => Object.assign({}, x)), fromFile: true }, new Date().toISOString());
+                if (own) devs.forEach(x => { const t = isObj(x) && inv.devices[str(x.id).toUpperCase()] || (isObj(x) && inv.devices[x.id]); if (!t || x.manual) return; let any = false; USER_FIELDS.forEach(k => { if (x[k] !== undefined && (t[k] === undefined || t[k] === '' || t[k] === null)) { t[k] = JSON.parse(JSON.stringify(x[k])); any = true; } }); if (Array.isArray(x.changes) && (!Array.isArray(t.changes) || t.changes.length <= 1)) t.changes = x.changes.slice(-25); if (x.firstSeen && (!t.firstSeen || x.firstSeen < t.firstSeen)) t.firstSeen = x.firstSeen; if (typeof x.isNew === 'boolean' && rep.news.indexOf(t.id) >= 0) t.isNew = x.isNew; if (any) restored++; });
+                man.forEach(x => { if (!inv.devices[x.id]) inv.devices[x.id] = x; });
+            });
+            RUN.report = rep; RUN.state = 'done'; emit(true); toast('Import: ' + rep.text + (man.length ? ' · ' + man.length + ' von Hand angelegte' : '') + (restored ? ' · eigene Angaben bei ' + restored + ' Geräten übernommen' : '') + '.');
         };
         rd.readAsText(file);
     }
     function clearInv() {
-        if (!global.confirm('Das gesamte Inventar (' + Object.keys(loadInv().devices).length + ' Geräte inkl. eigener Namen, Notizen und Befehls-Zuordnung) wirklich löschen?')) return;
+        const n = Object.keys(loadInv().devices).length;
+        if (!global.confirm('Das gesamte Inventar (' + n + ' Geräte inkl. eigener Namen, Notizen und Befehls-Zuordnung) wirklich löschen?\n\nTipp: Vorher „Inventar exportieren“ als Sicherung.')) return;
         mutate(inv => { inv.devices = {}; inv.scans = []; delete inv.lastScanAt; }); UI.sel = null; toast('Das Inventar wurde geleert.');
     }
 
     // ======================================================================
-    // Seitenleiste: Editor → Smart Devices & Szenen → "📡 Smart-Geräte"
+    // Seitenleiste: Editor → Smart-Devices & Szenen → "📡 Smart-Geräte"
     // ======================================================================
     let SIDE = null;
     function installSidebar() {
@@ -658,53 +1048,68 @@
         cat.append(h('div', { class: 'cat-anchor' }), h('div', { class: 'category-header', text: '📡 Smart-Geräte' }), content, h('div', { class: 'cat-gap' }));
         panel.insertBefore(cat, panel.firstChild);
         SIDE = body; LISTEN.push(renderSidebar);
+        // Beim Aufklappen bzw. Reiterwechsel aktualisieren (Projekt, Zuordnungen und Zeitangaben können sich inzwischen geändert haben)
+        cat.querySelector('.category-header').addEventListener('click', () => setTimeout(renderSidebar, 0));
+        const tabBtn = doc.querySelector('#editor-sidebar-tabs button[data-tab="tab2"]'); if (tabBtn) tabBtn.addEventListener('click', () => setTimeout(renderSidebar, 0));
         try { global.dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
         renderSidebar();
         return true;
     }
     function renderSidebar() {
         if (!SIDE || !SIDE.isConnected) return;
-        const saveV = UI.vendor; UI.vendor = ''; const inv = loadInv(), c = counts(inv); UI.vendor = saveV;
-        const manage = canManage(), running = RUN.state === 'running' || RUN.state === 'connecting';
-        SIDE.replaceChildren();
-        SIDE.append(h('div', { class: 'shl-big', text: c.alle ? c.alle + (c.alle === 1 ? ' Gerät' : ' Geräte') : 'Noch keine Geräte' }),
-            h('div', { class: 'shl-sub', text: (c.alle ? 'Letzte Suche: ' + ago(inv.lastScanAt) : 'Der Helfer durchsucht Ihr Heimnetz nach Shelly-Geräten.') }));
-        if (running) {
-            SIDE.append(h('div', { class: 'shl-bar' }, h('i', { style: 'width:' + Math.max(3, RUN.percent) + '%' })), h('div', { class: 'shl-sub', text: RUN.state === 'connecting' && RUN.slow ? 'Browser fragt nach der Erlaubnis – bitte „Zulassen“ wählen …' : RUN.text }), h('button', { class: 'shl-btn', type: 'button', text: 'Abbrechen', onclick: cancelScan }));
-        } else {
-            SIDE.append(h('button', { class: 'shl-btn pri', type: 'button', text: '🔍 Shelly-Geräte suchen', disabled: !manage, title: manage ? 'Heimnetz nach Shelly-Geräten durchsuchen und mit dem Inventar abgleichen' : 'Für diesen Benutzer nicht freigegeben', onclick: () => { runScan(); } }));
-        }
-        if (RUN.state === 'error') SIDE.append(h('div', { class: 'shl-hint', style: 'margin:8px 0 0', role: 'alert', text: RUN.error }));
-        if (RUN.state === 'done' && RUN.report) SIDE.append(h('div', { class: 'shl-hint', style: 'margin:8px 0 0', role: 'status', text: RUN.report.warning || ('Fertig: ' + RUN.report.text + '.') }));
-        SIDE.append(h('button', { class: 'shl-btn', type: 'button', text: '📋 Alle Geräte verwalten …', onclick: () => openWindow('alle', { vendor: '' }) }));
-        SIDE.append(h('div', { style: 'display:flex;gap:6px' }, h('button', { class: 'shl-btn', type: 'button', style: 'flex:1', text: '＋ Gerät', disabled: !manage, title: 'Gerät eines anderen Herstellers anlegen', onclick: () => { openWindow('alle', { vendor: '' }); openAddDevice(); } }), h('button', { class: 'shl-btn', type: 'button', style: 'flex:1', text: '📚 Befehle', disabled: !CM(), title: 'Befehlsbibliothek öffnen', onclick: () => CM() && CM().openLibrary({}) })));
-        const kinds = h('div', { class: 'shl-kinds' });
-        const row = (key, icon, label, n, cls) => h('div', { class: 'shl-krow' + (cls ? ' ' + cls : ''), role: 'button', tabindex: '0', onclick: () => openWindow(key, { vendor: '' }), onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openWindow(key, { vendor: '' }); } } }, h('span', { text: icon }), h('span', { text: label }), h('span', { class: 'n', text: String(n) }));
-        if (c.neu) kinds.append(row('neu', '🆕', 'Neu gefunden', c.neu, 'hot'));
-        if (c.offline) kinds.append(row('offline', '⚠', 'Nicht erreichbar', c.offline, 'bad'));
-        const vs = Object.keys(c.vendors); if (vs.length > 1) vs.forEach(id => { const vi = vendorInfo(id); kinds.append(h('div', { class: 'shl-krow', role: 'button', tabindex: '0', onclick: () => openWindow('alle', { vendor: id }) }, h('span', { text: vi.icon || '•' }), h('span', { text: vi.name }), h('span', { class: 'n', text: String(c.vendors[id]) }))); });
-        KINDS.forEach(k => { if (c[k[0]]) kinds.append(row(k[0], k[1], k[2], c[k[0]])); });
-        if (kinds.childNodes.length) SIDE.append(kinds);
+        const sv = [UI.vendor, UI.kind]; UI.vendor = ''; UI.kind = ''; const inv = loadInv(), c = counts(inv); UI.vendor = sv[0]; UI.kind = sv[1];
+        const manage = canManage(), hs = RUN.helper || H.info;
+        keepFocus(SIDE, () => {
+            SIDE.replaceChildren();
+            SIDE.append(h('div', { class: 'shl-sum' }, h('span', { class: 'v', text: String(c.alle) }), h('span', { class: 't', text: c.alle === 1 ? 'Gerät im Inventar' : 'Geräte im Inventar' })));
+            const mini = h('div', { class: 'shl-mini' });
+            const m = (fk, dot, label, status) => mini.append(h('button', { type: 'button', 'data-fk': fk, title: label + ' anzeigen', onclick: () => openWindow(null, { vendor: '', kind: '', status: status }) }, dot ? h('i', { class: 'shl-dot ' + dot }) : null, label));
+            if (c.alle) { m('s:on', 'ok', c.online + ' erreichbar', 'online'); if (c.offline) m('s:off', 'bad', c.offline + ' nicht erreichbar', 'offline'); if (c.neu) m('s:new', 'warn', c.neu + ' neu', 'neu'); if (projectAvailable() && c.unbound) m('s:ub', '', '📍 ' + c.unbound + ' ohne Grundriss', 'unbound'); SIDE.append(mini); }
+            SIDE.append(h('div', { class: 'shl-hl' }, h('i', { class: 'shl-dot ' + (hs ? 'ok' : 'idle') }), hs ? 'Helfer ' + (hs.version || '') + ' verbunden' : 'Helfer nicht verbunden'), h('div', { class: 'shl-sub2', text: 'Letzte Suche: ' + ago(inv.lastScanAt) }));
+            if (running()) SIDE.append(h('div', { class: 'shl-bar' }, h('i', { style: 'width:' + Math.max(3, RUN.percent || 0) + '%' })), h('div', { class: 'shl-note', role: 'status', style: 'margin:0', text: RUN.state === 'connecting' && RUN.slow ? 'Browser fragt nach der Erlaubnis – bitte „Zulassen“ wählen …' : RUN.text }), h('button', { class: 'shl-btn', type: 'button', 'data-fk': 'cancel', text: '■ Suche abbrechen', onclick: cancelScan }));
+            else SIDE.append(h('button', { class: 'shl-btn pri', type: 'button', 'data-fk': 'scan', text: '🔍 Geräte suchen', disabled: !manage, title: manage ? 'Heimnetz nach Shelly-Geräten durchsuchen und mit dem Inventar abgleichen' : 'Für diesen Benutzer nicht freigegeben', onclick: () => runScan() }));
+            if (RUN.state === 'error') SIDE.append(h('div', { class: 'shl-callout bad', role: 'alert', text: RUN.error }));
+            if (RUN.state === 'done' && RUN.report) SIDE.append(h('div', { class: 'shl-callout' + (RUN.report.warning ? '' : ' info'), role: 'status', text: RUN.report.warning || ('Fertig: ' + RUN.report.text + '.') }));
+            SIDE.append(h('div', { class: 'row3' },
+                h('button', { class: 'shl-btn', type: 'button', 'data-fk': 'open', text: '☰ Verwalten', title: 'Verwaltungsfenster öffnen', onclick: () => openWindow('alle', { vendor: '' }) }),
+                h('button', { class: 'shl-btn', type: 'button', 'data-fk': 'add', text: '＋ Gerät', disabled: !manage, title: 'Gerät eines anderen Herstellers anlegen', onclick: () => { openWindow('alle', { vendor: '' }); openAddDevice(); } }),
+                h('button', { class: 'shl-btn', type: 'button', 'data-fk': 'lib', text: '📚 Befehle', disabled: !CM(), title: 'Befehlsbibliothek öffnen', onclick: () => CM() && CM().openLibrary({}) })));
+            const kinds = h('div', { class: 'shl-krows' });
+            KINDS.forEach(k => { if (c[k[0]]) kinds.append(h('button', { class: 'shl-krow', type: 'button', 'data-fk': 'k:' + k[0], onclick: () => openWindow(null, { vendor: '', kind: k[0], status: '' }) }, h('span', { 'aria-hidden': 'true', text: k[1] }), h('span', { text: k[2] }), h('span', { class: 'n', text: String(c[k[0]]) }))); });
+            if (kinds.childNodes.length) SIDE.append(kinds);
+        });
     }
 
     // ======================================================================
     // Hilfe-Fenster (Hilfe & Version): Datei, Kapitel, Eintrag im Versionsverlauf
     // ======================================================================
-    const HELP_CH = { id: 'e-shelly', app: 'editor', icon: '📡', title: 'Smart-Geräte suchen und verwalten', kw: 'shelly geraete suchen scan netzwerk helfer inventar neu nicht erreichbar ersatz tauschen container hersteller tasmota manuell',
+    const HELP_CH = { id: 'e-shelly', app: 'editor', icon: '📡', title: 'Smart-Geräte suchen, verwalten und zuordnen', kw: 'shelly geraete suchen scan netzwerk helfer inventar neu nicht erreichbar ersatz tauschen uebernehmen container grundriss zuordnen hersteller tasmota manuell',
         blocks: [
-            { p: 'Unter **Smart Devices & Szenen → 📡 Smart-Geräte** sammelst du alle Shelly-Geräte deines Heimnetzes ein und verwaltest zusätzlich Geräte anderer Hersteller. Jede Suche wird mit dem **Inventar abgeglichen**: Neue Geräte kommen dazu, bekannte werden aktualisiert, fehlende bleiben als „nicht erreichbar“ stehen.' },
+            { p: 'Unter **Smart-Devices & Szenen → 📡 Smart-Geräte** sammelst du die Shelly-Geräte deines Heimnetzes ein, verwaltest Geräte anderer Hersteller und ordnest jedes Gerät einem **Smart-Device-Container** im Grundriss zu.' },
             { h: 'So geht es' },
-            { ol: ['**Shelly-Helfer starten** (einmal pro Sitzung): Doppelklick auf „Shelly-Helfer starten“ und das schwarze Fenster offen lassen. Beim ersten Mal führt der Editor dich durch die Schritte.', 'Auf **Shelly-Geräte suchen** klicken. Je nach Netz dauert das 10 bis 40 Sekunden.', 'Im Fenster nach **Hersteller und Art** filtern, suchen, eigene Namen und Notizen vergeben und im Reiter **⌘ Befehle** die passenden Befehle ansehen.'] },
-            { ul: ['Ein Gerät wird über seine **MAC-Adresse** erkannt, nicht über die IP. Wechselt die IP, bleibt es dasselbe Gerät.', '**Eigene Namen, Notizen und die Befehls-Zuordnung** bleiben bei jeder Suche erhalten.', 'Eine Suche, die **nichts findet**, ändert nichts und warnt – so geht bei einem falschen Netz kein Wissen verloren.', 'Ein **Ersatz-Shelly** erscheint als „Neu“; das Fenster nennt passende nicht erreichbare Geräte gleicher Art.', '**＋ Gerät hinzufügen** legt Geräte anderer Hersteller von Hand an. Sie werden nie als „nicht erreichbar“ gewertet.'] },
-            { warn: 'Geschützte Geräte (mit Passwort) lassen sich nur lesen, wenn du unter „Optionen“ das Passwort einträgst. Es wird nicht gespeichert.' },
-            { tip: 'Das Inventar steht im Projekt-JSON („JSON exportieren“) und wandert mit auf andere Geräte.' }] };
+            { ol: ['**Shelly-Helfer starten** (einmal pro Sitzung): Doppelklick auf „Shelly-Helfer starten“, das schwarze Fenster offen lassen. Beim ersten Mal führt der Editor durch die Schritte.', 'Auf **Geräte suchen** klicken. Je nach Netz dauert das 10 bis 40 Sekunden.', 'Im Fenster oben über die **Kacheln** nach Zustand filtern (Erreichbar, Nicht erreichbar, Neu, Passwort nötig, Ohne Grundriss), links nach Hersteller und Art.', 'Gerät anklicken: Reiter **Übersicht** (Name, Notiz, Grundriss, Zustand, Technik), **⌘ Befehle** und **Verlauf**.'] },
+            { h: 'Grundriss und Austausch' },
+            { ul: ['Unter **📍 Im Grundriss** wählst du einen Container (nach Etage und Raum sortiert) und bei mehrkanaligen Geräten den Kanal. Gespeichert wird das am Container im Projekt.', 'Fällt ein Gerät aus und taucht ein gleichartiges neues auf, erscheint **„⇄ Übernehmen“**: Das neue Gerät bekommt Name, Notiz, Befehle und alle Zuordnungen. Der Container bleibt derselbe.', 'Das alte Gerät wird dabei ausgeblendet und bleibt unter „Ausgeblendet“ nachvollziehbar.'] },
+            { ul: ['Ein Gerät wird über seine **MAC-Adresse** erkannt, nicht über die IP.', '**Eigene Namen, Notizen und die Befehls-Zuordnung** bleiben bei jeder Suche erhalten.', 'Eine Suche, die **nichts findet**, ändert nichts und warnt.', '**＋ Gerät hinzufügen** legt Geräte anderer Hersteller von Hand an.'] },
+            { warn: 'Geschützte Geräte lassen sich nur lesen, wenn du unter „⚙ Einstellungen“ das Passwort einträgst. Es wird nicht gespeichert.' },
+            { tip: 'Das Inventar steht in „JSON exportieren“. „Inventar exportieren/importieren“ überträgt es samt eigener Namen und Notizen auf einen anderen Rechner.' }] };
     const HELP = { comp: false, chap: false, rel: false };
     function integrateHelp() {
         const Hh = global.SmartHomeHelp; if (!Hh) return false;
         try {
-            if (!HELP.comp && typeof Hh.registerComponent === 'function') { HELP.comp = true; Hh.registerComponent({ id: 'shelly', file: 'smarthome.shelly.js', label: 'Smart-Geräte', role: 'Suche, Inventar, Abgleich', expected: VERSION, applies: () => !!doc.getElementById('editor-sidebar'), detect: () => VERSION, serverEval: t => { const m = /const VERSION = '([^']+)'/.exec(t); return m ? m[1] : null; } }); }
-            if (!HELP.chap && Array.isArray(Hh.chapters)) { HELP.chap = true; if (!Hh.chapters.some(c => c.id === HELP_CH.id)) { const i = Hh.chapters.findIndex(c => c.id === 'e-right'); Hh.chapters.splice(i >= 0 ? i + 1 : Hh.chapters.length, 0, HELP_CH); } }
-            if (!HELP.rel && Array.isArray(Hh.releases)) { HELP.rel = true; if (!Hh.releases.some(r => r.id === '2026.12.27.4')) Hh.releases.unshift({ id: '2026.12.27.4', title: 'Smart-Geräte einsammeln', date: '27.12.2026', items: [['new', 'Editor', '**Shelly-Geräte suchen**: Netzwerk-Suche über den Shelly-Helfer, Inventar mit Abgleich bei jeder Suche, Verwaltungsfenster mit Filter, Suche, Notizen und Ersatz-Hinweisen.']] }); }
+            if (!HELP.comp && typeof Hh.registerComponent === 'function') { HELP.comp = true; Hh.registerComponent({ id: 'shelly', file: 'smarthome.shelly.js', label: 'Smart-Geräte', role: 'Suche, Inventar, Grundriss-Zuordnung', expected: VERSION, applies: () => !!doc.getElementById('editor-sidebar'), detect: () => VERSION, serverEval: t => { const m = /const VERSION = '([^']+)'/.exec(t); return m ? m[1] : null; } }); }
+            if (!HELP.chap && Array.isArray(Hh.chapters)) { HELP.chap = true; const old = Hh.chapters.findIndex(c => c.id === HELP_CH.id); if (old >= 0) Hh.chapters.splice(old, 1, HELP_CH); else { const i = Hh.chapters.findIndex(c => c.id === 'e-right'); Hh.chapters.splice(i >= 0 ? i + 1 : Hh.chapters.length, 0, HELP_CH); } }
+            if (!HELP.rel && Array.isArray(Hh.releases)) {
+                HELP.rel = true;
+                if (!Hh.releases.some(r => r.id === '2026.12.27.4')) Hh.releases.unshift({ id: '2026.12.27.4', title: 'Smart-Geräte einsammeln', date: '27.12.2026', items: [['new', 'Editor', '**Shelly-Geräte suchen**: Netzwerk-Suche über den Shelly-Helfer, Inventar mit Abgleich bei jeder Suche, Verwaltungsfenster mit Filter, Suche, Notizen und Ersatz-Hinweisen.']] });
+                if (!Hh.releases.some(r => r.id === '2026.12.28.3')) Hh.releases.unshift({ id: '2026.12.28.3', title: 'Smart-Geräte 2.0', date: '28.12.2026', items: [
+                    ['new', 'Editor', 'Verwaltungsfenster neu aufgebaut: **Kennzahl-Kacheln** als Status-Filter, Liste **nach Art gruppiert**, Details mit Reitern **Übersicht · Befehle · Verlauf**.'],
+                    ['new', 'Editor', '**📍 Im Grundriss**: Gerät (optional mit Kanal) einem Smart-Device-Container zuordnen; die SmartHome-Ansicht zeigt den Gerätenamen.'],
+                    ['new', 'Editor', '**⇄ Ersatzgerät übernehmen**: Name, Notiz, Befehle und Zuordnungen gehen mit einem Klick auf das neue Gerät über.'],
+                    ['fix', 'Editor', 'Eingaben in Name, Notiz und Befehls-Parametern gingen während einer laufenden Suche verloren.'],
+                    ['fix', 'Editor', 'Inventar-Import übernimmt jetzt auch eigene Namen, Notizen und Befehls-Zuordnungen.'],
+                    ['fix', 'Editor', 'Alle Bedienelemente per Tastatur erreichbar; Dialoge halten den Fokus und geben ihn beim Schließen zurück.']] });
+            }
         } catch (e) { /* ignore */ }
         return HELP.comp && HELP.chap && HELP.rel;
     }
@@ -716,9 +1121,17 @@
         try { installSidebar(); } catch (e) { console.warn('[Shelly]', e); }
         try { integrateHelp(); } catch (e) { /* ignore */ }
     }
-    global.addEventListener('storage', ev => { if (ev.key === LS_KEY || ev.key === null) emit(); });
-    doc.addEventListener('kioskusers:change', () => emit());                             // An-/Abmeldung oder geänderte Rechte: Knöpfe sofort neu bewerten
-    global.SmartHomeShelly = { version: VERSION, config: config, inventory: loadInv, devices: () => devicesList(loadInv()), updateDevice: (id, fn) => mutate(inv => { const d = inv.devices[id]; if (!d) return false; fn(d); }), addManual: addManual, merge: merge, scan: runScan, cancel: cancelScan, open: openWindow, state: () => RUN, helper: H, replacementHints: replacementHints, displayName: displayName, counts: () => counts(loadInv()), openSetup: openSetup, openAddDevice: openAddDevice, execRequest: execRequest, helperInfo: helperInfo, scanPassword: () => OPTS.password, _kinds: KINDS, _ui: UI };
+    global.addEventListener('storage', ev => { if (ev.key === LS_KEY || ev.key === null || (ev.key && ev.key.indexOf('project_') === 0)) emit(true); });
+    doc.addEventListener('kioskusers:change', () => emit(true));                        // An-/Abmeldung oder geänderte Rechte: Knöpfe sofort neu bewerten
+    const deviceById = id => loadInv().devices[id] || null;
+    global.SmartHomeShelly = {
+        version: VERSION, config: config, inventory: loadInv, devices: () => devicesList(loadInv()), device: deviceById, displayNameById: id => { const d = deviceById(id); return d ? displayName(d) : ''; },
+        updateDevice: (id, fn) => mutate(inv => { const d = inv.devices[id]; if (!d) return false; fn(d); }), addManual: addManual, merge: merge, scan: runScan, cancel: cancelScan,
+        open: openWindow, state: () => RUN, helper: H, replacementHints: replacementHints, displayName: displayName, counts: () => counts(loadInv()), openSetup: openSetup, openAddDevice: openAddDevice,
+        execRequest: execRequest, helperInfo: helperInfo, scanPassword: () => OPTS.password,
+        containers: containers, bindings: bindings, bind: bind, unbind: unbind, adoptReplacement: adoptReplacement,
+        _kinds: KINDS, _ui: UI, _import: importFile
+    };
     boot();
     if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', boot);
     global.addEventListener('load', () => { boot(); setTimeout(boot, 800); setTimeout(boot, 2500); setTimeout(boot, 6000); });
