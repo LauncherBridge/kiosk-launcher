@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.live.js  –  Live-Zustand der Smart-Geräte direkt im Browser (Zusatzmodul, Version 1.3)
+ * smarthome.live.js  –  Live-Zustand der Smart-Geräte direkt im Browser (Zusatzmodul, Version 1.4)
  *
  * Einbindung: genau EINE Zeile in smarthome/index.html, NACH smarthome.view.js (und nach smarthome.shelly.js, falls vorhanden):
  *     <script src="smarthome.live.js"></script>
@@ -9,57 +9,53 @@
  *   Container zugeordnet sind. Die Geräte melden jede Änderung sofort von selbst (NotifyStatus). Der Zustand wird in window.SmartHomeLiveState
  *   geschrieben, den die SmartHome-Ansicht kennt: Lampe an/aus und Helligkeit, Rolladen-Position, Verbraucher läuft. Es gibt keine Zentrale.
  *
- * NEU in 1.2 – Abgefragt wird nur, was tatsächlich angezeigt wird (so wenig Verbindungen und Netzlast wie möglich)
+ * Abgefragt wird nur, was tatsächlich angezeigt wird (so wenig Verbindungen und Netzlast wie möglich)
  *   Ein Gerät wird nur dann live abgefragt, wenn ALLE drei Bedingungen gelten:
  *     1. Die Seite ist sichtbar (Reiter im Vordergrund, Kiosk-Fenster offen, Bildschirm an). Sonst ruhen alle Verbindungen.
  *     2. Ein Container des Geräts liegt im gezeigten Bereich der Ansicht:
  *          Etagenansicht  → alle Räume der Etage           (Rechte vorausgesetzt, siehe 3.)
  *          Raumansicht    → nur dieser Raum                (Einstellung scope:'floor' = ganze Etage, 'all' = alles Erlaubte)
  *          Editor         → Etage bzw. Raum des Editors
- *     3. Der Benutzer darf diesen Raum sehen (KioskUsers.access → roomOk). Ein Gast mit nur einem freigegebenen Raum fragt in der
- *          Etagenansicht nur die Geräte dieses einen Raums ab; die übrigen Räume bleiben neutral/inaktiv (das übernimmt die Ansicht).
- *   Ausnahme „Immer live halten“: Ein Gerät mit dem Kennzeichen alwaysLive (Inventar, Geräteverwaltung → Übersicht → Zustand jetzt) wird
- *   unabhängig von Etage und Raum der Ansicht abgefragt – aber nur, solange die Seite sichtbar ist UND der Benutzer einen Container des
- *   Geräts sehen darf. Die Berechtigung wird nie übersteuert.
+ *     3. Der Benutzer darf diesen Raum sehen (KioskUsers.access → roomOk).
+ *   Ausnahmen (nie gegen die Berechtigung):
+ *     • „Immer live halten“ (Kennzeichen alwaysLive am Gerät im Inventar): auch außerhalb des gezeigten Bereichs, solange die Seite sichtbar ist.
+ *     • NEU 1.4 – Übersichtsmodus (SmartHomeLive.setOverview(true)): Solange die Geräteverwaltung (Smart-Geräte-Fenster) offen ist, werden ALLE
+ *       Shelly-Geräte des Inventars (Gen2 und neuer, nicht ausgeblendet) abgefragt – nicht nur das ausgewählte. So zeigen Liste, Filter
+ *       (Eingeschaltet, Offen …) und Export den aktuellen Zustand. Der Aufbau läuft gestaffelt (maxConnecting = 6 gleichzeitig), damit weder
+ *       das Tablet noch die Geräte überlastet werden. Schließt das Fenster, werden diese Verbindungen sofort geschlossen.
  *   Wechselt der Bereich, bleiben die bisherigen Verbindungen noch graceMs (30 s) offen (kein ständiges Auf- und Zumachen beim Blättern).
  *   Verliert ein Benutzer ein Recht (Abmelden), werden die betroffenen Verbindungen sofort geschlossen und ihre Anzeigewerte entfernt.
  *
  * Woher die Zuordnung kommt (Daten des Editors, nichts Neues):
  *   Projekt  project_<ID>:  rooms[Raum].smartContainers[] = { id, linkedObjectId, deviceBindings: [{ deviceId, channel?, mode?, thresholdW? }] }
- *   Inventar smarthome.shelly: devices[deviceId] = { ip, gen, vendor, alwaysLive?, … }       (deviceId = MAC-Adresse)
+ *   Inventar smarthome.shelly: devices[deviceId] = { ip, gen, vendor, alwaysLive?, hidden?, … }       (deviceId = MAC-Adresse)
  *   Der Zustand wird für das verknüpfte Element (linkedObjectId) gesetzt – und zusätzlich für den Container selbst.
  *   Binding-Felder (alle optional): channel = Kanal-Nummer (ab 0) · mode: "output" (Standard) oder "power" · thresholdW (Standard 5)
- *   mode "power": Ein Verbraucher (z. B. Fernseher an einer Steckdose) gilt als "an", wenn die Leistung über der Schwelle liegt; er gilt
- *   erst nach einer Verzögerung als "aus" (Standard 20 s). Ist das Relais aus, ist er sofort aus.
  *
- * NEU in 1.3 – Hinweise je Element für die Ansicht (SmartHomeLive.hint(elementId), Ereignis "smarthomelive:hints")
- *   Für jede Lampe, Steckdose, jeden Rolladen usw., der über einen Container mit einem Shelly verbunden ist (sowie für den Container selbst), liefert das Modul:
- *     status   'ok'          Live verbunden → on (an/aus), brightness, stateText ("An · 60 %", "Aus", "An · Verbraucher läuft (85 W)", "Rollladen 40 % offen")
- *              'noaccess'    Inaktiv – der Benutzer darf den Raum nicht sehen (es werden keine Gerätedaten genannt)
- *              'unreachable' Shelly nicht erreichbar (nach unreachableAfterMs, mit Zeitpunkt „seit hh:mm")
- *              'updating'    Firmware-Update läuft bzw. das Gerät startet danach neu (aus den Meldungen ota_begin/ota_progress/ota_success des Geräts)
- *              'auth' | 'unsupported' | 'idle' | 'connecting'   Passwort / Gen1 bzw. anderer Hersteller / gerade nicht abgefragt / verbindet
- *   Ein Gast mit Freigabe für 2 von 3 Räumen einer Etage sieht für diese zwei Räume alle Hinweise; der dritte Raum erscheint nur als „noaccess".
- *   Das Update-Kennzeichen ist nur „nach Möglichkeit": Es erscheint, wenn die Live-Verbindung das Update-Ereignis des Geräts empfängt. Begann das Update vor der
- *   Verbindung oder lief der Neustart ohne vorherige Meldung, zeigt das Modul „nicht erreichbar".
+ * Hinweise je Element für die Ansicht (SmartHomeLive.hint(elementId), Ereignis "smarthomelive:hints")
+ *   status 'ok' (Live; on, brightness, stateText) · 'noaccess' (Inaktiv – keine Berechtigung) · 'unreachable' (Shelly nicht erreichbar seit hh:mm)
+ *          'updating' (Firmware-Update/Neustart, nach Möglichkeit aus den Meldungen ota_begin/ota_progress/ota_success des Geräts)
+ *          'auth' | 'unsupported' | 'idle' | 'connecting'
+ *   Ein Gast mit Freigabe für 2 von 3 Räumen sieht für diese zwei Räume alle Hinweise; der dritte Raum erscheint nur als „noaccess".
  *
  * Nicht enthalten: Geräte mit Passwort, Gen1-Geräte und andere Hersteller. Sie erscheinen in status() mit Grund.
  *
  * Einstellungen (localStorage "smarthome.live.cfg", per SmartHomeLive.configure({...}) setzbar):
- *   scope: 'view' (Standard) | 'floor' | 'all'  ·  pauseHidden: true  ·  graceMs: 30000  ·  syncMs, thresholdW, offDelayMs …
+ *   scope: 'view' (Standard) | 'floor' | 'all'  ·  pauseHidden: true  ·  graceMs: 30000  ·  maxConnecting: 6  ·  overviewMax: 150  ·  syncMs, thresholdW …
  *
- * API: SmartHomeLive.version · config · configure(patch) · status() · deviceState(id) · hint(elementId) · hints() · watch(id) · unwatch(id) · isAlways(id) · setAlways(id, an)
- *      on(fn) · off(fn) · refresh() · call(deviceId, methode, params) · stop() · start()        Ereignis: document "smarthomelive:change"
+ * API: SmartHomeLive.version · config · configure(patch) · status() · deviceState(id) · hint(elementId) · hints() · watch(id) · unwatch(id)
+ *      setOverview(an) · overview() · isAlways(id) · setAlways(id, an) · on(fn) · off(fn) · refresh() · call(deviceId, methode, params) · stop() · start()
+ *      Ereignisse: document "smarthomelive:change" (Verbindungen/Zustände), "smarthomelive:hints"
  * ========================================================================== */
 (function (global) {
     'use strict';
     if (global.SmartHomeLive) return;
 
-    const VERSION = '1.3';
+    const VERSION = '1.4';
     const doc = global.document;
     const CFG_KEY = 'smarthome.live.cfg', INV_KEY = 'smarthome.shelly';
     const DEFAULTS = { enabled: true, scope: 'view', pauseHidden: true, graceMs: 30000, unknownAfterMs: 20000, thresholdW: 5, offDelayMs: 20000, pingMs: 30000, pongMs: 10000, connectMs: 8000,
-        unreachableAfterMs: 8000, otaHoldMs: 240000, restartHoldMs: 90000, hintMs: 120,
+        unreachableAfterMs: 8000, otaHoldMs: 240000, restartHoldMs: 90000, hintMs: 120, maxConnecting: 6, overviewMax: 150, emitMs: 80,
         syncMs: 2000, backoff: [1000, 2000, 4000, 8000, 15000, 30000], noWsAfter: 3, retryNoWsMs: 300000, retryAuthMs: 600000 };
     const isObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
     const sid = v => (v === null || v === undefined) ? '' : String(v);
@@ -159,41 +155,61 @@
     // Verbindung zu einem Gerät
     // ------------------------------------------------------------------
     const CONNS = new Map(), LISTEN = [], MEM = new Map();
-    function rememberConn(c) { MEM.set(c.id, { downSince: c.state !== 'open' ? c.downSince : 0, ota: c.ota && Date.now() < c.ota.until ? c.ota : null, upRef: c.upRef, otaErrorAt: c.otaErrorAt, at: Date.now() }); }
-    function restoreConn(c) {
-        const m = MEM.get(c.id); if (!m) return;
-        if (Date.now() - m.at < 600000) c.downSince = m.downSince || 0;                          // „seit hh:mm“ bleibt der echte Beginn des Ausfalls
-        c.ota = m.ota; c.upRef = m.upRef; c.otaErrorAt = m.otaErrorAt || 0;
+    // Ereignisse werden gebündelt (höchstens ein Durchlauf je emitMs): Bei vielen Geräten melden sich sonst Hunderte Messwerte pro Sekunde.
+    let emitT = 0;
+    function emit() {
+        if (emitT) return;
+        emitT = setTimeout(() => {
+            emitT = 0; hintsDirty();
+            if (LISTEN.length) { let st = null; LISTEN.slice().forEach(fn => { try { fn(st || (st = status())); } catch (e) { /* ignore */ } }); }
+            try { doc.dispatchEvent(new CustomEvent('smarthomelive:change')); } catch (e) { /* ignore */ }
+        }, config.emitMs);
     }
-    function emit() { hintsDirty(); LISTEN.slice().forEach(fn => { try { fn(status()); } catch (e) { /* ignore */ } }); try { doc.dispatchEvent(new CustomEvent('smarthomelive:change')); } catch (e) { /* ignore */ } }
     const on = fn => { if (typeof fn === 'function' && LISTEN.indexOf(fn) < 0) LISTEN.push(fn); };
     const off = fn => { const i = LISTEN.indexOf(fn); if (i >= 0) LISTEN.splice(i, 1); };
     const src = 'kiosk-' + Math.random().toString(36).slice(2, 8);
+    // Gedächtnis je Gerät: Ausfallzeit und Update-Kennzeichen überstehen Raumwechsel (Verbindung wird dabei geschlossen und neu aufgebaut)
+    function rememberConn(c) { MEM.set(c.id, { downSince: c.state !== 'open' ? c.downSince : 0, ota: c.ota && Date.now() < c.ota.until ? c.ota : null, upRef: c.upRef, otaErrorAt: c.otaErrorAt, at: Date.now() }); }
+    function restoreConn(c) {
+        const m = MEM.get(c.id); if (!m) return;
+        if (Date.now() - m.at < 600000) c.downSince = m.downSince || 0;
+        c.ota = m.ota; c.upRef = m.upRef; c.otaErrorAt = m.otaErrorAt || 0;
+    }
+    // Gestaffelter Verbindungsaufbau: höchstens maxConnecting Geräte gleichzeitig (wichtig im Übersichtsmodus mit vielen Geräten)
+    let OPENING = 0; const OPENQ = [];
+    function gateOpen(c) {
+        if (c.ws || c.slot || OPENQ.indexOf(c) >= 0) return;
+        if (OPENING < config.maxConnecting) { OPENING++; c.slot = true; c.open(); }
+        else { OPENQ.push(c); c.set('connecting', 'wartet auf einen freien Verbindungsplatz'); }
+    }
+    function pump() { while (OPENING < config.maxConnecting && OPENQ.length) { const c = OPENQ.shift(); if (!c.wanted || c.ws || CONNS.get(c.id) !== c) continue; OPENING++; c.slot = true; c.open(); } }
+    function releaseSlot(c) { if (c.slot) { c.slot = false; OPENING = Math.max(0, OPENING - 1); } if (OPENQ.length) setTimeout(pump, 0); }
 
     function Conn(id) {
         this.id = id; this.host = ''; this.name = ''; this.state = 'idle'; this.detail = ''; this.reason = ''; this.ws = null; this.comps = {}; this.bindings = []; this.pow = Object.create(null);
         this.fails = 0; this.everOpened = false; this.lastMsg = 0; this.connectedAt = 0; this.timers = {}; this.pending = Object.create(null); this.reqId = 1; this.wanted = true; this.closing = false;
-        this.downSince = 0; this.ota = null; this.otaErrorAt = 0; this.upRef = null; restoreConn(this);
+        this.downSince = 0; this.ota = null; this.otaErrorAt = 0; this.upRef = null; this.slot = false; restoreConn(this);
     }
     Conn.prototype.set = function (state, detail) { if (state === 'open') this.downSince = 0; else if (!this.downSince) this.downSince = Date.now(); if (this.state === state && this.detail === (detail || '')) return; this.state = state; this.detail = detail || ''; emit(); };
     Conn.prototype.clearTimers = function () { Object.keys(this.timers).forEach(k => { clearTimeout(this.timers[k]); clearInterval(this.timers[k]); }); this.timers = {}; };
     Conn.prototype.open = function () {
-        if (this.ws || !config.enabled) return;
-        if (!hostOk(this.host)) { this.set('failed', 'Ungültige Adresse „' + this.host + '“'); return; }
+        if (this.ws || !config.enabled) { releaseSlot(this); return; }
+        if (!hostOk(this.host)) { this.set('failed', 'Ungültige Adresse „' + this.host + '“'); releaseSlot(this); return; }
         this.closing = false; this.set('connecting', '');
         let ws;
         try { ws = new global.WebSocket('ws://' + this.host + '/rpc'); }
-        catch (e) { this.set('blocked', 'Der Browser blockiert die Verbindung (' + (e && e.message || e) + ').'); this.scheduleReconnect(); return; }
+        catch (e) { this.set('blocked', 'Der Browser blockiert die Verbindung (' + (e && e.message || e) + ').'); releaseSlot(this); this.scheduleReconnect(); return; }
         this.ws = ws; let opened = false;
         this.timers.connect = setTimeout(() => { if (!opened) { try { ws.close(); } catch (e) { /* ignore */ } } }, config.connectMs);
         ws.onopen = () => {
             opened = true; clearTimeout(this.timers.connect); this.everOpened = true; this.lastMsg = Date.now();
             this.request('Shelly.GetStatus').then(r => {
+                releaseSlot(this);
                 if (r && r.error && r.error.code === 401) { this.set('auth', 'Das Gerät ist durch ein Passwort geschützt (nicht unterstützt in Version 1.x).'); this.stopForAuth(); return; }
                 if (!r || r.error || !isObj(r.result)) { this.fails++; this.set('failed', 'Unerwartete Antwort: ' + JSON.stringify(r && r.error || r).slice(0, 80)); try { ws.close(); } catch (e) { /* ignore */ } return; }
                 const up = num(isObj(r.result.sys) ? r.result.sys.uptime : null); this.checkReboot(up); this.upRef = up !== null ? { u: up, t: Date.now() } : null;
                 this.fails = 0; this.connectedAt = Date.now(); this.comps = {}; this.merge(r.result); this.set('open', ''); this.applyAll(); this.startPing();
-            }).catch(() => { /* Zeitüberschreitung: onclose kümmert sich */ });
+            }).catch(() => { releaseSlot(this); });
         };
         ws.onmessage = ev => {
             this.lastMsg = Date.now(); let m = null; try { m = JSON.parse(ev.data); } catch (e) { return; }
@@ -203,7 +219,7 @@
         };
         ws.onerror = () => { /* Einzelheiten nennt der Browser absichtlich nicht; onclose folgt */ };
         ws.onclose = () => {
-            clearTimeout(this.timers.connect); this.stopPing(); Object.keys(this.pending).forEach(k => { const p = this.pending[k]; clearTimeout(p.t); p.resolve({ error: { code: -1, message: 'getrennt' } }); }); this.pending = Object.create(null);
+            clearTimeout(this.timers.connect); releaseSlot(this); this.stopPing(); Object.keys(this.pending).forEach(k => { const p = this.pending[k]; clearTimeout(p.t); p.resolve({ error: { code: -1, message: 'getrennt' } }); }); this.pending = Object.create(null);
             const was = this.ws; if (this.ws === ws) this.ws = null; if (!was) return;
             if (this.state === 'auth') return;
             if (this.closing || !this.wanted) { this.set('idle', ''); return; }
@@ -212,12 +228,12 @@
             this.scheduleUnknown(); this.scheduleReconnect();
         };
     };
-    Conn.prototype.stopForAuth = function () { this.stopPing(); try { this.ws && this.ws.close(); } catch (e) { /* ignore */ } this.timers.retry = setTimeout(() => { if (this.state === 'auth') { this.state = 'idle'; this.ws = null; delete this.timers.retry; if (this.wanted) this.open(); } }, config.retryAuthMs); };
+    Conn.prototype.stopForAuth = function () { this.stopPing(); try { this.ws && this.ws.close(); } catch (e) { /* ignore */ } this.timers.retry = setTimeout(() => { if (this.state === 'auth') { this.state = 'idle'; this.ws = null; delete this.timers.retry; if (this.wanted) gateOpen(this); } }, config.retryAuthMs); };
     Conn.prototype.scheduleReconnect = function () {
         if (!this.wanted || this.closing) return; clearTimeout(this.timers.retry);
         const noWs = !this.everOpened && this.fails >= config.noWsAfter, i = Math.min(Math.max(this.fails, 0), config.backoff.length - 1);
         const delay = (noWs ? config.retryNoWsMs : config.backoff[i]) * (0.85 + Math.random() * 0.3);
-        this.timers.retry = setTimeout(() => { delete this.timers.retry; this.ws = null; if (this.wanted) this.open(); }, delay);
+        this.timers.retry = setTimeout(() => { delete this.timers.retry; this.ws = null; if (this.wanted) gateOpen(this); }, delay);
     };
     Conn.prototype.scheduleUnknown = function () {
         if (this.timers.unknown) return;                                                       // läuft schon: nicht bei jedem Fehlversuch neu starten (sonst käme die Frist nie)
@@ -246,6 +262,13 @@
         }, Math.max(200, config.pingMs / 2));
     };
     Conn.prototype.stopPing = function () { clearInterval(this.timers.ping); };
+    Conn.prototype.merge = function (params) { Object.keys(params).forEach(k => { if (k === 'ts' || !isObj(params[k])) return; this.comps[k] = Object.assign({}, this.comps[k] || {}, params[k]); }); };
+    Conn.prototype.close = function (silent) {
+        rememberConn(this); this.wanted = false; this.closing = true; this.clearTimers(); const ws = this.ws;
+        const qi = OPENQ.indexOf(this); if (qi >= 0) OPENQ.splice(qi, 1); releaseSlot(this);
+        if (ws) { try { ws.close(); } catch (e) { /* ignore */ } }
+        this.ws = null; if (!silent) this.set('idle', ''); this.bindings.forEach(clearTargets); this.comps = {}; this.pow = Object.create(null);
+    };
     // Firmware-Update (nur nach Möglichkeit): Das Gerät meldet auf der Live-Verbindung ota_begin / ota_progress / ota_success / ota_error (Komponente „sys")
     Conn.prototype.otaView = function (now) {
         const o = this.ota; if (!o) return null;
@@ -272,12 +295,6 @@
         if (up !== null && this.upRef) { const expect = this.upRef.u + (now - this.upRef.t) / 1000; if (up < expect - 5) { this.ota = null; note(this.id + ': Neustart erkannt'); } return; }
         if (this.ota.state === 'restarting' && now - this.ota.since > 20000) this.ota = null;
     };
-    Conn.prototype.merge = function (params) { Object.keys(params).forEach(k => { if (k === 'ts' || !isObj(params[k])) return; this.comps[k] = Object.assign({}, this.comps[k] || {}, params[k]); }); };
-    Conn.prototype.close = function (silent) {
-        rememberConn(this); this.wanted = false; this.closing = true; this.clearTimers(); const ws = this.ws;
-        if (ws) { try { ws.close(); } catch (e) { /* ignore */ } }
-        this.ws = null; if (!silent) this.set('idle', ''); this.bindings.forEach(clearTargets); this.comps = {}; this.pow = Object.create(null);
-    };
     Conn.prototype.applyAll = function () {
         clearTimeout(this.timers.unknown); delete this.timers.unknown;
         this.bindings.forEach(bd => {
@@ -298,7 +315,7 @@
                 const st = this.pow[key] || (this.pow[key] = { on: false, timer: 0 });
                 if (c.output === false) { clearTimeout(st.timer); st.timer = 0; st.on = false; patch.on = false; }
                 else if (c.apower > thr) { clearTimeout(st.timer); st.timer = 0; st.on = true; patch.on = true; }
-                else if (st.on && !st.timer) { st.timer = setTimeout(() => { st.timer = 0; st.on = false; writeTargets(bd, { on: false }); if (bd.last) bd.last.on = false; if (bd.last) bd.last.running = false; emit(); }, config.offDelayMs); }
+                else if (st.on && !st.timer) { st.timer = setTimeout(() => { st.timer = 0; st.on = false; writeTargets(bd, { on: false }); if (bd.last) { bd.last.on = false; bd.last.running = false; } emit(); }, config.offDelayMs); }
                 else if (!st.on) patch.on = false;
                 onVal = st.on;
             } else if (typeof c.output === 'boolean') patch.on = c.output;
@@ -328,16 +345,19 @@
         });
         return out;
     }
-    /** Aktueller Zustand eines Geräts: { state, detail, at, reason, channels:[…] } – state 'open' = live verbunden, 'inactive' = gerade nicht angezeigt */
+    /** Aktueller Zustand eines Geräts: { state, detail, at, reason, ota, channels:[…] } – state 'open' = live verbunden, 'inactive' = gerade nicht angezeigt */
     function deviceState(id) {
         const c = CONNS.get(id); if (c) return { state: c.state, detail: c.detail, at: c.lastMsg || null, reason: c.reason, ota: (c.otaView() || {}).state || null, channels: c.state === 'open' ? channelsOf(c) : [] };
-        const sk = SKIP.get(id); if (sk) return { state: sk.state, detail: sk.detail, at: null, reason: '', channels: [] };
-        const ia = INACT.get(id); if (ia) return { state: 'inactive', detail: ia.detail, at: null, reason: '', channels: [] };
+        const sk = SKIP.get(id); if (sk) return { state: sk.state, detail: sk.detail, at: null, reason: '', ota: null, channels: [] };
+        const ia = INACT.get(id); if (ia) return { state: 'inactive', detail: ia.detail, at: null, reason: '', ota: null, channels: [] };
         return null;
     }
     const WATCH = new Set();
     function watch(id) { if (!id) return; WATCH.add(String(id)); lastSig = ''; sync(); }
     function unwatch(id) { if (WATCH.delete(String(id))) { lastSig = ''; sync(); } }
+    let OVER = false;
+    /** Übersichtsmodus: alle Shelly-Geräte des Inventars abfragen (solange die Geräteverwaltung offen ist) */
+    function setOverview(onOff) { onOff = !!onOff; if (OVER === onOff) return; OVER = onOff; lastSig = ''; if (started) sync(); }
 
     // ------------------------------------------------------------------
     // Hinweise je Element (Lampe, Steckdose, Rolladen, Container …) – für die Ansicht
@@ -407,7 +427,6 @@
         } else if (st === 'auth') { h.text = 'Das Gerät ist durch ein Passwort geschützt – der Zustand lässt sich nicht abrufen.'; h.label = 'Passwort'; }
         else if (st === 'connecting') { h.text = 'Verbindet …'; }
         else h.text = (first && first.why) || '';
-        // Hinweis auf ein zuletzt fehlgeschlagenes Update (30 Minuten lang)
         const failed = parts.map(p => { const c = CONNS.get(p.id); return c && c.otaErrorAt && Date.now() - c.otaErrorAt < 1800000 ? c.otaErrorAt : 0; }).filter(Boolean);
         if (failed.length && !h.note) h.note = 'Das letzte Firmware-Update ist fehlgeschlagen (' + fmtT(Math.max.apply(null, failed)) + ' Uhr).';
         return Object.freeze(h);
@@ -458,8 +477,9 @@
         const elems = new Map();                                                                  // Element-ID (Raumobjekt UND Container) → alle Zuordnungen, auch in Räumen ohne Berechtigung
         all.forEach(entry => entry.bindings.forEach(bd => { [bd.target.id, bd.c].forEach(eid => { if (!elems.has(eid)) elems.set(eid, { id: eid, bindings: [] }); const arr = elems.get(eid).bindings; if (arr.indexOf(bd) < 0) arr.push(bd); }); }));
         WATCH.forEach(w => { if (!all.has(w)) all.set(w, { id: w, bindings: [] }); });                // im Verwaltungsfenster geöffnete Geräte
+        if (OVER && sc.visible) Object.keys(devs).forEach(id => { const d = devs[id]; if (isObj(d) && d.hidden !== true && !all.has(id)) all.set(id, { id: id, bindings: [] }); });          // Übersichtsmodus: alle Geräte des Inventars
         SKIP.clear(); INACT.clear();
-        const permitted = new Map(), want = new Map();
+        const permitted = new Map(), want = new Map(); let overCount = 0;
         all.forEach((entry, id) => {
             const d = devs[id], bound = entry.bindings.length > 0, okB = entry.bindings.filter(bd => acl.ok(bd.roomId)); permitted.set(id, okB);
             if (bound && !okB.length && !WATCH.has(id)) return;                                      // der Benutzer darf nichts davon sehen: nicht erwähnen, nicht abfragen
@@ -472,6 +492,8 @@
             if (okB.some(bd => inView(sc, bd))) want.set(id, 'view');
             else if (invAlways(devs, d) && okB.length) want.set(id, 'always');
             else if (WATCH.has(id)) want.set(id, 'watch');
+            else if (OVER && d.hidden !== true && d.reachable === false) INACT.set(id, { name: name, detail: 'Beim letzten Suchlauf nicht erreichbar – wird in der Übersicht nicht abgefragt (neue Suche starten).' });
+            else if (OVER && d.hidden !== true) { if (overCount < config.overviewMax) { want.set(id, 'overview'); overCount++; } else INACT.set(id, { name: name, detail: 'Übersicht: Grenze von ' + config.overviewMax + ' gleichzeitigen Verbindungen erreicht.' }); }
             else INACT.set(id, { name: name, detail: 'Nicht im gezeigten Bereich (Etage/Raum) – wird nicht abgefragt.' });
         });
         want.forEach((reason, id) => {
@@ -483,7 +505,7 @@
             c.host = host; c.name = sid(d.custom || d.name || d.modelName || id); c.bindings = nb; c.reason = reason;
             if (hostChanged && c.ws) { c.wanted = true; try { c.ws.close(); } catch (e) { /* ignore */ } }
             if (!c.wanted) { c.wanted = true; c.fails = 0; }
-            if (!c.ws && c.state !== 'auth' && !c.timers.retry) c.open();
+            if (!c.ws && c.state !== 'auth' && !c.timers.retry) gateOpen(c);
             else if (c.state === 'open') c.applyAll();
         });
         CTX = { devs: devs, acl: acl, sc: sc, elems: elems };
@@ -493,21 +515,21 @@
             if (!all.has(id) || SKIP.has(id) || !stay) { c.close(true); CONNS.delete(id); return; }              // Recht entzogen, Gerät entfernt oder nicht mehr geeignet: sofort
             if (!c.timers.grace) c.timers.grace = setTimeout(() => { c.close(); CONNS.delete(id); emit(); }, config.graceMs);
         });
-        emit();
+        pump(); emit();
     }
     function signature() {
         const sc = scope(), pid = projectId(), U = global.KioskUsers;
-        return [config.enabled, config.scope, config.pauseHidden, pid, sc.visible, sc.all ? 1 : 0, sc.floorId, sc.roomId, Array.from(WATCH).join(','), U && typeof U.current === 'function' ? safe(() => U.current().id, '') : '', lsLen('project_' + pid), lsLen(INV_KEY)].join('|');
+        return [config.enabled, config.scope, config.pauseHidden, OVER, pid, sc.visible, sc.all ? 1 : 0, sc.floorId, sc.roomId, Array.from(WATCH).join(','), U && typeof U.current === 'function' ? safe(() => U.current().id, '') : '', lsLen('project_' + pid), lsLen(INV_KEY)].join('|');
     }
-    function tick() { if (!started) return; const s = signature(); if (s !== lastSig) { lastSig = s; sync(); } }
-    function reconnectAll() { CONNS.forEach(c => { if (!c.wanted) return; clearTimeout(c.timers.retry); delete c.timers.retry; if (c.state === 'auth') return; if (!c.ws || c.ws.readyState > 1) { c.ws = null; c.fails = 0; c.open(); } }); }
+    function tick() { if (!started) return; const s = signature(); if (s !== lastSig) { lastSig = s; sync(); } else pump(); }
+    function reconnectAll() { CONNS.forEach(c => { if (!c.wanted) return; clearTimeout(c.timers.retry); delete c.timers.retry; if (c.state === 'auth') return; if (!c.ws || c.ws.readyState > 1) { c.ws = null; c.fails = 0; gateOpen(c); } }); }
 
     function status() {
-        const rows = [], flag = id => isAlways(id);
+        const rows = [], inv = readJSON(INV_KEY), devs = isObj(inv) && isObj(inv.devices) ? inv.devices : {}, flag = id => invAlways(devs, devs[id]);       // Inventar nur EINMAL lesen
         CONNS.forEach((c, id) => rows.push({ id: id, name: c.name, host: c.host, state: c.state, detail: c.detail, ota: (c.otaView() || {}).state || null, reason: c.timers.grace ? 'leaving' : c.reason, always: flag(id), lastMsg: c.lastMsg || null, connectedAt: c.connectedAt || null, bindings: c.bindings.length, wanted: c.wanted }));
         SKIP.forEach((s, id) => { if (!CONNS.has(id)) rows.push({ id: id, name: id, host: '', state: s.state, detail: s.detail, reason: '', always: false, lastMsg: null, connectedAt: null, bindings: 0, wanted: false }); });
         INACT.forEach((s, id) => { if (!CONNS.has(id)) rows.push({ id: id, name: s.name, host: '', state: 'inactive', detail: s.detail, reason: 'inactive', always: flag(id), lastMsg: null, connectedAt: null, bindings: 0, wanted: false }); });
-        return { version: VERSION, enabled: config.enabled, scope: config.scope, visible: !!lastScope.visible, view: { floorId: lastScope.floorId || '', roomId: lastScope.roomId || '', why: lastScope.why || '' },
+        return { version: VERSION, enabled: config.enabled, scope: config.scope, overview: OVER, visible: !!lastScope.visible, view: { floorId: lastScope.floorId || '', roomId: lastScope.roomId || '', why: lastScope.why || '' },
             connected: rows.filter(r => r.state === 'open').length, total: rows.length, inactive: rows.filter(r => r.state === 'inactive').length, devices: rows, log: LOG.slice() };
     }
     /** Befehl an ein verbundenes Gerät (z. B. 'Switch.Set', { id: 0, on: true }). Der neue Zustand kommt danach von selbst als Meldung. */
@@ -525,7 +547,7 @@
         try { if (doc.body && global.MutationObserver) new global.MutationObserver(() => setTimeout(tick, 0)).observe(doc.body, { attributes: true, attributeFilter: ['class'] }); } catch (e) { /* ignore */ }     // Editor ↔ Ansicht
         [400, 1200, 3000].forEach(t => setTimeout(tick, t));                                                                         // die Ansicht initialisiert sich nach dem Laden
     }
-    function stop() { started = false; clearInterval(syncTimer); CONNS.forEach(c => c.close(true)); CONNS.clear(); SKIP.clear(); INACT.clear(); emit(); }
+    function stop() { started = false; clearInterval(syncTimer); CONNS.forEach(c => c.close(true)); CONNS.clear(); SKIP.clear(); INACT.clear(); OPENQ.length = 0; OPENING = 0; emit(); }
     function refresh() { lastSig = ''; sync(); }
     function configure(patch) {
         if (!isObj(patch)) return false; let ch = false;
@@ -570,8 +592,8 @@
     safe(() => { const S = global.SmartHomeShelly; if (S && typeof S.on === 'function') S.on(() => setTimeout(mountAlwaysToggle, 0)); });
     if (mountTimer && mountTimer.unref) mountTimer.unref();
 
-    global.SmartHomeLive = { version: VERSION, config: config, configure: configure, status: status, deviceState: deviceState, hint: hint, hints: hints, watch: watch, unwatch: unwatch, isAlways: isAlways, setAlways: setAlways,
-        on: on, off: off, refresh: refresh, call: call, start: start, stop: stop, _conns: CONNS, _collect: collect, _scope: scope };
+    global.SmartHomeLive = { version: VERSION, config: config, configure: configure, status: status, deviceState: deviceState, hint: hint, hints: hints, watch: watch, unwatch: unwatch, setOverview: setOverview, overview: () => OVER,
+        isAlways: isAlways, setAlways: setAlways, on: on, off: off, refresh: refresh, call: call, start: start, stop: stop, _conns: CONNS, _collect: collect, _scope: scope };
     const boot = () => { if (!started && config.enabled) start(); };
     if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', boot); else setTimeout(boot, 0);
 })(window);
