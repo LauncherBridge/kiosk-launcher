@@ -20,7 +20,7 @@
  *
  * Der Browser darf das Heimnetz nicht selbst absuchen. Deshalb spricht dieses Modul mit dem Shelly-Helfer auf 127.0.0.1
  * (Anschlüsse 48620–48629). Fehlt er, führt eine Anleitung Schritt für Schritt zum Start; ein Import der Inventar-Datei bleibt als Ausweg.
- * Passwörter für geschützte Geräte werden nur für die laufende Suche an den Helfer gegeben und nirgends gespeichert.
+ * Passwörter für geschützte Geräte werden nur für die laufende Suche bzw. den einzelnen Befehl an den Helfer gegeben und nirgends gespeichert.
  * Alle Texte von Geräten (Namen, Kanäle …) werden ausschließlich als Text eingesetzt (kein HTML) – ein Gerätename kann nichts ausführen.
  *
  * API: SmartHomeShelly.version · inventory() · devices() · updateDevice(id, fn) · addManual(felder) · merge(inv, scan, jetzt) · scan(opts) · cancel() · open(filter) · state() · config
@@ -29,7 +29,7 @@
     'use strict';
     if (global.SmartHomeShelly) return;
 
-    const VERSION = '1.1';
+    const VERSION = '1.2';
     const doc = global.document;
     const LS_KEY = 'smarthome.shelly', LS_SEEN = 'smarthome.shelly.helperSeen';
     const PORTS = [48620, 48621, 48622, 48623, 48624, 48625, 48626, 48627, 48628, 48629];
@@ -234,8 +234,26 @@
         })();
         return H.checking;
     }
-    const post = (p, body) => fetchJSON(H.base.url + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Shelly-Helper': '1' }, body: JSON.stringify(body || {}) }, 8000);
+    const post = (p, body, timeout) => fetchJSON(H.base.url + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Shelly-Helper': '1' }, body: JSON.stringify(body || {}) }, timeout || 8000);
     const get = p => fetchJSON(H.base.url + p, null, 8000);
+
+    // ======================================================================
+    // Befehle senden (über den Helfer ab Version 1.1)
+    // ======================================================================
+    async function execRequest(req) {
+        if (!H.base) {
+            const f = await findHelper(() => { try { toast('Falls Ihr Browser jetzt fragt, ob diese Seite auf Geräte im lokalen Netzwerk zugreifen darf: bitte „Zulassen“ wählen.'); } catch (e) { /* ignore */ } });
+            if (!f.ok) { openSetup({}); return { ok: false, error: 'helper-missing', message: 'Der Shelly-Helfer läuft nicht. Die Anleitung zum Starten wurde geöffnet; danach den Befehl erneut senden.' }; }
+        }
+        const info = H.info || {};
+        if ((info.features || []).indexOf('exec') < 0) return { ok: false, error: 'helper-old', message: 'Der laufende Shelly-Helfer (Version ' + (info.version || '?') + ') kann noch keine Befehle senden. Bitte das neue Helfer-Paket herunterladen, entpacken und den Helfer neu starten (das alte schwarze Fenster vorher schließen).' };
+        let r;
+        try { r = await post('/v1/exec', req, Math.max(10000, (Number(req.timeoutMs) || 8000) + (req.mqtt ? 8000 : 4000))); }
+        catch (e) { H.base = null; H.info = null; return { ok: false, error: 'helper-lost', message: 'Die Verbindung zum Shelly-Helfer ist abgebrochen. Läuft das Helfer-Fenster noch?' }; }
+        if (!r.json) return { ok: false, error: 'bad-response', message: 'Unerwartete Antwort des Helfers (Status ' + r.status + ').' };
+        return r.json;
+    }
+    const helperInfo = () => H.info || null;
 
     // ======================================================================
     // Suchlauf (ein gemeinsamer Zustand für Seitenleiste und Fenster)
@@ -382,7 +400,7 @@
         if (SETUP) return;
         const d = overlay('shl-setup', 'Shelly-Helfer starten');
         SETUP = d; d.st.onClose = () => { SETUP = null; clearInterval(timer); };
-        const intro = h('p', { class: 'shl-note', style: 'padding:10px 22px 0;margin:0', text: 'Zum Suchen im Heimnetz braucht der Editor ein kleines Hilfsprogramm auf diesem PC. Das ist nötig, weil ein Browser aus Sicherheitsgründen nicht selbst im Heimnetz suchen darf. Das Programm liest nur – es schaltet und ändert nichts.' });
+        const intro = h('p', { class: 'shl-note', style: 'padding:10px 22px 0;margin:0', text: 'Zum Suchen im Heimnetz braucht der Editor ein kleines Hilfsprogramm auf diesem PC. Das ist nötig, weil ein Browser aus Sicherheitsgründen nicht selbst im Heimnetz suchen darf. Beim Suchen liest das Programm nur. Befehle sendet es erst, wenn Sie im Editor ausdrücklich auf „▶ Ausführen“ klicken (ändernde Befehle fragen vorher nach).' });
         const link = h('a', { class: 'shl-btn pri', href: HELPER_ZIP, download: HELPER_ZIP, style: 'display:inline-block;text-decoration:none;margin-top:6px', text: '⬇ Helfer-Paket herunterladen' });
         const steps = h('div', { class: 'shl-steps' },
             h('div', { class: 'shl-step' }, h('div', { class: 'no', text: '1' }), h('div', null, h('b', { text: 'Paket herunterladen und entpacken' }), h('p', { text: 'Die Datei „' + HELPER_ZIP + '“ speichern, dann mit der rechten Maustaste „Alle extrahieren …“ wählen.' }), link)),
@@ -700,7 +718,7 @@
     }
     global.addEventListener('storage', ev => { if (ev.key === LS_KEY || ev.key === null) emit(); });
     doc.addEventListener('kioskusers:change', () => emit());                             // An-/Abmeldung oder geänderte Rechte: Knöpfe sofort neu bewerten
-    global.SmartHomeShelly = { version: VERSION, config: config, inventory: loadInv, devices: () => devicesList(loadInv()), updateDevice: (id, fn) => mutate(inv => { const d = inv.devices[id]; if (!d) return false; fn(d); }), addManual: addManual, merge: merge, scan: runScan, cancel: cancelScan, open: openWindow, state: () => RUN, helper: H, replacementHints: replacementHints, displayName: displayName, counts: () => counts(loadInv()), openSetup: openSetup, openAddDevice: openAddDevice, _kinds: KINDS, _ui: UI };
+    global.SmartHomeShelly = { version: VERSION, config: config, inventory: loadInv, devices: () => devicesList(loadInv()), updateDevice: (id, fn) => mutate(inv => { const d = inv.devices[id]; if (!d) return false; fn(d); }), addManual: addManual, merge: merge, scan: runScan, cancel: cancelScan, open: openWindow, state: () => RUN, helper: H, replacementHints: replacementHints, displayName: displayName, counts: () => counts(loadInv()), openSetup: openSetup, openAddDevice: openAddDevice, execRequest: execRequest, helperInfo: helperInfo, scanPassword: () => OPTS.password, _kinds: KINDS, _ui: UI };
     boot();
     if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', boot);
     global.addEventListener('load', () => { boot(); setTimeout(boot, 800); setTimeout(boot, 2500); setTimeout(boot, 6000); });
