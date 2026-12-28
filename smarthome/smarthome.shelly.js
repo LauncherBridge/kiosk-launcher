@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.shelly.js  –  Smart-Geräte: suchen, abgleichen, verwalten und im Grundriss zuordnen (Zusatzmodul, Version 3.0)
+ * smarthome.shelly.js  –  Smart-Geräte: suchen, abgleichen, verwalten und im Grundriss zuordnen (Zusatzmodul, Version 3.1)
  *
  * Einbindung: genau EINE Zeile in smarthome/index.html, NACH smarthome.startview.js,
  *             smarthome.commandpacks.js und smarthome.commands.js:
@@ -30,6 +30,10 @@
  *
  *   - 3.0: Fenster ohne Abdunkeln und am Kopf verschiebbar; Reiter Übersicht · Befehle · Verwendet in · Verlauf; Zustand jetzt (Live, smarthome.live.js);
  *     Aktor/Sensor-Filter; Zuordnung mit Wirkung "Gerät an/aus" oder "Verbraucher läuft (Leistung)"; Excel-Import (smarthome.import.js).
+ *
+ *   - 3.1: Im Fenster werden ALLE Geräte live abgefragt (Einstellung, Standard an) · Suche über alle Angaben (z. B. „Gen2“, MAC, Raum, „offen“) · neue Filter:
+ *     Zustand (Eingeschaltet, Ausgeschaltet, Offen, Geschlossen, Teilweise offen, Fährt, Verbraucher läuft), Verbindung (live/nicht live/Update), Generation,
+ *     Ort (Etage › Raum), Weitere (Immer live, Update verfügbar, Notiz, eigener Name) · Export als Excel: EINE Tabelle, eine Zeile je Gerät.
  *
  * API: SmartHomeShelly.version · inventory() · devices() · device(id) · displayNameById(id) · updateDevice(id, fn) · addManual(felder)
  *      merge(inv, scan, jetzt) · scan(opts) · cancel() · open(filter, opts) · state() · counts() · config
@@ -89,7 +93,7 @@
     'use strict';
     if (global.SmartHomeShelly) return;
 
-    const VERSION = '3.0';
+    const VERSION = '3.1';
     const doc = global.document;
     const LS_KEY = 'smarthome.shelly', LS_SEEN = 'smarthome.shelly.helperSeen';
     const PORTS = [48620, 48621, 48622, 48623, 48624, 48625, 48626, 48627, 48628, 48629];
@@ -391,7 +395,7 @@
             const r = p.rooms[rid]; if (!isObj(r)) return;
             const list = rd && rd.roomId === rid ? rd.list : (Array.isArray(r.smartContainers) ? r.smartContainers : []);
             const f = floors[r.floorId] || {};
-            list.forEach(c => { if (isObj(c) && c.id) out.push({ id: c.id, c: c, roomId: rid, room: str(r.name) || 'Raum', floor: str(f.name) || 'Etage', label: contLabel(c) }); });
+            list.forEach(c => { if (isObj(c) && c.id) out.push({ id: c.id, c: c, roomId: rid, floorId: str(r.floorId), room: str(r.name) || 'Raum', floor: str(f.name) || 'Etage', label: contLabel(c) }); });
         });
         return out.sort((a, b) => a.floor.localeCompare(b.floor, 'de') || a.room.localeCompare(b.room, 'de') || a.label.localeCompare(b.label, 'de'));
     }
@@ -399,7 +403,7 @@
     /** Zuordnungen eines Geräts: [{ id, room, floor, label, channel }] */
     function bindings(devId) {
         const out = [];
-        containers().forEach(x => (Array.isArray(x.c.deviceBindings) ? x.c.deviceBindings : []).forEach(b => { if (b && b.deviceId === devId) out.push({ id: x.id, room: x.room, floor: x.floor, label: x.label, channel: b.channel, mode: b.mode, thresholdW: b.thresholdW }); }));
+        containers().forEach(x => (Array.isArray(x.c.deviceBindings) ? x.c.deviceBindings : []).forEach(b => { if (b && b.deviceId === devId) out.push({ id: x.id, room: x.room, floor: x.floor, roomId: x.roomId, floorId: x.floorId, label: x.label, channel: b.channel, mode: b.mode, thresholdW: b.thresholdW }); }));
         return out;
     }
     function boundIds() { const s = new Set(); containers().forEach(x => (x.c.deviceBindings || []).forEach(b => { if (b && b.deviceId) s.add(b.deviceId); })); return s; }
@@ -599,6 +603,13 @@
             '@media(max-width:1240px){.shl-detail{display:none}.shl-detail.show{display:flex;position:absolute;inset:0;width:auto;z-index:6;background:#080505;border:0}.shl-back{display:inline-flex}}',
             '@media(max-width:900px){.shl-tool .q{order:3;flex-basis:100%}.shl-body{flex-direction:column}.shl-nav{width:auto;border-right:0;border-bottom:1px solid rgba(255,255,255,.06);display:flex;gap:4px;overflow-x:auto;padding:8px}.shl-nv{width:auto;flex:none}.shl-nh{display:none}.shl-opt{grid-template-columns:1fr}.shl-head .sub{display:none}.shl-bindform{grid-template-columns:1fr}}',
             '@media(max-width:600px){.shl-ov{align-items:stretch}.shl-admin{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0}.shl-chips{display:none}.shl-tool{padding:8px 10px;flex-wrap:nowrap}.shl-tool .q{display:none}.shl-tool #shl-tl{flex:1;min-width:0;flex-wrap:nowrap;overflow-x:auto}.shl-tool .shl-btn{padding:6px 9px;font-size:12px}.shl-msq{display:block!important}.shl-kpis{display:flex;overflow-x:auto;padding:8px 10px;gap:6px}.shl-kpi{flex:none;min-width:96px;padding:6px 8px}.shl-kpi .v{font-size:17px}.shl-g2{grid-template-columns:1fr}.shl-kv{grid-template-columns:1fr}.shl-hero{padding:12px}.shl-dscroll{padding:0 12px 14px}}',
+            '.shl-fbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:0 18px 10px}.shl-fbar:empty{display:none}.shl-fl{font:600 10.5px var(--mono);letter-spacing:.1em;text-transform:uppercase;opacity:.55;margin:0 4px 0 0}.shl-fsep{width:1px;height:20px;background:rgba(255,255,255,.14);margin:0 8px}',
+            '.shl-fc{display:inline-flex;gap:7px;align-items:center;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.04);color:#ddd;border-radius:999px;padding:5px 12px;font:12.5px var(--mono);cursor:pointer;margin:0}.shl-fc:hover{border-color:rgba(255,255,255,.34);color:#fff}.shl-fc[aria-pressed="true"]{background:rgba(74,144,226,.22);border-color:var(--acc);color:#fff}.shl-fc .n{opacity:.75;font-size:11.5px}.shl-fc.zero{opacity:.45}',
+            '.shl-fnote{margin-left:auto;font-size:11.5px;opacity:.55;cursor:help}',
+            '.shl-nhb{display:flex;align-items:center;gap:6px;width:100%;background:transparent;border:0;color:#bdbdbd;font:600 10.5px var(--mono);letter-spacing:.1em;text-transform:uppercase;margin:12px 0 6px;padding:2px 8px;cursor:pointer;text-align:left}.shl-nhb:hover{color:#fff}.shl-nhb:first-child{margin-top:4px}.shl-nhb .arr{width:12px;opacity:.7}',
+            '.shl-nv.sub{padding-left:28px}.shl-nv.zero{opacity:.45}.shl-ls.stale{background:transparent;border:1px dashed rgba(255,255,255,.22);color:#999;font-weight:400}',
+            '.shl-menu{position:fixed;z-index:2147483300;min-width:290px;max-width:330px;background:#150a0a;border:1px solid rgba(255,60,60,.4);border-radius:12px;box-shadow:0 18px 60px rgba(0,0,0,.85);padding:6px;font-family:"Segoe UI",system-ui,Arial,sans-serif;color:#eee}',
+            '.shl-menu button{display:flex;flex-direction:column;gap:2px;width:100%;text-align:left;background:transparent;border:1px solid transparent;color:#eee;border-radius:8px;padding:9px 11px;cursor:pointer;margin:0}.shl-menu button:hover:not(:disabled),.shl-menu button:focus-visible{background:rgba(90,0,0,.55);border-color:rgba(255,60,60,.45);outline:none}.shl-menu button:disabled{opacity:.4;cursor:not-allowed}.shl-menu b{font:700 13px Consolas,"Courier New",monospace}.shl-menu small{opacity:.7;font-size:12px}.shl-menu .note{padding:6px 11px 4px;font-size:11.5px;opacity:.6;line-height:1.4}',
             '@media(prefers-reduced-motion:reduce){.shl-ov,.shl-bar>i,.shl-spin{animation:none;transition:none}}'
         ].join('\n');
         doc.head.appendChild(st);
@@ -670,7 +681,7 @@
         ['', '📋', 'Alle Geräte', ''], ['online', '●', 'Erreichbar', 'ok'], ['offline', '○', 'Nicht erreichbar', 'bad'], ['neu', '★', 'Neu gefunden', 'warn'],
         ['passwort', '🔒', 'Passwort nötig', 'lock'], ['unbound', '📍', 'Ohne Grundriss', ''], ['ausgeblendet', '🙈', 'Ausgeblendet', '']
     ];
-    const UI = { vendor: '', kind: '', status: '', role: '', q: '', sel: null, tab: 'info', showOpt: false, win: null, detSig: '' };
+    const UI = { vendor: '', kind: '', status: '', role: '', gen: '', place: '', state: '', conn: '', flag: '', ptr: false, q: '', sel: null, tab: 'info', showOpt: false, win: null, detSig: '' };
     function devicesList(inv) { return Object.keys(inv.devices).map(k => inv.devices[k]); }
     const kindKey = d => KIND[d.kind] ? d.kind : 'sonstiges';
     const needsPw = d => !!(d.auth && d.auth.enabled && d.auth.ok === false);
@@ -683,11 +694,6 @@
         if (s === 'passwort') return needsPw(d);
         if (s === 'unbound') return !bound.has(d.id);
         return true;
-    }
-    function textMatch(d, q) {
-        if (!q) return true;
-        const hay = [displayName(d), d.name, d.custom, d.note, d.ip, d.mac, d.hostname, d.modelName, d.model, d.summary, kindOf(d).label, vendorInfo(vendorOf(d)).name].concat((d.channels || []).map(c => c.name || '')).join(' ').toLowerCase();
-        return q.split(/\s+/).every(t => hay.indexOf(t) >= 0);
     }
     /** Facetten: Hersteller zählt über alles, Art innerhalb des Herstellers, Status innerhalb Hersteller + Art. */
     function counts(inv, bound) {
@@ -706,11 +712,175 @@
         c.online = vis.length - c.offline; c.unbound = vis.filter(d => !bound.has(d.id)).length; c.bound = vis.length - c.unbound;
         return c;
     }
-    function applyFilter(inv, bound) {
-        const q = UI.q.trim().toLowerCase();
-        return devicesList(inv).filter(d => (!UI.vendor || vendorOf(d) === UI.vendor) && (!UI.kind || kindKey(d) === UI.kind) && (!UI.role || deviceRoles(d)[UI.role]) && statusMatch(d, UI.status, bound) && textMatch(d, q))
+    // ======================================================================
+    // Filter, Suche, Zustand und Übersicht (3.1)
+    // ======================================================================
+    const PREF_KEY = 'smarthome.shelly.ui';
+    const PREFS = Object.assign({ overview: true, collapsed: {} }, safe(() => JSON.parse(global.localStorage.getItem(PREF_KEY) || 'null'), null) || {});
+    if (!isObj(PREFS.collapsed)) PREFS.collapsed = {};
+    const savePrefs = () => safe(() => global.localStorage.setItem(PREF_KEY, JSON.stringify(PREFS)));
+    // Zustandsfilter (je Gerät: „mindestens ein Kanal …“). Quelle: Live-Zustand, sonst Stand der letzten Suche.
+    const STATE_OPTS = [
+        ['on', '💡', 'Eingeschaltet', 'Mindestens ein Kanal ist an (Schalter, Licht)'], ['off', '⚫', 'Ausgeschaltet', 'Mindestens ein Kanal ist aus'],
+        ['open', '▲', 'Offen', 'Rollladen ganz geöffnet'], ['closed', '▼', 'Geschlossen', 'Rollladen ganz geschlossen'],
+        ['partial', '◪', 'Teilweise offen', 'Rollladen zwischen offen und geschlossen'], ['moving', '⇅', 'Fährt gerade', 'Rollladen öffnet oder schließt gerade (nur live)'],
+        ['running', '⚡', 'Verbraucher läuft', 'Schalter an und Leistung über 5 W (z. B. Fernseher an einer Steckdose)']
+    ];
+    const CONN_OPTS = [['live', '🟢', 'Live verbunden', 'Dieses Gerät ist gerade live verbunden'], ['notlive', '⚪', 'Nicht live', 'Keine Live-Verbindung (Gen1, anderer Hersteller, nicht erreichbar, nicht abgefragt …)'], ['updating', '⬆', 'Update läuft', 'Firmware-Update oder Neustart wurde gemeldet']];
+    const FLAG_OPTS = [['always', '📌', 'Immer live gehalten'], ['update', '⬆', 'Update verfügbar'], ['note', '📝', 'Mit Notiz'], ['custom', '✏️', 'Mit eigenem Namen']];
+    const GROUPS = ['vendor', 'role', 'kind', 'gen', 'place', 'status', 'state', 'conn', 'flag'];
+    const GEN_LBL = g => g === '0' ? 'Generation unbekannt' : 'Gen' + g;
+    const lblOf = (list, key) => (list.find(o => o[0] === key) || [])[2] || key;
+
+    /** Zustand je Kanal als Text (Export, Suche) */
+    function chanStateText(c) {
+        const pw = typeof c.power === 'number' ? c.power : (typeof c.value === 'number' ? c.value : null);
+        switch (c.type) {
+            case 'switch': return (c.on === true ? 'An' : (c.on === false ? 'Aus' : 'unbekannt')) + (c.on === true && pw !== null ? ' · ' + wtxt(pw) : '');
+            case 'light': case 'rgb': return c.on === true ? 'An' + (typeof c.brightness === 'number' ? ' · ' + Math.round(c.brightness) + ' %' : '') + (pw !== null ? ' · ' + wtxt(pw) : '') : (c.on === false ? 'Aus' : 'unbekannt');
+            case 'cover': {
+                if (c.moving) return c.moving === 'opening' ? 'öffnet' : 'schließt';
+                const pos = typeof c.pos === 'number' ? c.pos : null;
+                if (pos === null) return c.state === 'open' ? 'Offen' : (c.state === 'closed' ? 'Geschlossen' : 'unbekannt');
+                return pos >= 100 ? 'Offen (100 %)' : (pos <= 0 ? 'Geschlossen (0 %)' : 'Teilweise offen (' + Math.round(pos) + ' %)');
+            }
+            case 'power': return pw !== null ? wtxt(pw) : '–';
+            case 'temp': return typeof c.value === 'number' ? nf1.format(c.value) + ' °C' : '–';
+            case 'hum': return typeof c.value === 'number' ? nf1.format(c.value) + ' %' : '–';
+            case 'input': return c.on === true ? 'gedrückt' : 'offen';
+            default: return '–';
+        }
+    }
+    /** Zustand eines Geräts: live (wenn verbunden), sonst Stand der letzten Suche */
+    function stateInfo(d) {
+        const L = LV(), ls = L && typeof L.deviceState === 'function' ? L.deviceState(d.id) : null;
+        const live = !!(ls && ls.state === 'open' && ls.channels && ls.channels.length);
+        const ch = live ? ls.channels : (d.channels || []).map(c => Object.assign({ role: roleOf(c) }, c, c.type === 'power' && typeof c.power === 'number' ? { value: c.power } : {}));
+        const tags = new Set(), stale = !live && d.reachable === false;                      // nicht erreichbares Gerät: letzter Stand zählt NICHT für Zustandsfilter
+        if (!stale) ch.forEach(c => {
+            if (c.type === 'switch' || c.type === 'light' || c.type === 'rgb') {
+                if (c.on === true) tags.add('on'); else if (c.on === false) tags.add('off');
+                if (c.type === 'switch' && c.on === true && (c.runs === true || (c.runs === undefined && typeof c.power === 'number' && c.power > 5))) tags.add('running');
+            } else if (c.type === 'cover') {
+                const pos = typeof c.pos === 'number' ? c.pos : null;
+                if (live && c.moving) tags.add('moving');
+                if (pos !== null) tags.add(pos >= 100 ? 'open' : (pos <= 0 ? 'closed' : 'partial')); else if (c.state === 'open') tags.add('open'); else if (c.state === 'closed') tags.add('closed');
+            }
+        });
+        return { live: live, stale: stale, src: live ? 'live' : (ch.length ? (stale ? 'stale' : 'scan') : ''), ch: ch, tags: tags, ota: ls && ls.ota ? ls.ota : null, ls: ls };
+    }
+    /** Zuordnungen aller Geräte in einem Durchgang: { map: deviceId → [..], floors: id → Name, rooms: id → { name, floorId } } */
+    function bindIndex() {
+        const map = new Map(), floors = new Map(), rooms = new Map();
+        containers().forEach(x => {
+            if (x.floorId) floors.set(x.floorId, x.floor); rooms.set(x.roomId, { name: x.room, floorId: x.floorId });
+            (Array.isArray(x.c.deviceBindings) ? x.c.deviceBindings : []).forEach(b => {
+                if (!b || !b.deviceId) return; if (!map.has(b.deviceId)) map.set(b.deviceId, []);
+                map.get(b.deviceId).push({ id: x.id, label: x.label, room: x.room, floor: x.floor, roomId: x.roomId, floorId: x.floorId, channel: b.channel, mode: b.mode });
+            });
+        });
+        return { map: map, floors: floors, rooms: rooms };
+    }
+    function devAttr(d, bs, ctx) {
+        const si = stateInfo(d), conn = new Set(), flags = new Set(), places = new Set();
+        conn.add(si.live ? 'live' : 'notlive'); if (si.ota) conn.add('updating');
+        bs.forEach(b => { if (b.floorId) places.add('f:' + b.floorId); if (b.roomId) places.add('r:' + b.roomId); });
+        const inv = ctx.inv.devices;
+        if (d.alwaysLive === true || (d.replaces && inv[d.replaces] && inv[d.replaces].alwaysLive === true)) flags.add('always');
+        if ((d.notes || []).some(n => /Firmware-Update verf/i.test(n))) flags.add('update');
+        if (d.note) flags.add('note'); if (d.custom) flags.add('custom');
+        return { vendor: vendorOf(d), kind: kindKey(d), role: deviceRoles(d), gen: String(Number(d.gen) || 0), places: places, state: si.tags, conn: conn, flags: flags, si: si, bs: bs, hay: undefined };
+    }
+    function buildCtx(inv) {
+        inv = inv || loadInv();
+        const bi = bindIndex(), all = devicesList(inv), q = UI.q.trim().replace(/\bgen(?:eration)?\s*(\d)\b/gi, 'gen$1').replace(/nicht\s+erreichbar/gi, 'nichterreichbar').replace(/nicht\s+live/gi, 'nichtlive').replace(/neu\s+gefunden/gi, 'neugefunden').replace(/live\s+verbunden/gi, 'liveverbunden');            // „Gen 3“ und „Generation 3“ wie „Gen3“
+        const ctx = { inv: inv, all: all, bi: bi, bound: new Set(bi.map.keys()), A: new Map(), tokens: q ? q.split(/\s+/).filter(Boolean) : [] };
+        all.forEach(d => ctx.A.set(d.id, devAttr(d, bi.map.get(d.id) || [], ctx)));
+        return ctx;
+    }
+
+    // ---- Suche: durchsucht ALLE Angaben zum Gerät (Name, IP, MAC, Generation, Modell, Firmware, Kanäle, Zustand, Raum, Notiz, Verlauf …)
+    const strip = s => s.normalize ? s.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : s;
+    const umlaut = s => s.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss');
+    const variants = s => { const a = str(s).toLowerCase(); return [a, strip(a), umlaut(a)]; };
+    const TYPE_WORDS = { switch: 'schalter relais switch', light: 'licht lampe dimmer light', rgb: 'farblicht rgb', cover: 'rollladen rolladen jalousie cover roller', power: 'leistung messung strom', temp: 'temperatur', hum: 'feuchte luftfeuchte', input: 'eingang taster' };
+    const STATE_WORDS = { on: 'an eingeschaltet ein', off: 'aus ausgeschaltet', open: 'offen geöffnet auf', closed: 'geschlossen zu', partial: 'teilweise halb offen', moving: 'fährt öffnet schließt bewegt', running: 'verbraucher läuft' };
+    function hayOf(d, a, ctx) {
+        const mac = str(d.mac || d.id).toLowerCase(), g = Number(d.gen) || 0, p = [];
+        p.push(displayName(d), d.name, d.custom, d.note, d.ip, d.mac, mac, mac.replace(/(..)(?=.)/g, '$1:'), d.id, d.hostname, d.modelName, d.model, d.app, d.ver, d.ver ? 'v' + d.ver : '', d.profile, d.summary, d.via, d.error);
+        p.push(kindOf(d).label, vendorInfo(vendorOf(d)).name, vendorOf(d), functionText(d), roleLabel(a.role), a.role.aktor ? 'aktor' : '', a.role.sensor ? 'sensor' : '');
+        if (g) p.push('gen' + g, 'gen ' + g, 'generation ' + g, 'g' + g);
+        p.push(d.reachable === false ? 'nicht erreichbar nichterreichbar offline' : 'erreichbar online', d.isNew ? 'neu neugefunden neu gefunden' : '', needsPw(d) ? 'passwort geschützt' : '', d.hidden ? 'ausgeblendet' : '', d.manual ? 'manuell von hand angelegt' : '', ctx.bound.has(d.id) ? 'im grundriss zugeordnet' : 'ohne grundriss');
+        (a.si.ch || []).forEach(c => { p.push(c.name, chanLabel(c), TYPE_WORDS[c.type], chanStateText(c)); });
+        a.state.forEach(k => p.push(STATE_WORDS[k])); p.push(a.si.live ? 'live verbunden liveverbunden' : 'nicht live nichtlive', a.si.ota ? 'update firmware neustart' : '');
+        a.bs.forEach(b => p.push(b.floor, b.room, b.label));
+        (d.notes || []).forEach(n => p.push(n)); (d.changes || []).slice(-10).forEach(c => p.push(c.text));
+        if (a.flags.has('always')) p.push('immer live gehalten');
+        return variants(p.filter(Boolean).join(' \n ')).join(' \n ');
+    }
+    function tokenIn(hay, t) {
+        return variants(t).some(v => {
+            if (!v) return true;
+            if (v.length <= 2) return new RegExp('(^|[^a-z0-9äöüß])' + v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(hay);            // sehr kurze Wörter („an“, „zu“) nur am Wortanfang
+            return hay.indexOf(v) >= 0;
+        });
+    }
+    function textOk(d, a, ctx) {
+        if (!ctx.tokens.length) return true;
+        if (a.hay === undefined) a.hay = hayOf(d, a, ctx);
+        return ctx.tokens.every(t => tokenIn(a.hay, t));
+    }
+
+    // ---- Filter: je Gruppe eine Auswahl, Gruppen werden mit UND verknüpft; Zähler berücksichtigen alle anderen Gruppen und die Suche
+    function groupKeys(g, d, a, ctx) {
+        switch (g) {
+            case 'vendor': return [a.vendor];
+            case 'role': return Object.keys(a.role).filter(k => a.role[k]);
+            case 'kind': return [a.kind];
+            case 'gen': return [a.gen];
+            case 'place': return Array.from(a.places);
+            case 'status': return STATUS.map(s => s[0]).filter(k => statusMatch(d, k, ctx.bound));
+            case 'state': return Array.from(a.state);
+            case 'conn': return Array.from(a.conn);
+            case 'flag': return Array.from(a.flags);
+            default: return [];
+        }
+    }
+    const curF = () => ({ vendor: UI.vendor, role: UI.role, kind: UI.kind, gen: UI.gen, place: UI.place, status: UI.status, state: UI.state, conn: UI.conn, flag: UI.flag });
+    function passes(d, ctx, skip, f) {
+        const a = ctx.A.get(d.id);
+        for (let i = 0; i < GROUPS.length; i++) {
+            const g = GROUPS[i]; if (g === skip) continue;
+            const key = f[g];
+            if (g === 'status') { if (!statusMatch(d, key || '', ctx.bound)) return false; continue; }
+            if (key && groupKeys(g, d, a, ctx).indexOf(key) < 0) return false;
+        }
+        return textOk(d, a, ctx);
+    }
+    function facet(ctx, g) {
+        const f = curF(), m = new Map(); let total = 0;
+        ctx.all.forEach(d => { if (!passes(d, ctx, g, f)) return; total++; groupKeys(g, d, ctx.A.get(d.id), ctx).forEach(k => m.set(k, (m.get(k) || 0) + 1)); });
+        m.total = total; return m;
+    }
+    function applyFilter(ctx) {
+        const f = curF();
+        return ctx.all.filter(d => passes(d, ctx, null, f))
             .sort((a, b) => (b.isNew ? 1 : 0) - (a.isNew ? 1 : 0) || (a.reachable === false ? 1 : 0) - (b.reachable === false ? 1 : 0) || displayName(a).localeCompare(displayName(b), 'de'));
     }
+    function placeLabel(ctx, key) {
+        if (key.indexOf('f:') === 0) return ctx.bi.floors.get(key.slice(2)) || 'Etage';
+        const r = ctx.bi.rooms.get(key.slice(2)); return r ? (ctx.bi.floors.get(r.floorId) ? ctx.bi.floors.get(r.floorId) + ' › ' : '') + r.name : 'Raum';
+    }
+    function filterLabels(ctx) {
+        const f = [];
+        if (UI.vendor) f.push(vendorInfo(UI.vendor).name); if (UI.role) f.push(UI.role === 'aktor' ? 'Aktoren' : 'Sensoren'); if (UI.kind) f.push(KIND[UI.kind] ? KIND[UI.kind].label : UI.kind);
+        if (UI.gen) f.push(GEN_LBL(UI.gen)); if (UI.place) f.push(placeLabel(ctx, UI.place)); if (UI.status) f.push((STATUS.find(s => s[0] === UI.status) || [])[2]);
+        if (UI.state) f.push(lblOf(STATE_OPTS, UI.state)); if (UI.conn) f.push(lblOf(CONN_OPTS, UI.conn)); if (UI.flag) f.push(lblOf(FLAG_OPTS, UI.flag));
+        if (UI.q.trim()) f.push('„' + UI.q.trim() + '“');
+        return f;
+    }
+    const resetFilters = () => { UI.vendor = ''; UI.kind = ''; UI.status = ''; UI.role = ''; UI.gen = ''; UI.place = ''; UI.state = ''; UI.conn = ''; UI.flag = ''; UI.q = ''; };
+
     /** Ältere Aufrufe mit einem einzigen Filterwort (alle, neu, offline, passwort, ausgeblendet oder eine Art) werden übersetzt. */
     function applyLegacyFilter(f) {
         if (!f) return;
@@ -729,23 +899,24 @@
         if (opts.vendor !== undefined) UI.vendor = opts.vendor;
         if (opts.kind !== undefined) UI.kind = opts.kind;
         if (opts.status !== undefined) UI.status = opts.status;
+        ['role', 'state', 'conn', 'gen', 'place', 'flag'].forEach(k => { if (opts[k] !== undefined) UI[k] = opts[k]; });
         if (opts.select) { UI.sel = opts.select; UI.tab = opts.tab || UI.tab; }
         UI.detSig = '';
         if (UI.win && UI.win.ov.isConnected) { const s = UI.win.box.querySelector('#shl-q'); if (s) s.value = UI.q; renderWindow(true); return; }
         const d = overlay('shl-admin', 'Smart-Geräte', { icon: '📡', sub: 'Inventar, Grundriss-Zuordnung und Befehle' }); UI.win = d;
         const tool = h('div', { class: 'shl-tool', id: 'shl-tool' });
-        const search = h('input', { class: 'shl-in', type: 'search', id: 'shl-q', placeholder: 'Suchen: Name, Notiz, IP, Modell, Hersteller …', 'aria-label': 'Geräte durchsuchen', value: UI.q, autocomplete: 'off' });
-        let tm = null; search.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(() => { UI.q = search.value; renderKpis(); renderList(); }, 120); });
+        const search = h('input', { class: 'shl-in', type: 'search', id: 'shl-q', placeholder: 'Suchen: Name, IP, MAC, Gen2, Modell, Raum, an/aus, offen …', title: 'Durchsucht alle Angaben zum Gerät: Name, Notiz, IP, MAC, Generation (Gen2), Modell, Firmware, Kanäle, Zustand (an, aus, offen …), Etage, Raum und Verlauf. Mehrere Wörter müssen alle zutreffen.', 'aria-label': 'Geräte durchsuchen', value: UI.q, autocomplete: 'off' });
+        let tm = null; search.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(() => { UI.q = search.value; renderFilters(); }, 120); });
         tool.append(h('div', { id: 'shl-tl', class: 'shl-acts' }), h('div', { class: 'q' }, search), h('div', { id: 'shl-tr', class: 'shl-acts' }));
         const body = h('div', { class: 'shl-body' });
         const msq = h('input', { class: 'shl-in', type: 'search', placeholder: 'Geräte suchen …', 'aria-label': 'Geräte durchsuchen', autocomplete: 'off' });   // schmale Bildschirme
         msq.addEventListener('input', () => { search.value = msq.value; search.dispatchEvent(new Event('input')); });
         const mid = h('div', { class: 'shl-mid' }, h('div', { class: 'shl-msq' }, msq), h('div', { class: 'shl-listhead', id: 'shl-lh' }), h('div', { class: 'shl-list', id: 'shl-list', 'aria-label': 'Geräte' }));
-        body.append(h('nav', { class: 'shl-nav', id: 'shl-nav', 'aria-label': 'Filter nach Hersteller und Art' }), mid, h('section', { class: 'shl-detail', id: 'shl-detail', 'aria-label': 'Gerätedetails' }));
-        d.box.append(tool, h('div', { class: 'shl-prog', id: 'shl-prog' }), h('div', { id: 'shl-note' }), h('div', { id: 'shl-opt' }), h('div', { class: 'shl-kpis', id: 'shl-kpis', role: 'group', 'aria-label': 'Status-Filter' }), body);
+        body.append(h('nav', { class: 'shl-nav', id: 'shl-nav', 'aria-label': 'Filter nach Hersteller, Funktion, Art, Generation und Ort' }), mid, h('section', { class: 'shl-detail', id: 'shl-detail', 'aria-label': 'Gerätedetails' }));
+        d.box.append(tool, h('div', { class: 'shl-prog', id: 'shl-prog' }), h('div', { id: 'shl-note' }), h('div', { id: 'shl-opt' }), h('div', { class: 'shl-kpis', id: 'shl-kpis', role: 'group', 'aria-label': 'Status-Filter' }), h('div', { class: 'shl-fbar', id: 'shl-fbar', role: 'group', 'aria-label': 'Zustands-Filter' }), body);
         const onEmit = data => renderWindow(data); LISTEN.push(onEmit);
-        d.st.onClose = () => { UI.win = null; setWatch(null); const i = LISTEN.indexOf(onEmit); if (i >= 0) LISTEN.splice(i, 1); };
-        renderWindow(true);
+        d.st.onClose = () => { UI.win = null; setWatch(null); applyOverview(); const i = LISTEN.indexOf(onEmit); if (i >= 0) LISTEN.splice(i, 1); };
+        renderWindow(true); applyOverview(); trackPointer(d.box);
         setTimeout(() => { try { search.focus(); } catch (e) { /* ignore */ } }, 50);
         // Helfer-Status still prüfen, wenn er hier schon einmal lief (sonst keine Browser-Rückfrage auslösen)
         if (!H.info && safe(() => global.localStorage.getItem(LS_SEEN), '')) findHelper().then(() => emit(false)).catch(() => { /* ignore */ });
@@ -753,33 +924,37 @@
     function renderWindow(data) {
         const win = UI.win; if (!win || !win.ov.isConnected) return;
         renderChrome();
-        if (data !== false) { renderKpis(); renderNav(); renderList(); renderDetail(); }
+        if (data !== false) { renderFilters(); renderDetail(); }
     }
     const running = () => RUN.state === 'running' || RUN.state === 'connecting';
     function renderChrome() {
         const win = UI.win, box = win.box, inv = loadInv(), manage = canManage(), hs = RUN.helper || H.info;
         // Kopf: Helfer-Status und letzte Suche
         const lst = LV() ? LV().status() : null, lwant = lst ? lst.devices.filter(x => x.wanted).length : 0;
-        win.chips.replaceChildren(...[
+        const chipSig = [hs ? (hs.version || '1') : '0', H.base ? H.base.port : '', lst ? lst.connected + '/' + lwant : '-', lst && lst.overview ? 'ov' : '', ago(inv.lastScanAt)].join('|');
+        if (win.__chipSig !== chipSig) { win.__chipSig = chipSig; win.chips.replaceChildren(...[
             hs ? h('span', { class: 'shl-chip', title: 'Der Shelly-Helfer läuft auf diesem PC (Anschluss ' + (H.base ? H.base.port : '?') + ').' }, h('i', { class: 'shl-dot ok' }), 'Helfer ' + (hs.version || '') + ' verbunden')
                : h('button', { class: 'shl-chip', type: 'button', title: 'Helfer prüfen bzw. Anleitung zum Starten öffnen', onclick: async () => { const f = await findHelper(); if (!f.ok) openSetup({}); emit(false); } }, h('i', { class: 'shl-dot idle' }), 'Helfer nicht verbunden'),
             lst ? h('span', { class: 'shl-chip', title: 'Live-Verbindungen dieses Geräts zu den Smart-Geräten (Zustand sofort, ohne Zentrale)' }, h('i', { class: 'shl-dot ' + (lst.connected ? 'ok' : 'idle') }), 'Live ' + lst.connected + '/' + lwant) : null,
-            h('span', { class: 'shl-chip', title: inv.lastScanAt ? fmtDT(inv.lastScanAt) : 'Noch keine Suche' }, '⟳ Letzte Suche: ' + ago(inv.lastScanAt))].filter(Boolean));
+            h('span', { class: 'shl-chip', title: inv.lastScanAt ? fmtDT(inv.lastScanAt) : 'Noch keine Suche' }, '⟳ Letzte Suche: ' + ago(inv.lastScanAt))].filter(Boolean)); }
         // Werkzeugleiste (das Suchfeld bleibt stehen – es darf beim Neuaufbau nie den Fokus verlieren)
         const tl = box.querySelector('#shl-tl'), tr = box.querySelector('#shl-tr');
-        keepFocus(tl, () => tl.replaceChildren(running()
+        const tlSig = [running(), manage, !!CM(), !!global.SmartHomeImport, UI.vendor].join('|');
+        if (tl.__sig !== tlSig) { tl.__sig = tlSig; keepFocus(tl, () => tl.replaceChildren(running()
                 ? h('button', { class: 'shl-btn', type: 'button', 'data-fk': 'cancel', text: '■ Suche abbrechen', onclick: cancelScan })
                 : h('button', { class: 'shl-btn pri', type: 'button', id: 'shl-scan', 'data-fk': 'scan', text: '🔍 Geräte suchen', disabled: !manage, title: manage ? 'Sucht Shelly-Geräte im Heimnetz (über den Shelly-Helfer) und gleicht sie mit dem Inventar ab' : 'Für diesen Benutzer nicht freigegeben', onclick: () => runScan() }),
             h('button', { class: 'shl-btn', type: 'button', id: 'shl-add', 'data-fk': 'add', text: '＋ Gerät hinzufügen', disabled: !manage, title: 'Gerät eines anderen Herstellers (Tasmota, WLED, Hue …) von Hand anlegen', onclick: () => openAddDevice() }),
             h('button', { class: 'shl-btn', type: 'button', id: 'shl-lib', 'data-fk': 'lib', text: '📚 Befehlsbibliothek', disabled: !CM(), onclick: () => CM() && CM().openLibrary({ vendor: UI.vendor || undefined }) }),
-            h('button', { class: 'shl-btn', type: 'button', id: 'shl-imp', 'data-fk': 'imp', text: '📊 Excel-Import', disabled: !manage || !global.SmartHomeImport, title: global.SmartHomeImport ? 'Befehle, Hersteller, Regeln und Geräte aus einer Excel-Tabelle übernehmen' : 'Modul smarthome.import.js ist nicht eingebunden', onclick: () => global.SmartHomeImport && global.SmartHomeImport.open() })));
-        keepFocus(tr, () => tr.replaceChildren(h('button', { class: 'shl-btn ghost', type: 'button', 'data-fk': 'opt', 'aria-expanded': UI.showOpt ? 'true' : 'false', 'aria-controls': 'shl-opt', text: '⚙ Einstellungen', onclick: () => { UI.showOpt = !UI.showOpt; renderChrome(); } })));
+            h('button', { class: 'shl-btn', type: 'button', id: 'shl-imp', 'data-fk': 'imp', text: '📊 Excel-Import', disabled: !manage || !global.SmartHomeImport, title: global.SmartHomeImport ? 'Befehle, Hersteller, Regeln und Geräte aus einer Excel-Tabelle übernehmen' : 'Modul smarthome.import.js ist nicht eingebunden', onclick: () => global.SmartHomeImport && global.SmartHomeImport.open() }),
+            h('button', { class: 'shl-btn', type: 'button', id: 'shl-exp', 'data-fk': 'exp', text: '\uD83D\uDCE4 Export', 'aria-haspopup': 'menu', title: 'Alle Informationen zu den Smart-Geräten als Excel-Tabelle (eine Tabelle, eine Zeile je Gerät)', onclick: ev => openExportMenu(ev.currentTarget) }))); }
+        if (tr.__sig !== String(UI.showOpt)) { tr.__sig = String(UI.showOpt); keepFocus(tr, () => tr.replaceChildren(h('button', { class: 'shl-btn ghost', type: 'button', 'data-fk': 'opt', 'aria-expanded': UI.showOpt ? 'true' : 'false', 'aria-controls': 'shl-opt', text: '⚙ Einstellungen', onclick: () => { UI.showOpt = !UI.showOpt; renderChrome(); } }))); }
         // Fortschritt
         const prog = box.querySelector('#shl-prog'); prog.replaceChildren();
         if (running()) prog.append(h('div', { class: 'shl-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(RUN.percent || 0)) }, h('i', { style: 'width:' + Math.max(3, RUN.percent || 0) + '%' })),
             h('div', { class: 'shl-note', role: 'status', text: RUN.state === 'connecting' ? (RUN.slow ? 'Falls Ihr Browser jetzt fragt, ob diese Seite auf Geräte im lokalen Netzwerk zugreifen darf: bitte „Zulassen“ wählen …' : RUN.text) : RUN.text + (RUN.found ? ' – bisher ' + RUN.found + ' gefunden' : '') }));
         // Meldung
-        const note = box.querySelector('#shl-note'); note.replaceChildren();
+        const note = box.querySelector('#shl-note'); const noteSig = [RUN.state, RUN.report ? RUN.report.at : '', RUN.error].join('|');
+        if (note.__sig !== noteSig) { note.__sig = noteSig; note.replaceChildren();
         if (RUN.state === 'error') note.append(h('div', { class: 'shl-msg err', role: 'alert' }, h('div', { class: 'grow' }, h('b', { text: 'Suche fehlgeschlagen: ' }), RUN.error), h('button', { class: 'shl-btn sm ghost', type: 'button', text: 'OK', onclick: () => { RUN.state = 'idle'; emit(false); } })));
         else if (RUN.state === 'done' && RUN.report) {
             const r = RUN.report;
@@ -791,6 +966,7 @@
                     r.missing.length ? h('button', { class: 'shl-btn sm', type: 'button', text: '○ Nicht erreichbare anzeigen (' + r.missing.length + ')', onclick: () => { UI.status = 'offline'; UI.kind = ''; emit(true); } }) : null)),
                 h('button', { class: 'shl-btn sm ghost', type: 'button', text: 'OK', onclick: () => { RUN.state = 'idle'; RUN.report = null; emit(false); } })));
         }
+        }
         // Einstellungen
         const opt = box.querySelector('#shl-opt');
         if (!UI.showOpt) { opt.replaceChildren(); opt.className = ''; return; }
@@ -799,9 +975,12 @@
         const pw = h('input', { class: 'shl-in', type: 'password', id: 'shl-pw', autocomplete: 'off', placeholder: 'nur nötig bei geschützten Geräten', value: OPTS.password }); pw.addEventListener('input', () => { OPTS.password = pw.value; });
         const sn = h('input', { class: 'shl-in', type: 'text', id: 'shl-sn', placeholder: 'leer = automatisch, z. B. 192.168.20.0/24', value: OPTS.subnets }); sn.addEventListener('input', () => { OPTS.subnets = sn.value; });
         const file = h('input', { type: 'file', accept: 'application/json,.json', style: 'display:none' }); file.addEventListener('change', () => { if (file.files[0]) importFile(file.files[0]); file.value = ''; });
+        const ovChk = h('input', { type: 'checkbox', id: 'shl-ov' }); ovChk.checked = !!PREFS.overview; ovChk.addEventListener('change', () => { PREFS.overview = ovChk.checked; savePrefs(); applyOverview(); emit(false); });
         opt.append(h('div', null, h('h4', { text: 'Suche' })), h('div'),
             h('div', null, h('label', { class: 'shl-lbl', for: 'shl-pw', text: 'Passwort der Shelly-Geräte' }), pw, h('div', { class: 'shl-note', text: 'Wird nicht gespeichert – nur für Suche und Befehle in dieser Sitzung.' })),
             h('div', null, h('label', { class: 'shl-lbl', for: 'shl-sn', text: 'Weitere Netzbereiche (VLAN, Gäste-Netz …)' }), sn, h('div', { class: 'shl-note', text: 'Mehrere mit Komma trennen.' })),
+            h('div', { class: 'full' }, h('h4', { text: 'Live-Zustand' })),
+            h('label', { class: 'full', style: 'display:flex;gap:10px;align-items:flex-start;cursor:pointer', for: 'shl-ov' }, ovChk, h('span', null, h('b', { text: 'Alle Geräte live abfragen, solange dieses Fenster offen ist' }), h('span', { class: 'shl-note', style: 'display:block', text: 'Liste, Filter (Eingeschaltet, Offen …), Suche und Export zeigen dann den aktuellen Zustand aller Gen2+-Geräte – nicht nur des ausgewählten. Es werden höchstens 6 Verbindungen gleichzeitig aufgebaut; beim Schließen des Fensters enden sie.' }))),
             h('div', { class: 'full' }, h('h4', { text: 'Inventar' })),
             h('div', { class: 'full shl-acts' }, h('button', { class: 'shl-btn sm', type: 'button', text: '📥 Inventar importieren', disabled: !canManage(), onclick: () => file.click() }), file,
                 h('button', { class: 'shl-btn sm', type: 'button', text: '📤 Inventar exportieren', onclick: exportInv }),
@@ -811,50 +990,103 @@
                 h('button', { class: 'shl-btn sm dan', type: 'button', text: '🗑 Inventar leeren', disabled: !canManage(), onclick: clearInv })),
             h('div', { class: 'full shl-note', style: 'margin:0', text: 'Das Inventar ist Teil von „JSON exportieren“ und wird damit gesichert.' }));
     }
-    function renderKpis() {
-        const win = UI.win; if (!win) return;
-        const el = win.box.querySelector('#shl-kpis'), inv = loadInv(), bound = boundIds(), c = counts(inv, bound), proj = projectAvailable();
-        keepFocus(el, () => {
-            el.replaceChildren();
-            STATUS.forEach(s => {
-                const n = c.status[s[0]] || 0;
-                if (s[0] === 'ausgeblendet' && !n && UI.status !== 'ausgeblendet') return;
-                if (s[0] === 'unbound' && !proj) return;
-                if ((s[0] === 'passwort') && !n && UI.status !== s[0]) return;
-                el.append(h('button', { class: 'shl-kpi ' + s[3] + (n ? '' : ' zero'), type: 'button', 'data-fk': 'kpi:' + s[0], 'aria-pressed': UI.status === s[0] ? 'true' : 'false', title: s[0] ? 'Nur „' + s[2] + '“ anzeigen' : 'Alle anzeigen', onclick: () => { UI.status = UI.status === s[0] ? '' : s[0]; UI.sel = null; UI.detSig = ''; renderKpis(); renderList(); renderDetail(); } },
-                    h('span', { class: 'v' }, s[3] === 'ok' ? h('i', { class: 'shl-dot ok' }) : null, String(n)), h('span', { class: 't', text: s[2] })));
+    /** Baut eine Reihe von Schaltflächen nur dann neu auf, wenn sich Auswahl oder Reihenfolge ändern – sonst werden nur die Zahlen aktualisiert
+     *  (kein Flackern, und ein Klick geht auch bei vielen Live-Meldungen nie verloren). */
+    function syncButtons(el, spec, build, upd) {
+        const sig = spec.map(x => x.key + (x.on ? '*' : '')).join('|');
+        if (el.__sig === sig && el.childNodes.length) {
+            const idx = new Map(); el.querySelectorAll('[data-fk]').forEach(b => idx.set(b.getAttribute('data-fk'), b));
+            spec.forEach(x => { const b = idx.get(x.key); if (b) upd(b, x); });
+            return;
+        }
+        el.__sig = sig; keepFocus(el, () => { el.replaceChildren(...spec.map(build).filter(Boolean)); });
+    }
+    function renderFilters(ctx) {
+        const win = UI.win; if (!win || !win.ov.isConnected) return;
+        ctx = ctx || buildCtx(); renderKpis(ctx); renderChips(ctx); renderNav(ctx); renderList(ctx);
+    }
+    const pick = () => { UI.sel = null; UI.detSig = ''; };
+    // Einmal gezeigte Filter bleiben sichtbar (gedämpft, wenn 0) – so springt die Oberfläche bei Live-Änderungen nicht
+    const SEEN = new Set(); const seen = (key, n, sel) => { if (n || sel) SEEN.add(key); return SEEN.has(key); };
+    function renderKpis(ctx) {
+        const win = UI.win; if (!win) return; ctx = ctx || buildCtx();
+        const el = win.box.querySelector('#shl-kpis'); if (!el) return; const m = facet(ctx, 'status'), proj = projectAvailable(), spec = [];
+        STATUS.forEach(s => {
+            const n = m.get(s[0]) || 0;
+            if (s[0] === 'ausgeblendet' && !n && UI.status !== 'ausgeblendet') return;
+            if (s[0] === 'unbound' && !proj) return;
+            if (s[0] === 'passwort' && !n && UI.status !== s[0]) return;
+            spec.push({ key: 'kpi:' + s[0], n: n, on: UI.status === s[0], s: s });
+        });
+        syncButtons(el, spec,
+            x => h('button', { class: 'shl-kpi ' + x.s[3] + (x.n ? '' : ' zero'), type: 'button', 'data-fk': x.key, 'aria-pressed': x.on ? 'true' : 'false', title: x.s[0] ? 'Nur „' + x.s[2] + '“ anzeigen' : 'Alle anzeigen', onclick: () => { UI.status = UI.status === x.s[0] ? '' : x.s[0]; pick(); renderFilters(); renderDetail(); } },
+                h('span', { class: 'v' }, x.s[3] === 'ok' ? h('i', { class: 'shl-dot ok' }) : null, String(x.n)), h('span', { class: 't', text: x.s[2] })),
+            (b, x) => { const v = b.querySelector('.v'); if (v && v.lastChild) v.lastChild.nodeValue = String(x.n); b.classList.toggle('zero', !x.n); });
+    }
+    /** Zustands- und Verbindungsfilter: Eingeschaltet, Ausgeschaltet, Offen, Geschlossen … */
+    function renderChips(ctx) {
+        const win = UI.win; if (!win) return; const el = win.box.querySelector('#shl-fbar'); if (!el) return; ctx = ctx || buildCtx();
+        const ms = facet(ctx, 'state'), mc = facet(ctx, 'conn'), spec = [];
+        spec.push({ key: 'lbl:state', lbl: 'Zustand' });
+        STATE_OPTS.forEach((o, i) => { const n = ms.get(o[0]) || 0; if (i > 3 && !seen('st:' + o[0], n, UI.state === o[0])) return; spec.push({ key: 'st:' + o[0], n: n, on: UI.state === o[0], o: o, g: 'state' }); });
+        if (LV()) {
+            spec.push({ key: 'sep' }, { key: 'lbl:conn', lbl: 'Verbindung' });
+            CONN_OPTS.forEach(o => { const n = mc.get(o[0]) || 0; if (o[0] === 'updating' && !seen('cn:updating', n, UI.conn === o[0])) return; spec.push({ key: 'cn:' + o[0], n: n, on: UI.conn === o[0], o: o, g: 'conn' }); });
+        }
+        spec.push({ key: 'note' });
+        syncButtons(el, spec, x => {
+            if (x.lbl) return h('span', { class: 'shl-fl', text: x.lbl });
+            if (x.key === 'sep') return h('span', { class: 'shl-fsep', 'aria-hidden': 'true' });
+            if (x.key === 'note') return h('span', { class: 'shl-fnote', title: 'Der Zustand kommt live vom Gerät, wo eine Verbindung besteht (Gen2 und neuer). Bei allen anderen gilt der Stand der letzten Suche – in der Liste mit ↺ gekennzeichnet.', text: 'ⓘ live, sonst letzte Suche' });
+            return h('button', { class: 'shl-fc' + (x.n ? '' : ' zero'), type: 'button', 'data-fk': x.key, 'aria-pressed': x.on ? 'true' : 'false', title: x.o[3] || '', onclick: () => { UI[x.g] = UI[x.g] === x.o[0] ? '' : x.o[0]; pick(); renderFilters(); renderDetail(); } },
+                h('span', { 'aria-hidden': 'true', text: x.o[1] }), h('span', { class: 't', text: x.o[2] }), h('span', { class: 'n', text: String(x.n) }));
+        }, (b, x) => { const n = b.querySelector('.n'); if (n) n.textContent = String(x.n); b.classList.toggle('zero', !x.n); });
+    }
+    /** Linke Spalte: Hersteller, Funktion, Art, Generation, Ort (Etage › Raum), Weitere – jede Gruppe ein- und ausklappbar */
+    function renderNav(ctx) {
+        const win = UI.win; if (!win) return; const nav = win.box.querySelector('#shl-nav'); if (!nav) return; ctx = ctx || buildCtx();
+        const mv = facet(ctx, 'vendor'), mr = facet(ctx, 'role'), mk = facet(ctx, 'kind'), mg = facet(ctx, 'gen'), mp = facet(ctx, 'place'), mf = facet(ctx, 'flag'), spec = [];
+        const head = (id, label) => { const col = !!PREFS.collapsed[id]; spec.push({ key: 'h:' + id + (col ? ':c' : ''), hdr: true, id: id, label: label, col: col }); return !col; };
+        const item = (key, icon, label, n, on, fn, sub) => spec.push({ key: key, icon: icon, label: label, n: n, on: on, fn: fn, sub: !!sub });
+        const set = (g, v, extra) => () => { UI[g] = v; if (extra) extra(); pick(); renderFilters(); renderDetail(); };
+        const ids = []; ctx.all.forEach(d => { if (!d.hidden && ids.indexOf(vendorOf(d)) < 0) ids.push(vendorOf(d)); });
+        const vs = vendorList().filter(v => ids.indexOf(v.id) >= 0); ids.forEach(id => { if (!vs.some(v => v.id === id)) vs.push(vendorInfo(id)); });
+        if (vs.length > 1 || UI.vendor) if (head('vendor', 'Hersteller')) { item('v:', '🌐', 'Alle Hersteller', mv.total, !UI.vendor, set('vendor', '')); vs.forEach(v => item('v:' + v.id, v.icon || '•', v.name, mv.get(v.id) || 0, UI.vendor === v.id, set('vendor', v.id))); }
+        if (head('role', 'Funktion')) { item('r:', '▦', 'Alle', mr.total, !UI.role, set('role', '')); item('r:aktor', '🎛', 'Aktoren (schalten)', mr.get('aktor') || 0, UI.role === 'aktor', set('role', 'aktor')); item('r:sensor', '📈', 'Sensoren (messen)', mr.get('sensor') || 0, UI.role === 'sensor', set('role', 'sensor')); }
+        if (head('kind', 'Art')) { item('k:', '▦', 'Alle Arten', mk.total, !UI.kind, set('kind', '')); KINDS.forEach(k => { const n = mk.get(k[0]) || 0; if (seen('k:' + k[0], n, UI.kind === k[0])) item('k:' + k[0], k[1], k[2], n, UI.kind === k[0], set('kind', k[0])); }); }
+        const gens = ['1', '2', '3', '4', '0'].filter(g => seen('g:' + g, mg.get(g) || 0, UI.gen === g));
+        if (gens.length > 1 || UI.gen) if (head('gen', 'Generation')) { item('g:', '▦', 'Alle', mg.total, !UI.gen, set('gen', '')); gens.forEach(g => item('g:' + g, g === '0' ? '❔' : '🔢', GEN_LBL(g), mg.get(g) || 0, UI.gen === g, set('gen', g))); }
+        if (ctx.bi.floors.size) if (head('place', 'Ort (Grundriss)')) {
+            item('p:', '🏠', 'Alle Orte', mp.total, !UI.place, set('place', ''));
+            Array.from(ctx.bi.floors.entries()).sort((a, b) => str(a[1]).localeCompare(str(b[1]), 'de')).forEach(([fid, fname]) => {
+                const n = mp.get('f:' + fid) || 0; if (seen('p:f:' + fid, n, UI.place === 'f:' + fid)) item('p:f:' + fid, '🏢', fname, n, UI.place === 'f:' + fid, set('place', 'f:' + fid));
+                Array.from(ctx.bi.rooms.entries()).filter(e => e[1].floorId === fid).sort((a, b) => str(a[1].name).localeCompare(str(b[1].name), 'de')).forEach(([rid, r]) => {
+                    const m = mp.get('r:' + rid) || 0; if (seen('p:r:' + rid, m, UI.place === 'r:' + rid)) item('p:r:' + rid, '🚪', r.name, m, UI.place === 'r:' + rid, set('place', 'r:' + rid), true);
+                });
             });
-        });
+        }
+        const flags = FLAG_OPTS.filter(o => seen('f:' + o[0], mf.get(o[0]) || 0, UI.flag === o[0]));
+        if (flags.length || UI.flag) if (head('flag', 'Weitere')) { item('f:', '▦', 'Alle', mf.total, !UI.flag, set('flag', '')); flags.forEach(o => item('f:' + o[0], o[1], o[2], mf.get(o[0]) || 0, UI.flag === o[0], set('flag', o[0]))); }
+        syncButtons(nav, spec, x => {
+            if (x.hdr) return h('button', { class: 'shl-nhb', type: 'button', 'data-fk': x.key, 'aria-expanded': x.col ? 'false' : 'true', title: x.col ? 'Ausklappen' : 'Einklappen', onclick: () => { PREFS.collapsed[x.id] = !x.col; savePrefs(); nav.__sig = ''; renderNav(buildCtx()); } }, h('span', { class: 'arr', 'aria-hidden': 'true', text: x.col ? '▸' : '▾' }), h('span', { text: x.label }));
+            return h('button', { class: 'shl-nv' + (x.sub ? ' sub' : '') + (!x.n && !x.on ? ' zero' : ''), type: 'button', 'data-fk': x.key, 'aria-pressed': x.on ? 'true' : 'false', onclick: x.fn }, h('span', { class: 'i', 'aria-hidden': 'true', text: x.icon }), h('span', { class: 'l', text: x.label }), h('span', { class: 'n', text: String(x.n) }));
+        }, (b, x) => { const n = b.querySelector('.n'); if (n) n.textContent = String(x.n); if (!x.hdr) b.classList.toggle('zero', !x.n && !x.on); });
     }
-    function renderNav() {
+    /** soft = nur bei Live-Meldungen: baut die Liste nur dann neu, wenn sich WELCHE Geräte angezeigt werden geändert hat */
+    function renderList(ctx, soft) {
         const win = UI.win; if (!win) return;
-        const nav = win.box.querySelector('#shl-nav'), inv = loadInv(), c = counts(inv);
-        keepFocus(nav, () => {
-            nav.replaceChildren();
-            const item = (fk, icon, label, n, on, fn) => h('button', { class: 'shl-nv', type: 'button', 'data-fk': fk, 'aria-pressed': on ? 'true' : 'false', onclick: fn }, h('span', { class: 'i', 'aria-hidden': 'true', text: icon }), h('span', { class: 'l', text: label }), h('span', { class: 'n', text: String(n) }));
-            const vs = vendorList().filter(v => c.vendors[v.id]); Object.keys(c.vendors).forEach(id => { if (!vs.some(v => v.id === id)) vs.push(vendorInfo(id)); });
-            if (vs.length > 1 || UI.vendor) {
-                nav.append(h('div', { class: 'shl-nh', text: 'Hersteller' }), item('v:', '🌐', 'Alle Hersteller', c.total, !UI.vendor, () => { UI.vendor = ''; UI.sel = null; emit(true); }));
-                vs.forEach(v => nav.append(item('v:' + v.id, v.icon || '•', v.name, c.vendors[v.id] || 0, UI.vendor === v.id, () => { UI.vendor = v.id; UI.kind = ''; UI.sel = null; emit(true); })));
-            }
-            nav.append(h('div', { class: 'shl-nh', text: 'Funktion' }), item('r:', '▦', 'Alle', c.total, !UI.role, () => { UI.role = ''; UI.sel = null; emit(true); }), item('r:aktor', '🎛', 'Aktoren (schalten)', c.roles.aktor, UI.role === 'aktor', () => { UI.role = 'aktor'; UI.sel = null; emit(true); }), item('r:sensor', '📈', 'Sensoren (messen)', c.roles.sensor, UI.role === 'sensor', () => { UI.role = 'sensor'; UI.sel = null; emit(true); }));
-            nav.append(h('div', { class: 'shl-nh', text: 'Art' }), item('k:', '▦', 'Alle Arten', Object.keys(c.kinds).reduce((s, k) => s + c.kinds[k], 0), !UI.kind, () => { UI.kind = ''; UI.sel = null; emit(true); }));
-            KINDS.forEach(k => { if (c.kinds[k[0]] || UI.kind === k[0]) nav.append(item('k:' + k[0], k[1], k[2], c.kinds[k[0]] || 0, UI.kind === k[0], () => { UI.kind = k[0]; UI.sel = null; emit(true); })); });
-        });
-    }
-    function renderList() {
-        const win = UI.win; if (!win) return;
-        const inv = loadInv(), list = win.box.querySelector('#shl-list'), lh = win.box.querySelector('#shl-lh'); if (!list) return;
-        const bound = boundIds(), items = applyFilter(inv, bound), multi = new Set(devicesList(inv).map(vendorOf)).size > 1, total = devicesList(inv).length;
-        // Kopf der Liste: was ist gefiltert?
-        const f = []; if (UI.vendor) f.push(vendorInfo(UI.vendor).name); if (UI.role) f.push(UI.role === 'aktor' ? 'Aktoren' : 'Sensoren'); if (UI.kind) f.push(KIND[UI.kind].label); if (UI.status) f.push((STATUS.find(s => s[0] === UI.status) || [])[2]); if (UI.q.trim()) f.push('„' + UI.q.trim() + '“');
+        const list = win.box.querySelector('#shl-list'), lh = win.box.querySelector('#shl-lh'); if (!list) return;
+        ctx = ctx || buildCtx(); const inv = ctx.inv, bound = ctx.bound, items = applyFilter(ctx), multi = new Set(ctx.all.map(vendorOf)).size > 1, total = ctx.all.length;
+        const ids = items.map(d => d.id).join('|'); if (soft && list.__ids === ids && list.childNodes.length) return;
+        list.__ids = ids;
+        const f = filterLabels(ctx);
         lh.replaceChildren(...[h('span', { class: 'grow', text: items.length + (items.length === 1 ? ' Gerät' : ' Geräte') + (f.length ? ' · ' + f.join(' · ') : '') }),
-            f.length ? h('button', { class: 'shl-btn sm ghost', type: 'button', text: '✕ Filter zurücksetzen', onclick: () => { UI.vendor = ''; UI.kind = ''; UI.status = ''; UI.role = ''; UI.q = ''; const s = win.box.querySelector('#shl-q'); if (s) s.value = ''; emit(true); } }) : null].filter(Boolean));
+            f.length ? h('button', { class: 'shl-btn sm ghost', type: 'button', text: '✕ Filter zurücksetzen', onclick: () => { resetFilters(); const s = win.box.querySelector('#shl-q'); if (s) s.value = ''; emit(true); } }) : null].filter(Boolean));
         keepFocus(list, () => {
             list.replaceChildren();
             if (!items.length) {
                 list.append(h('div', { class: 'shl-empty' }, total
-                    ? h('div', null, h('div', { class: 'big', text: '🔎' }), h('p', { text: 'Keine Geräte für diese Auswahl.' }))
+                    ? h('div', null, h('div', { class: 'big', text: '🔎' }), h('p', { text: 'Keine Geräte für diese Auswahl.' }), f.length ? h('div', { class: 'shl-acts', style: 'justify-content:center;margin-top:10px' }, h('button', { class: 'shl-btn sm', type: 'button', text: '✕ Filter zurücksetzen', onclick: () => { resetFilters(); const s = win.box.querySelector('#shl-q'); if (s) s.value = ''; emit(true); } })) : null)
                     : h('div', null, h('div', { class: 'big', text: '📡' }), h('p', { style: 'font-weight:600', text: 'Noch keine Geräte im Inventar.' }), h('p', { class: 'shl-note', text: '„Geräte suchen“ findet Shelly-Geräte im Heimnetz. Geräte anderer Hersteller legen Sie mit „＋ Gerät hinzufügen“ an.' }),
                         h('div', { class: 'shl-acts', style: 'justify-content:center;margin-top:12px' }, h('button', { class: 'shl-btn pri', type: 'button', text: '🔍 Geräte suchen', disabled: !canManage() || running(), onclick: () => runScan() }), h('button', { class: 'shl-btn', type: 'button', text: '＋ Gerät hinzufügen', disabled: !canManage(), onclick: () => openAddDevice() })))));
                 return;
@@ -867,11 +1099,30 @@
             });
         });
     }
+    // Live-Meldungen: Zahlen, Filterlisten und Zustandsanzeige ruhig und gebündelt nachführen (höchstens alle 1,2 s, nie während ein Klick läuft)
+    let liveSoftT = 0;
+    function liveSoft() {
+        if (liveSoftT || !UI.win) return;
+        liveSoftT = setTimeout(() => {
+            liveSoftT = 0; const w = UI.win; if (!w || !w.ov.isConnected) return;
+            if (UI.ptr) { liveSoft(); return; }
+            const ctx = buildCtx(); renderKpis(ctx); renderChips(ctx); renderNav(ctx); renderList(ctx, true);
+        }, 1200);
+    }
+    function trackPointer(box) {
+        box.addEventListener('pointerdown', () => { UI.ptr = true; }, true);
+        const up = () => { UI.ptr = false; }; doc.addEventListener('pointerup', up, true); doc.addEventListener('pointercancel', up, true);
+    }
+    /** Übersichtsmodus (smarthome.live.js ab 1.4): solange dieses Fenster offen ist, alle Geräte live abfragen */
+    function applyOverview() {
+        const L = LV(); if (!L || typeof L.setOverview !== 'function') return;
+        L.setOverview(!!(UI.win && UI.win.ov.isConnected && PREFS.overview && canManage()));
+    }
     function deviceRow(d, inv, bound, multi) {
         const k = kindOf(d), vi = vendorInfo(vendorOf(d)), off = d.reachable === false;
         const bs = bound.has(d.id) ? bindings(d.id) : [], fx = functionText(d), rl = roleLabel(deviceRoles(d));
         const second = [(d.modelName || d.model || '–') + (d.gen ? ' · Gen' + d.gen : ''), d.ip || null].filter(Boolean).join(' · ');
-        const ls = h('span', { class: 'shl-ls', 'data-id': d.id }); applyLs(ls, d.id);
+        const ls = h('span', { class: 'shl-ls', 'data-id': d.id }); applyLs(ls, d.id, d);
         return h('button', { class: 'shl-dev' + (off ? ' off' : ''), type: 'button', 'data-id': d.id, 'data-fk': 'dev:' + d.id, 'aria-current': UI.sel === d.id ? 'true' : 'false', 'aria-label': displayName(d) + ', ' + k.label + (off ? ', nicht erreichbar' : ', erreichbar') + (d.isNew ? ', neu' : ''),
             onclick: () => { UI.sel = d.id; UI.detSig = ''; Array.from(UI.win.box.querySelectorAll('.shl-dev')).forEach(x => x.setAttribute('aria-current', x.getAttribute('data-id') === d.id ? 'true' : 'false')); renderDetail(); const dt = UI.win.box.querySelector('#shl-detail'); if (dt) { dt.classList.add('show'); const t = dt.querySelector('.shl-tab[aria-selected="true"]'); if (t && global.matchMedia && global.matchMedia('(max-width:1240px)').matches) t.focus(); } } },
             h('span', { class: 'ic', 'aria-hidden': 'true' }, k.icon, h('i', { class: 'shl-dot ' + (off ? 'bad' : (d.isNew ? 'warn' : 'ok')) })),
@@ -923,7 +1174,14 @@
         if (a.type === 'power') return { cls: 'info', text: wtxt(a.value) };
         return null;
     }
-    function applyLs(el, id) { const s = liveSummary(liveOf(id)); el.className = 'shl-ls' + (s ? ' ' + s.cls : ''); el.textContent = s ? s.text : ''; el.hidden = !s; }
+    /** Kurzzustand in der Liste: live (wenn verbunden), sonst gedämpft mit ↺ der Stand der letzten Suche */
+    function applyLs(el, id, d) {
+        const s = liveSummary(liveOf(id)); el.title = '';
+        if (s) { el.className = 'shl-ls ' + s.cls; el.textContent = s.text; el.hidden = false; return; }
+        const sc = d && d.reachable !== false && (d.channels || []).length ? liveSummary({ state: 'open', channels: d.channels.map(c => Object.assign({ role: roleOf(c) }, c, c.type === 'power' && typeof c.power === 'number' ? { value: c.power } : {})) }) : null;
+        if (sc) { el.className = 'shl-ls stale'; el.textContent = '↺ ' + sc.text; el.title = 'Stand der letzten Suche (' + ago(d.lastSeen) + ') – keine Live-Verbindung'; el.hidden = false; }
+        else { el.className = 'shl-ls'; el.textContent = ''; el.hidden = true; }
+    }
     function chanLabel(c) { const base = { switch: 'Schalter', light: 'Licht', rgb: 'Farblicht', cover: 'Rollladen', power: 'Leistung', temp: 'Temperatur', hum: 'Feuchte', input: 'Eingang' }[c.type] || c.type; return (c.name ? c.name : base + (c.idx !== undefined && c.type !== 'temp' && c.type !== 'hum' ? ' ' + (c.idx + 1) : '')); }
     function chanBig(c) {
         switch (c.type) {
@@ -937,7 +1195,7 @@
             default: return { t: '–', on: false };
         }
     }
-    const LIVE_WHY = { idle: 'Noch keine Verbindung.', connecting: 'Verbindet …', reconnecting: 'Verbindung verloren – wird neu aufgebaut …', failed: 'Keine Live-Verbindung (Gerät nicht erreichbar oder alle Verbindungsplätze belegt).', auth: 'Das Gerät ist durch ein Passwort geschützt (Live-Zustand dafür noch nicht möglich).', gen1: 'Gen1-Geräte haben keine Live-Schnittstelle im Browser.', other: 'Live-Zustand für andere Hersteller ist im Browser nicht möglich.', missing: 'Gerät nicht im Inventar.', blocked: 'Der Browser blockiert die Verbindung.' };
+    const LIVE_WHY = { idle: 'Noch keine Verbindung.', connecting: 'Verbindet …', reconnecting: 'Verbindung verloren – wird neu aufgebaut …', failed: 'Keine Live-Verbindung (Gerät nicht erreichbar oder alle Verbindungsplätze belegt).', auth: 'Das Gerät ist durch ein Passwort geschützt (Live-Zustand dafür noch nicht möglich).', gen1: 'Gen1-Geräte haben keine Live-Schnittstelle im Browser.', other: 'Live-Zustand für andere Hersteller ist im Browser nicht möglich.', missing: 'Gerät nicht im Inventar.', blocked: 'Der Browser blockiert die Verbindung.', inactive: 'Wird gerade nicht abgefragt.' };
     /** Karte „Zustand jetzt“ – aktualisiert sich selbst bei jeder Meldung des Geräts */
     function liveCard(d, manage) {
         const card = h('div', { class: 'shl-card shl-live' }), body = h('div'), head = h('h4', null, 'Zustand jetzt'); card.append(head, body);
@@ -975,9 +1233,9 @@
     function onLive() {
         if (liveT) return; liveT = setTimeout(() => {
             liveT = 0; const win = UI.win; if (win && win.ov.isConnected) {
-                Array.from(win.box.querySelectorAll('.shl-ls')).forEach(el => applyLs(el, el.getAttribute('data-id')));
+                const inv = loadInv(); Array.from(win.box.querySelectorAll('.shl-ls')).forEach(el => { const id = el.getAttribute('data-id'); applyLs(el, id, inv.devices[id]); });
                 const lc = win.box.querySelector('.shl-live'); if (lc && lc.__update) lc.__update();
-                renderChrome();
+                renderChrome(); liveSoft();
             }
             if (SIDE && SIDE.isConnected) renderSidebar();
         }, 300);
@@ -1162,6 +1420,165 @@
     }
 
     // ======================================================================
+    // Excel-Export: alle Informationen zu den Smart-Geräten in EINER Tabelle (ohne externe Bibliothek)
+    // ======================================================================
+    const X_ENC = s => new TextEncoder().encode(s);
+    const X_CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+    const xCrc = u8 => { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = X_CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+    function xZip(files) {
+        const parts = [], cen = []; let off = 0; const now = new Date(), DT = (((now.getFullYear() - 1980) & 127) << 9) | ((now.getMonth() + 1) << 5) | now.getDate(), TM = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+        files.forEach(f => {
+            const name = X_ENC(f.name), data = f.data, crc = xCrc(data);
+            const lh = new DataView(new ArrayBuffer(30)); lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(10, TM, true); lh.setUint16(12, DT, true); lh.setUint32(14, crc, true); lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true); lh.setUint16(26, name.length, true);
+            parts.push(new Uint8Array(lh.buffer), name, data);
+            const ch = new DataView(new ArrayBuffer(46)); ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(12, TM, true); ch.setUint16(14, DT, true); ch.setUint32(16, crc, true); ch.setUint32(20, data.length, true); ch.setUint32(24, data.length, true); ch.setUint16(28, name.length, true); ch.setUint32(42, off, true);
+            cen.push(new Uint8Array(ch.buffer), name); off += 30 + name.length + data.length;
+        });
+        const cenLen = cen.reduce((n, p) => n + p.length, 0), end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, cenLen, true); end.setUint32(16, off, true);
+        const all = parts.concat(cen, [new Uint8Array(end.buffer)]), total = all.reduce((n, p) => n + p.length, 0), out = new Uint8Array(total); let p = 0; all.forEach(a => { out.set(a, p); p += a.length; }); return out;
+    }
+    const xEsc = s => str(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const xCol = i => { let s = ''; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+    const xSerial = date => (date.getTime() - date.getTimezoneOffset() * 60000) / 86400000 + 25569;        // Excel-Datum (lokale Zeit)
+    // Formatvorlagen: 0 Standard · 1 Kopf · 2/3 Text (normal/Zebra) · 4/5 Text mit Umbruch · 6/7 Datum · 8/9 Zahl · 10/11 Zahl 0,0 · 12 grün · 13 rot · 14 gelb
+    const X_STYLES = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="dd\\.mm\\.yyyy\\ hh:mm"/><numFmt numFmtId="165" formatCode="0.0"/></numFmts>'
+        + '<fonts count="5"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><sz val="11"/><color rgb="FF006100"/><name val="Calibri"/></font><font><sz val="11"/><color rgb="FF9C0006"/><name val="Calibri"/></font><font><sz val="11"/><color rgb="FF9C5700"/><name val="Calibri"/></font></fonts>'
+        + '<fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF8B1A1A"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF4F4F4"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFC6EFCE"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFC7CE"/><bgColor indexed="64"/></patternFill></fill></fills>'
+        + '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFD9D9D9"/></left><right style="thin"><color rgb="FFD9D9D9"/></right><top style="thin"><color rgb="FFD9D9D9"/></top><bottom style="thin"><color rgb="FFD9D9D9"/></bottom><diagonal/></border></borders>'
+        + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="15">'
+        + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        + '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>'
+        + '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>'
+        + '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>'
+        + '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>'
+        + '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>'
+        + '<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top"/></xf>'
+        + '<xf numFmtId="164" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top"/></xf>'
+        + '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top"/></xf>'
+        + '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top"/></xf>'
+        + '<xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top"/></xf>'
+        + '<xf numFmtId="165" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top"/></xf>'
+        + '<xf numFmtId="0" fontId="2" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>'
+        + '<xf numFmtId="0" fontId="3" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>'
+        + '<xf numFmtId="0" fontId="4" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>'
+        + '</cellXfs></styleSheet>';
+    /** cols: [{ h, w, t: 's'|'n'|'d'|'n1', wrap?, get(row) }]; rows: beliebige Objekte. Liefert die Bytes einer .xlsx-Datei mit EINEM Blatt. */
+    function xlsxTable(sheetName, cols, rows) {
+        const nc = cols.length, nr = rows.length, last = xCol(nc - 1) + (nr + 1), body = [];
+        body.push('<row r="1" ht="34" customHeight="1">' + cols.map((c, i) => '<c r="' + xCol(i) + '1" s="1" t="inlineStr"><is><t xml:space="preserve">' + xEsc(c.h) + '</t></is></c>').join('') + '</row>');
+        rows.forEach((row, ri) => {
+            const zebra = ri % 2 === 1 ? 1 : 0, rn = ri + 2;
+            body.push('<row r="' + rn + '">' + cols.map((c, ci) => {
+                let v = c.get(row), s = null; if (v && typeof v === 'object' && !(v instanceof Date)) { s = v.s || null; v = v.v; }
+                const ref = xCol(ci) + rn;
+                const base = c.t === 'd' ? 6 : (c.t === 'n1' ? 10 : (c.t === 'n' ? 8 : (c.wrap ? 4 : 2)));
+                let st = base + zebra; if (s === 'good') st = 12; else if (s === 'bad') st = 13; else if (s === 'warn') st = 14;
+                if (v === null || v === undefined || v === '' || (typeof v === 'number' && !Number.isFinite(v))) return '<c r="' + ref + '" s="' + st + '"/>';
+                if (v instanceof Date) { return Number.isFinite(v.getTime()) ? '<c r="' + ref + '" s="' + st + '"><v>' + xSerial(new Date(Math.round(v.getTime() / 60000) * 60000)).toFixed(12) + '</v></c>' : '<c r="' + ref + '" s="' + st + '"/>'; }
+                if (typeof v === 'number') return '<c r="' + ref + '" s="' + st + '"><v>' + String(v) + '</v></c>';
+                return '<c r="' + ref + '" s="' + st + '" t="inlineStr"><is><t xml:space="preserve">' + xEsc(v) + '</t></is></c>';
+            }).join('') + '</row>');
+        });
+        const sheet = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><tabColor rgb="FF8B1A1A"/></sheetPr><dimension ref="A1:' + last + '"/>'
+            + '<sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/><selection pane="topRight" activeCell="B1" sqref="B1"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/><selection pane="bottomRight" activeCell="B2" sqref="B2"/></sheetView></sheetViews>'
+            + '<sheetFormatPr defaultRowHeight="16"/><cols>' + cols.map((c, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + (c.w || 16) + '" customWidth="1"/>').join('') + '</cols><sheetData>' + body.join('') + '</sheetData>'
+            + '<autoFilter ref="A1:' + last + '"/><pageMargins left="0.4" right="0.4" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape"/></worksheet>';
+        const nm = xEsc(sheetName), R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        return xZip([
+            { name: '[Content_Types].xml', data: X_ENC('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>') },
+            { name: '_rels/.rels', data: X_ENC('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + '/officeDocument" Target="xl/workbook.xml"/></Relationships>') },
+            { name: 'xl/workbook.xml', data: X_ENC('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="' + R + '"><bookViews><workbookView xWindow="0" yWindow="0" windowWidth="28800" windowHeight="15000"/></bookViews><sheets><sheet name="' + nm + '" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">\'' + nm + '\'!$A$1:$' + xCol(nc - 1) + '$' + (nr + 1) + '</definedName></definedNames></workbook>') },
+            { name: 'xl/_rels/workbook.xml.rels', data: X_ENC('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + '/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="' + R + '/styles" Target="styles.xml"/></Relationships>') },
+            { name: 'xl/styles.xml', data: X_ENC(X_STYLES) },
+            { name: 'xl/worksheets/sheet1.xml', data: X_ENC(sheet) }
+        ]);
+    }
+    const dateOf = iso => { const d = iso ? new Date(iso) : null; return d && Number.isFinite(d.getTime()) ? d : null; };
+    const yn = v => v ? 'ja' : 'nein';
+    const uniq = a => Array.from(new Set(a.filter(Boolean)));
+    /** Die Spalten der Tabelle. Jede Zeile: { d: Gerät, a: Attribute, ctx } */
+    function exportColumns() {
+        const pwr = a => { const v = a.si.ch.map(c => c.type === 'power' ? (typeof c.value === 'number' ? c.value : (typeof c.power === 'number' ? c.power : null)) : (typeof c.power === 'number' ? c.power : null)).filter(x => x !== null); return v.length ? Math.round(v.reduce((x, y) => x + y, 0) * 10) / 10 : null; };
+        const first = (a, type, k) => { const c = a.si.ch.find(x => x.type === type && typeof x[k] === 'number'); return c ? c[k] : null; };
+        const actor = a => a.si.ch.filter(c => c.role === 'aktor');
+        const okNo = (v, goodWhen) => v === null || v === undefined ? '' : { v: yn(v), s: (v === goodWhen) ? 'good' : 'bad' };
+        return [
+            { h: 'Name', w: 30, get: r => displayName(r.d) },
+            { h: 'Hersteller', w: 14, get: r => vendorInfo(vendorOf(r.d)).name },
+            { h: 'Art', w: 22, get: r => kindOf(r.d).label },
+            { h: 'Funktion', w: 32, get: r => functionText(r.d) },
+            { h: 'Rolle', w: 15, get: r => roleLabel(r.a.role) },
+            { h: 'Zustand', w: 34, wrap: true, get: r => { const ac = actor(r.a); return (ac.length ? ac : r.a.si.ch).slice(0, 6).map((c, i, arr) => (arr.length > 1 ? chanLabel(c) + ': ' : '') + chanStateText(c)).join('; '); } },
+            { h: 'Zustandsquelle', w: 22, get: r => r.a.si.live ? { v: 'live', s: 'good' } : (r.a.si.ch.length ? (r.a.si.stale ? { v: 'letzte Suche (Gerät nicht erreichbar)', s: 'warn' } : 'letzte Suche') : '') },
+            { h: 'Erreichbar', w: 12, get: r => r.d.manual ? '' : okNo(r.d.reachable !== false, true) },
+            { h: 'Live verbunden', w: 14, get: r => r.a.si.live ? { v: 'ja', s: 'good' } : (vendorOf(r.d) !== 'shelly' || Number(r.d.gen) === 1 ? 'nicht möglich' : 'nein') },
+            { h: 'IP-Adresse', w: 16, get: r => r.d.ip || '' },
+            { h: 'Generation', w: 12, t: 'n', get: r => Number(r.d.gen) || null },
+            { h: 'Modell', w: 26, get: r => r.d.modelName || r.d.model || '' },
+            { h: 'Modellnummer', w: 20, get: r => r.d.model || '' },
+            { h: 'Firmware', w: 12, get: r => r.d.ver || '' },
+            { h: 'MAC-Adresse', w: 16, get: r => r.d.mac || '' },
+            { h: 'Rechnername', w: 22, get: r => r.d.hostname || '' },
+            { h: 'Leistung (W)', w: 13, t: 'n1', get: r => pwr(r.a) },
+            { h: 'Helligkeit (%)', w: 14, t: 'n', get: r => first(r.a, 'light', 'brightness') },
+            { h: 'Position (%)', w: 13, t: 'n', get: r => first(r.a, 'cover', 'pos') },
+            { h: 'Temperatur (°C)', w: 15, t: 'n1', get: r => first(r.a, 'temp', 'value') },
+            { h: 'Luftfeuchte (%)', w: 15, t: 'n1', get: r => first(r.a, 'hum', 'value') },
+            { h: 'Verbraucher läuft', w: 16, get: r => r.a.state.has('running') ? { v: 'ja', s: 'good' } : (r.a.si.ch.some(c => c.type === 'switch') ? 'nein' : '') },
+            { h: 'Kanäle', w: 50, wrap: true, get: r => r.a.si.ch.map(c => chanLabel(c) + ': ' + chanStateText(c)).join('; ') },
+            { h: 'Anzahl Kanäle', w: 13, t: 'n', get: r => r.a.si.ch.length || null },
+            { h: 'Etage', w: 16, get: r => uniq(r.a.bs.map(b => b.floor)).join(' | ') },
+            { h: 'Raum', w: 20, get: r => uniq(r.a.bs.map(b => b.room)).join(' | ') },
+            { h: 'Container', w: 24, get: r => uniq(r.a.bs.map(b => b.label)).join(' | ') },
+            { h: 'Zuordnungen', w: 13, t: 'n', get: r => r.a.bs.length || null },
+            { h: 'Immer live', w: 11, get: r => r.a.flags.has('always') ? 'ja' : 'nein' },
+            { h: 'Befehls-Sets', w: 38, wrap: true, get: r => safe(() => CM().setsFor(r.d).active.map(x => x.set.name).join('; '), '') },
+            { h: 'Neu', w: 8, get: r => r.d.isNew ? { v: 'ja', s: 'warn' } : 'nein' },
+            { h: 'Passwort nötig', w: 14, get: r => needsPw(r.d) ? { v: 'ja', s: 'warn' } : 'nein' },
+            { h: 'Ausgeblendet', w: 13, get: r => r.d.hidden ? 'ja' : 'nein' },
+            { h: 'Von Hand angelegt', w: 17, get: r => r.d.manual ? 'ja' : 'nein' },
+            { h: 'Gefunden über', w: 16, get: r => r.d.via === 'mdns' ? 'Namensdienst (mDNS)' : (r.d.via === 'sweep' ? 'Adress-Suche' : (r.d.via || '')) },
+            { h: 'Zuerst gesehen', w: 17, t: 'd', get: r => dateOf(r.d.firstSeen) },
+            { h: 'Zuletzt gesehen', w: 17, t: 'd', get: r => dateOf(r.d.lastSeen) },
+            { h: 'Notiz', w: 36, wrap: true, get: r => r.d.note || '' },
+            { h: 'Hinweise', w: 36, wrap: true, get: r => (r.d.notes || []).join('; ') },
+            { h: 'Ersatz-Beziehung', w: 34, wrap: true, get: r => { const inv = r.ctx.inv.devices, o = []; if (r.d.replaces && inv[r.d.replaces]) o.push('ersetzt „' + displayName(inv[r.d.replaces]) + '“'); if (r.d.replacedBy && inv[r.d.replacedBy]) o.push('ersetzt durch „' + displayName(inv[r.d.replacedBy]) + '“'); return o.join('; '); } },
+            { h: 'Verlauf (letzte 5)', w: 50, wrap: true, get: r => (r.d.changes || []).slice(-5).map(c => (dateOf(c.at) ? dateOf(c.at).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' ' : '') + c.text).join('\n') },
+            { h: 'Gerätekennung', w: 22, get: r => r.d.id }
+        ];
+    }
+    /** scope: 'all' (alle Geräte inkl. ausgeblendeter) | 'filtered' (nur die Auswahl der Liste). Liefert { bytes, rows, name }. */
+    function buildExport(scope) {
+        const ctx = buildCtx(), devs = scope === 'filtered' ? applyFilter(ctx) : ctx.all.slice().sort((a, b) => (a.hidden ? 1 : 0) - (b.hidden ? 1 : 0) || displayName(a).localeCompare(displayName(b), 'de'));
+        const rows = devs.map(d => ({ d: d, a: ctx.A.get(d.id), ctx: ctx })), now = new Date(), p = n => String(n).padStart(2, '0');
+        const name = 'smarthome-geraete-' + now.getFullYear() + '-' + p(now.getMonth() + 1) + '-' + p(now.getDate()) + '_' + p(now.getHours()) + p(now.getMinutes()) + '.xlsx';
+        return { bytes: xlsxTable('Geräte', exportColumns(), rows), rows: rows.length, name: name, columns: exportColumns().length };
+    }
+    function exportExcel(scope, opts) {
+        opts = opts || {}; const r = buildExport(scope === 'filtered' ? 'filtered' : 'all');
+        if (opts.download !== false) {
+            const a = h('a', { href: URL.createObjectURL(new Blob([r.bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })), download: r.name }); doc.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 800);
+            toast('Excel-Export: ' + r.rows + ' Geräte in ' + r.columns + ' Spalten (' + r.name + ').');
+        }
+        return r;
+    }
+    function openExportMenu(anchor) {
+        const old = doc.querySelector('.shl-menu'); if (old) { old.remove(); return; }
+        const ctx = buildCtx(), nAll = ctx.all.length, nSel = applyFilter(ctx).length, m = h('div', { class: 'shl-menu', role: 'menu', 'aria-label': 'Export' });
+        const r = anchor.getBoundingClientRect(); m.style.left = Math.max(8, Math.min(r.left, global.innerWidth - 320)) + 'px'; m.style.top = (r.bottom + 6) + 'px';
+        let close = null;
+        const away = e => { if (!m.contains(e.target) && e.target !== anchor && !anchor.contains(e.target)) close(); };
+        const esc = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); try { anchor.focus(); } catch (x) { /* ignore */ } } };
+        close = () => { m.remove(); doc.removeEventListener('pointerdown', away, true); doc.removeEventListener('keydown', esc, true); };
+        const item = (label, sub, fn, dis) => m.append(h('button', { type: 'button', role: 'menuitem', disabled: dis ? true : undefined, onclick: () => { close(); fn(); } }, h('b', { text: label }), h('small', { text: sub })));
+        item('📊 Excel: alle Geräte (' + nAll + ')', 'Eine Tabelle, eine Zeile je Gerät – auch ausgeblendete (mit Kennzeichen).', () => exportExcel('all'), !nAll);
+        item('📊 Excel: aktuelle Auswahl (' + nSel + ')', 'Nur die Geräte, die jetzt in der Liste stehen (Filter und Suche).', () => exportExcel('filtered'), !nSel || nSel === nAll);
+        m.append(h('div', { class: 'note' }, 'Enthält Name, Zustand (live oder letzte Suche), IP, MAC, Modell, Firmware, Raum, Container, Befehls-Sets, Notiz und Verlauf.'));
+        doc.body.appendChild(m); doc.addEventListener('pointerdown', away, true); doc.addEventListener('keydown', esc, true);
+        const b = m.querySelector('button:not([disabled])'); if (b) b.focus();
+    }
+
+    // ======================================================================
     // Inventar: Export, Import, Leeren
     // ======================================================================
     function exportInv() {
@@ -1265,7 +1682,12 @@
             if (!HELP.rel && Array.isArray(Hh.releases)) {
                 HELP.rel = true;
                 if (!Hh.releases.some(r => r.id === '2026.12.27.4')) Hh.releases.unshift({ id: '2026.12.27.4', title: 'Smart-Geräte einsammeln', date: '27.12.2026', items: [['new', 'Editor', '**Shelly-Geräte suchen**: Netzwerk-Suche über den Shelly-Helfer, Inventar mit Abgleich bei jeder Suche, Verwaltungsfenster mit Filter, Suche, Notizen und Ersatz-Hinweisen.']] });
-                if (!Hh.releases.some(r => r.id === '2026.12.28.5')) Hh.releases.unshift({ id: '2026.12.28.5', title: 'Smart-Geräte 3.0', date: '28.12.2026', items: [
+                if (!Hh.releases.some(r => r.id === '2026.12.28.6')) Hh.releases.unshift({ id: '2026.12.28.6', title: 'Smart-Geräte 3.1', date: '28.12.2026', items: [
+                    ['new', 'Editor', '**Alle Geräte live**, solange das Fenster „Smart-Geräte“ offen ist – für eine echte Übersicht (abschaltbar unter ⚙ Einstellungen).'],
+                    ['new', 'Editor', '**Suche über alle Angaben**: Name, IP, MAC, Generation („Gen2“), Modell, Firmware, Kanäle, Zustand („an“, „offen“), Raum, Notiz, Verlauf.'],
+                    ['new', 'Editor', '**Neue Filter**: Zustand (Eingeschaltet, Ausgeschaltet, Offen, Geschlossen …), Verbindung, Generation, Ort (Etage › Raum), Immer live, Update verfügbar.'],
+                    ['new', 'Editor', '**📤 Export** als Excel: alle Informationen zu den Smart-Geräten in einer Tabelle (alle Geräte oder die aktuelle Auswahl).']] });
+        if (!Hh.releases.some(r => r.id === '2026.12.28.5')) Hh.releases.unshift({ id: '2026.12.28.5', title: 'Smart-Geräte 3.0', date: '28.12.2026', items: [
                     ['new', 'Editor', 'Fenster **ohne Abdunkeln**, am Kopf **verschiebbar** (Doppelklick: zurücksetzen), kräftiger Schatten; Position wird gemerkt.'],
                     ['new', 'Editor', 'Reiter **Übersicht · Befehle · Verwendet in · Verlauf**; „Erkannt als“ und Sets stehen jetzt in der Übersicht; Befehle mit Unter-Reitern und eigenen Karten.'],
                     ['new', 'Editor', '**Zustand jetzt** (live, ohne Zentrale), **Aktor/Sensor**-Filter, Zuordnung „Gerät an/aus“ oder „Verbraucher läuft (Leistung)“.'],
@@ -1290,12 +1712,12 @@
         try { integrateHelp(); } catch (e) { /* ignore */ }
     }
     global.addEventListener('storage', ev => { if (ev.key === LS_KEY || ev.key === null || (ev.key && ev.key.indexOf('project_') === 0)) emit(true); });
-    doc.addEventListener('kioskusers:change', () => emit(true));                        // An-/Abmeldung oder geänderte Rechte: Knöpfe sofort neu bewerten
+    doc.addEventListener('kioskusers:change', () => { applyOverview(); emit(true); });                        // An-/Abmeldung oder geänderte Rechte: Knöpfe sofort neu bewerten
     const deviceById = id => loadInv().devices[id] || null;
     global.SmartHomeShelly = {
         version: VERSION, config: config, inventory: loadInv, devices: () => devicesList(loadInv()), device: deviceById, displayNameById: id => { const d = deviceById(id); return d ? displayName(d) : ''; },
         updateDevice: (id, fn) => mutate(inv => { const d = inv.devices[id]; if (!d) return false; fn(d); }), addManual: addManual, merge: merge, scan: runScan, cancel: cancelScan,
-        open: openWindow, state: () => RUN, helper: H, replacementHints: replacementHints, displayName: displayName, counts: () => counts(loadInv()), openSetup: openSetup, openAddDevice: openAddDevice, updateBinding: updateBinding, removeDevice: id => mutate(inv => { if (!inv.devices[id]) return false; delete inv.devices[id]; }), deviceRoles: deviceRoles, functionText: functionText, on: fn => { if (typeof fn === 'function' && LISTEN.indexOf(fn) < 0) LISTEN.push(fn); }, off: fn => { const i = LISTEN.indexOf(fn); if (i >= 0) LISTEN.splice(i, 1); },
+        open: openWindow, state: () => RUN, helper: H, replacementHints: replacementHints, displayName: displayName, counts: () => counts(loadInv()), openSetup: openSetup, openAddDevice: openAddDevice, exportExcel: exportExcel, buildExport: buildExport, filter: { reset: resetFilters, labels: () => filterLabels(buildCtx()), count: () => applyFilter(buildCtx()).length, state: stateInfo }, applyOverview: applyOverview, updateBinding: updateBinding, removeDevice: id => mutate(inv => { if (!inv.devices[id]) return false; delete inv.devices[id]; }), deviceRoles: deviceRoles, functionText: functionText, on: fn => { if (typeof fn === 'function' && LISTEN.indexOf(fn) < 0) LISTEN.push(fn); }, off: fn => { const i = LISTEN.indexOf(fn); if (i >= 0) LISTEN.splice(i, 1); },
         execRequest: execRequest, helperInfo: helperInfo, scanPassword: () => OPTS.password,
         containers: containers, bindings: bindings, bind: bind, unbind: unbind, adoptReplacement: adoptReplacement,
         _kinds: KINDS, _ui: UI, _import: importFile
