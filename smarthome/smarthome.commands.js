@@ -22,7 +22,7 @@
     'use strict';
     if (global.SmartHomeCommands) return;
 
-    const VERSION = '1.0';
+    const VERSION = '1.1';
     const doc = global.document;
     const LS_KEY = 'smarthome.commands';
     const isObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
@@ -66,9 +66,9 @@
     // ======================================================================
     // Speicher (eigene Daten)
     // ======================================================================
-    const emptyUser = () => ({ v: 1, vendors: [], sets: [], ext: {}, rules: [], ruleOff: [], gvars: {} });
+    const emptyUser = () => ({ v: 1, vendors: [], sets: [], ext: {}, rules: [], ruleOff: [], gvars: {}, tested: {} });
     function loadUser() {
-        try { const o = JSON.parse(global.localStorage.getItem(LS_KEY) || 'null'); if (isObj(o)) { const u = Object.assign(emptyUser(), o); ['vendors', 'sets', 'rules', 'ruleOff'].forEach(k => { if (!Array.isArray(u[k])) u[k] = []; }); if (!isObj(u.ext)) u.ext = {}; if (!isObj(u.gvars)) u.gvars = {}; return u; } } catch (e) { /* leer */ }
+        try { const o = JSON.parse(global.localStorage.getItem(LS_KEY) || 'null'); if (isObj(o)) { const u = Object.assign(emptyUser(), o); ['vendors', 'sets', 'rules', 'ruleOff'].forEach(k => { if (!Array.isArray(u[k])) u[k] = []; }); if (!isObj(u.ext)) u.ext = {}; if (!isObj(u.gvars)) u.gvars = {}; if (!isObj(u.tested)) u.tested = {}; return u; } } catch (e) { /* leer */ }
         return emptyUser();
     }
     function saveUser(u) {
@@ -208,12 +208,12 @@
         (set.vars || []).forEach(v => { vars[v.k] = varValue(set, v, d, sys); });
         paramVars(cmd, d, values || {}, vars);
         const miss = [], raw = cmd.raw || [], proto = cmd.proto || set.proto || 'http', empty = (cmd.params || []).filter(p => p.opt).map(p => p.k);
-        const out = { proto: proto, method: str(cmd.method || 'GET').toUpperCase(), missing: miss, headers: {}, ok: true, risk: cmd.risk || 'write' };
+        const out = { proto: proto, method: str(cmd.method || 'GET').toUpperCase(), missing: miss, headers: {}, ok: true, risk: cmd.risk || 'write', auth: set.auth || 'none', tls: set.tls || '' };
         if (proto === 'mqtt') {
             out.topic = fill(cmd.topic, vars, { mode: 'text', missing: miss, empty: empty });
             const pl = str(cmd.payload), json = /^\s*[\[{]/.test(pl);
             out.payload = fill(pl, vars, { mode: json ? 'json' : 'text', raw: raw, missing: miss, empty: empty });
-            out.broker = str(vars.broker); out.sub = !!cmd.sub;
+            out.broker = str(vars.broker); out.sub = !!cmd.sub; out.mqttUser = str(vars.mqttuser); out.mqttPass = str(vars.mqttpass); if (!out.broker && miss.indexOf('broker') < 0) miss.push('broker');
             out.line = (out.sub ? 'mosquitto_sub' : 'mosquitto_pub') + ' -h ' + (out.broker || '<BROKER>') + ' -t ' + shq(out.topic) + (out.sub ? ' -v' : ' -m ' + shq(out.payload));
             out.display = out.topic + (out.payload ? '  ←  ' + out.payload : '');
         } else {
@@ -367,6 +367,13 @@
             '.smc-m{font:600 10.5px Consolas,monospace;padding:2px 6px;border-radius:5px;background:rgba(120,160,255,.25);color:#cfdcff;flex:none;margin-top:2px}.smc-m.POST,.smc-m.PUT,.smc-m.DELETE,.smc-m.PATCH{background:rgba(255,184,108,.25);color:#ffd9a3}.smc-m.MQTT{background:rgba(190,120,255,.25);color:#e6ccff}',
             '.smc-act{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}',
             '.smc-empty{padding:26px 12px;text-align:center;opacity:.75}',
+            '.smc-bslot{display:inline-flex}',
+            '.smc-btn.run{border-color:rgba(46,204,113,.55);background:rgba(46,204,113,.16);font-weight:600}.smc-btn.run:hover{background:rgba(46,204,113,.32)}.smc-btn.run:disabled{opacity:.45}',
+            '.smc-run{margin-top:4px}',
+            '.smc-conf{margin:6px 0;padding:9px 11px;border-radius:10px;border:1px solid rgba(255,184,108,.5);background:rgba(255,184,108,.1)}.smc-conf.dan{border-color:rgba(255,90,90,.65);background:rgba(255,60,60,.12)}',
+            '.smc-resbox{margin:6px 0 2px;padding:8px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.4)}',
+            '.smc-rbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.smc-rhead{font-weight:600;font-size:13px;overflow-wrap:anywhere}.smc-rhead.ok{color:#8ff0b0}.smc-rhead.warn{color:#ffd9a3}.smc-rhead.dan{color:#ffb3b3}',
+            '.smc-rpre,.smc-rmsg pre{margin:6px 0 2px;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.5);font:12px/1.45 Consolas,"Courier New",monospace;max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#e9dede}',
             /* Bibliothek */
             '.smc-lib{width:1320px;height:min(92vh,880px)}',
             '.smc-body{flex:1;min-height:0;display:flex}',
@@ -418,8 +425,129 @@
     // ======================================================================
     // Befehlsblock (im Gerätedetail)
     // ======================================================================
+
+    // ======================================================================
+    // Ausführen über den Shelly-Helfer (ab Version 1.1): ▶ Ausführen je Befehl
+    // ======================================================================
+    const config = { devicePort: null, mqttPort: null };                                  // nur für automatische Tests
+    const PW = Object.create(null);                                                       // Geräte-Passwörter (Digest/Basic): nur Arbeitsspeicher
+    const canExec = () => { const U = global.KioskUsers; return !U || typeof U.can !== 'function' || U.can('smarthome', 'exec'); };
+    function devPassword(dev) { if (!dev) return ''; if (PW[dev.id]) return PW[dev.id]; try { return (SH() && SH().scanPassword && SH().scanPassword()) || ''; } catch (e) { return ''; } }
+    function buildExec(set, cmd, dev, values, confirm) {
+        const r = resolveCmd(set, cmd, dev, values); if (!r.ok) return null;
+        let req;
+        if (r.proto === 'mqtt') req = { proto: 'mqtt', mqtt: { broker: r.broker, topic: r.topic, payload: r.payload, action: r.sub ? 'subscribe' : 'publish', user: r.mqttUser, pass: r.mqttPass, waitMs: 4000 } };
+        else req = { proto: 'http', method: r.method, url: r.url, headers: r.headers, body: r.body || '', bodyType: r.bodyType || '', auth: r.auth, user: 'admin', password: (r.auth === 'digest' || r.auth === 'basic') ? devPassword(dev) : '', tlsInsecure: r.tls === 'insecure', timeoutMs: 8000 };
+        if (confirm) req.confirm = true;
+        if (req.mqtt && config.mqttPort) req.mqtt.devicePort = config.mqttPort; else if (config.devicePort) req.devicePort = config.devicePort;
+        return req;
+    }
+    // Test-Markierungen: ✓ nach erfolgreichem Ausführen (HTTP 2xx bzw. MQTT gesendet), ✗ bei "unbekannt/nicht unterstützt" (400/404/405/501)
+    const testedOf = (setId, cmdId) => (loadUser().tested || {})[setId + '/' + cmdId] || null;
+    function recordTested(setId, cmdId, dev, res) {
+        let state = null;
+        if (res && res.ok) { if (res.kind === 'mqtt') state = 'ok'; else if (res.status >= 200 && res.status < 300) state = 'ok'; else if ([400, 404, 405, 501].indexOf(res.status) >= 0) state = 'bad'; }
+        if (!state) return;
+        const rec = { at: new Date().toISOString(), model: str(dev && (dev.modelName || dev.model)), status: res.status || 0 };
+        const u = loadUser(); const k = setId + '/' + cmdId; const o = u.tested[k] = u.tested[k] || {}; o[state] = rec;
+        try { global.localStorage.setItem(LS_KEY, JSON.stringify(u)); } catch (e) { return; }
+        CACHE = null; if (LIB.win && LIB.win.ov.isConnected) emit();
+    }
+    const fmtWhen = iso => { const d = new Date(iso); return Number.isFinite(d.getTime()) ? d.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–'; };
+    function stateBadge(setId, cmd) {
+        const t = testedOf(setId, cmd.id);
+        if (t && t.ok) return h('span', { class: 'smc-badge ok', title: 'Erfolgreich ausgeführt am ' + fmtWhen(t.ok.at) + (t.ok.model ? ' an ' + t.ok.model : '') + (t.bad ? ' (bei ' + (t.bad.model || 'einem anderen Gerät') + ' kam ein Fehler ' + t.bad.status + ')' : ''), text: '✓ getestet' });
+        if (t && t.bad) return h('span', { class: 'smc-badge dan', title: 'Das Gerät (' + (t.bad.model || '?') + ') meldete am ' + fmtWhen(t.bad.at) + ' Fehler ' + t.bad.status + ': Befehl wird dort nicht unterstützt oder passt nicht zur Firmware.', text: '✗ Fehler ' + t.bad.status });
+        if (cmd.unv) return h('span', { class: 'smc-badge warn', title: 'In der Hersteller-Dokumentation nicht nachgelesen – mit ▶ Ausführen einmal ausprobieren.', text: '◔ ungeprüft' });
+        return null;
+    }
+    function resultView(rec, onClose) {
+        const r = rec.res || {}, box = h('div', { class: 'smc-resbox' });
+        let cls = 'ok', head;
+        if (!r.ok) { cls = 'dan'; head = '✗ ' + (r.message || 'Fehler'); }
+        else if (r.kind === 'mqtt') head = r.action === 'publish' ? '✓ MQTT-Nachricht gesendet' : '✓ Abonniert' + ((r.messages || []).length ? ' – ' + r.messages.length + ' Nachricht(en)' : ' – keine Nachricht');
+        else if (r.status >= 200 && r.status < 300) head = '✓ ' + r.status + ' ' + (r.statusText || 'OK');
+        else if (r.status === 401 || (r.status >= 300 && r.status < 500)) { cls = 'warn'; head = '⚠ ' + r.status + ' ' + (r.statusText || ''); }
+        else { cls = 'dan'; head = '✗ ' + r.status + ' ' + (r.statusText || ''); }
+        const bar = h('div', { class: 'smc-rbar' }, h('span', { class: 'smc-rhead ' + cls, text: head.trim() }), r.ms !== undefined ? h('span', { class: 'smc-note', style: 'margin:0', text: r.ms + ' ms' }) : null, h('span', { style: 'flex:1' }), h('span', { class: 'smc-note', style: 'margin:0', text: fmtWhen(rec.at) }));
+        box.appendChild(bar);
+        if (r.hint) box.appendChild(h('div', { class: 'smc-note', text: 'ℹ ' + r.hint }));
+        let copy = '';
+        if (r.ok && r.kind === 'mqtt' && r.action === 'subscribe') {
+            (r.messages || []).forEach(m => { box.appendChild(h('div', { class: 'smc-rmsg' }, h('b', { text: m.topic + (m.retained ? '  (gespeichert)' : '') }), h('pre', { text: (() => { try { return JSON.stringify(JSON.parse(m.payload), null, 2); } catch (e) { return m.payload; } })() }))); copy += m.topic + '\n' + m.payload + '\n'; });
+            if (r.note) box.appendChild(h('div', { class: 'smc-note', text: r.note }));
+        } else if (r.ok && r.kind === 'http') {
+            let txt = '';
+            if (r.json !== undefined) txt = JSON.stringify(r.json, null, 2); else txt = str(r.body);
+            copy = txt; const shown = txt.length > 6000 ? txt.slice(0, 6000) + '\n… (gekürzt, ' + txt.length + ' Zeichen; „Kopieren“ übernimmt alles)' : txt;
+            if (txt) box.appendChild(h('pre', { class: 'smc-rpre', text: shown })); else box.appendChild(h('div', { class: 'smc-note', text: 'Leere Antwort.' }));
+            if (r.truncated) box.appendChild(h('div', { class: 'smc-note', text: 'Die Antwort war sehr lang und wurde gekürzt.' }));
+        }
+        const acts = h('div', { class: 'smc-act', style: 'margin-top:4px' });
+        if (copy) acts.append(h('button', { class: 'smc-btn sm', type: 'button', text: '📋 Antwort kopieren', onclick: () => copyText(copy) }));
+        acts.append(h('button', { class: 'smc-btn sm', type: 'button', text: '✕ Schließen', onclick: onClose }));
+        box.appendChild(acts); return box;
+    }
+    /** Knopf ▶ Ausführen samt Bestätigung und Ergebnisfeld. o: { set(), cmd(), dev(), vals(), key, st, record(bool), onAfter() } */
+    function makeRunner(o) {
+        const btn = h('button', { class: 'smc-btn sm run', type: 'button' }), box = h('div', { class: 'smc-run' }), pane = h('div'), conf = h('div');
+        box.append(conf, pane);
+        let running = false;
+        const block = () => btn.closest('.smc-block');
+        const busy = v => { const b = block(); if (b) b.__busy = v; };
+        function reason() {
+            const d = o.dev(); if (!canExec()) return 'Dafür fehlt das Recht „Befehle an Geräte senden“ (Benutzerverwaltung).';
+            if (!d || d.id === '__sample') return 'Wähle ein echtes Gerät aus dem Inventar.';
+            const r = resolveCmd(o.set(), o.cmd(), d, o.vals()); if (!r.ok) return 'Es fehlen Angaben: ' + r.missing.join(', ') + '.'; return '';
+        }
+        function refresh() { const why = reason(); btn.disabled = running || !!why; btn.textContent = running ? '⏳ läuft …' : '▶ Ausführen'; btn.title = why || 'Sendet diesen Befehl jetzt an das Gerät und zeigt die Antwort an.'; }
+        function render() { pane.replaceChildren(); const rec = o.st.res[o.key]; if (rec) pane.appendChild(resultView(rec, () => { delete o.st.res[o.key]; render(); })); }
+        function ask(danger) {
+            conf.replaceChildren(); const cmd = o.cmd(), r = resolveCmd(o.set(), cmd, o.dev(), o.vals());
+            const go = h('button', { class: 'smc-btn sm pri', type: 'button', text: danger ? 'Trotzdem senden' : 'Jetzt senden' }), no = h('button', { class: 'smc-btn sm', type: 'button', text: 'Abbrechen', onclick: () => conf.replaceChildren() });
+            const c = h('div', { class: 'smc-conf' + (danger ? ' dan' : '') }, h('b', { text: danger ? '⚠ Vorsicht: Dieser Befehl kann Einstellungen zurücksetzen oder etwas löschen.' : 'Dieser Befehl ändert etwas am Gerät.' }),
+                h('div', { class: 'smc-note', text: 'Wird gesendet an ' + (r.proto === 'mqtt' ? 'den MQTT-Broker ' + r.broker + ': ' + r.topic : (r.host || '') + ': ' + r.method + ' ' + r.path) }), cmd.note ? h('div', { class: 'smc-note', text: 'ℹ ' + cmd.note }) : null);
+            if (danger) { const typed = h('input', { class: 'smc-in', placeholder: 'Zur Bestätigung „JA“ eingeben', style: 'max-width:230px', 'aria-label': 'Bestätigung' }); go.disabled = true; typed.addEventListener('input', () => { go.disabled = typed.value.trim().toUpperCase() !== 'JA'; }); typed.addEventListener('keydown', e => { if (e.key === 'Enter' && !go.disabled) go.click(); }); c.append(typed); setTimeout(() => typed.focus(), 30); }
+            go.addEventListener('click', () => { conf.replaceChildren(); run(danger); });
+            c.append(h('div', { class: 'smc-act', style: 'margin-top:6px' }, go, no)); conf.append(c);
+        }
+        async function run(confirm) {
+            const d = o.dev(), cmd = o.cmd(), set = o.set(); running = true; refresh(); busy(true);
+            const req = buildExec(set, cmd, d, o.vals(), confirm); let res;
+            if (!req) res = { ok: false, error: 'missing', message: 'Es fehlen Angaben für diesen Befehl.' };
+            else if (SH() && SH().execRequest) res = await SH().execRequest(req); else res = { ok: false, error: 'no-module', message: 'Die Geräteverwaltung (smarthome.shelly.js) ist nicht geladen.' };
+            running = false;
+            if (res && res.error === 'confirm-required' && !confirm) { busy(false); refresh(); return ask(true); }          // der Helfer hält den Befehl für gefährlich
+            o.st.res[o.key] = { at: new Date().toISOString(), res: res, name: cmd.name };
+            if (o.record !== false) recordTested(set.id, cmd.id, d, res);
+            busy(false); render(); refresh(); if (o.onAfter) o.onAfter(res);
+        }
+        btn.addEventListener('click', () => { const risk = o.cmd().risk; if (risk === 'read') return run(false); ask(risk === 'danger'); });
+        refresh(); render();
+        return { btn: btn, box: box, refresh: refresh, render: render, run: run };
+    }
+    async function testAllReads(set, dev, st, btn) {
+        const list = set.cmds.filter(c => c.risk === 'read' && (c.proto || set.proto || 'http') !== 'mqtt');
+        if (!list.length) { toast('In diesem Set gibt es keine Lese-Befehle zum Testen.'); return; }
+        if (!canExec()) { toast('Dafür fehlt das Recht „Befehle an Geräte senden“.'); return; }
+        const block = btn.closest('.smc-block'); if (block) block.__busy = true; btn.disabled = true;
+        let ok = 0, bad = 0, skip = 0, i = 0, stopMsg = '';
+        for (const c of list) {
+            i++; btn.textContent = '⏳ ' + i + '/' + list.length + ' …';
+            const key = set.id + '/' + c.id, vals = st.vals[key] || {};
+            const req = buildExec(set, c, dev, vals, false); if (!req) { skip++; continue; }
+            const res = await SH().execRequest(req);
+            if (res && ['helper-missing', 'helper-old', 'helper-lost', 'disabled', 'busy'].indexOf(res.error) >= 0 && !res.status) { if (res.error !== 'busy') { stopMsg = res.message; break; } }
+            st.res[key] = { at: new Date().toISOString(), res: res, name: c.name }; recordTested(set.id, c.id, dev, res);
+            if (res.ok && res.status >= 200 && res.status < 300) ok++; else bad++;
+            if (!res.ok && res.error === 'network' && /Keine Antwort|abgelehnt|nicht erreichbar/.test(res.message || '') && i >= 2 && ok === 0) { stopMsg = 'Das Gerät antwortet nicht: ' + res.message; break; }
+        }
+        if (block) { block.__busy = false; buildBlock(block, block.getAttribute('data-dev')); }
+        toast(stopMsg ? 'Abgebrochen: ' + stopMsg : 'Test fertig: ' + ok + ' erfolgreich, ' + bad + ' mit Fehler/Hinweis' + (skip ? ', ' + skip + ' übersprungen (Angaben fehlen)' : '') + '.');
+    }
+
     const BLOCKS = new Set(), BST = Object.create(null);
-    const bstOf = id => BST[id] || (BST[id] = { open: {}, vals: {}, q: '', why: false, init: false });
+    const bstOf = id => BST[id] || (BST[id] = { open: {}, vals: {}, q: '', why: false, init: false, res: {} });
     function renderBlock(deviceId) {
         injectStyles();
         const el = h('div', { class: 'smc-block', 'data-dev': deviceId });
@@ -464,16 +592,18 @@
     function cmdRow(set, cmd, dev, st, refreshers) {
         const key = set.id + '/' + cmd.id, vals = st.vals[key] || (st.vals[key] = {});
         const row = h('div', { class: 'smc-cmd', 'data-cmd': cmd.id });
+        const slot = h('span', { class: 'smc-bslot' }), fillSlot = () => { slot.replaceChildren(); const b = stateBadge(set.id, cmd); if (b) slot.appendChild(b); };
         const top = h('div', { class: 'smc-ctop' }, h('span', { class: 'smc-dot ' + cmd.risk, title: (RISK[cmd.risk] || RISK.write).label }), h('b', { text: cmd.name }),
-            cmd.unv ? h('span', { class: 'smc-badge warn', title: 'In der Hersteller-Dokumentation nicht nachgelesen – bitte einmal ausprobieren.', text: '◔ ungeprüft' }) : null,
+            slot,
             cmd.risk === 'danger' ? h('span', { class: 'smc-badge dan', text: 'Vorsicht' }) : null, cmd._user ? h('span', { class: 'smc-badge blue', text: 'eigen' }) : (cmd._edited ? h('span', { class: 'smc-badge blue', text: 'angepasst' }) : null));
         const ctrls = h('div', { class: 'smc-ctrls' }), prev = h('div', { class: 'smc-prev' }), act = h('div', { class: 'smc-act' });
-        let last = null;
+        fillSlot(); let last = null, runner = null;
         const upd = () => {
             last = resolveCmd(set, cmd, dev, vals); prev.replaceChildren();
             prev.appendChild(h('span', { class: 'smc-m ' + (last.proto === 'mqtt' ? 'MQTT' : last.method), text: last.proto === 'mqtt' ? (last.sub ? 'SUB' : 'MQTT') : last.method }));
             prev.appendChild(h('code', { class: last.ok ? '' : 'miss', text: last.proto === 'mqtt' ? last.display : (last.url + (last.body ? '\n' + last.body : '')), title: last.ok ? '' : 'Es fehlen Angaben: ' + last.missing.join(', ') }));
             if (openBtn) openBtn.disabled = !canOpen();
+            if (runner) runner.refresh();
         };
         const canOpen = () => last && last.proto !== 'mqtt' && last.method === 'GET' && last.risk !== 'danger' && last.ok;
         (cmd.params || []).forEach(p => ctrls.appendChild(paramControl(p, dev, vals, upd)));
@@ -483,14 +613,15 @@
             if (last.risk === 'write' && !global.confirm('„' + cmd.name + '“ ändert etwas am Gerät.\n\nJetzt in einem neuen Tab ausführen?\n\n' + last.url)) return;
             global.open(last.url, '_blank', 'noopener,noreferrer');
         } });
-        act.append(cp); if (openBtn) act.append(openBtn);
+        runner = makeRunner({ set: () => set, cmd: () => cmd, dev: () => dev, vals: () => vals, key: key, st: st, onAfter: fillSlot });
+        act.append(runner.btn, cp); if (openBtn) act.append(openBtn);
         if (cmd.note) act.append(h('span', { class: 'smc-note', style: 'margin:0 0 0 4px;align-self:center', text: 'ℹ ' + cmd.note }));
-        row.append(top, ctrls, prev, act); refreshers.push(upd); upd(); return row;
+        row.append(top, ctrls, prev, act, runner.box); refreshers.push(upd); upd(); return row;
     }
     function setCard(entry, dev, st) {
         const set = entry.set, open = st.open[set.id] !== undefined ? st.open[set.id] : false;
         const card = h('div', { class: 'smc-card' + (open ? ' open' : ''), 'data-set': set.id });
-        const unv = set.cmds.filter(c => c.unv).length, ven = vendorById(set.vendor);
+        const unv = set.cmds.filter(c => c.unv && !(testedOf(set.id, c.id) || {}).ok).length, ven = vendorById(set.vendor);
         const head = h('div', { class: 'smc-ch', role: 'button', tabindex: '0' }, h('span', { text: ven.icon }), h('span', { class: 't', text: set.name }),
             h('span', { class: 'smc-badge ' + (entry.how === 'auto' ? 'ok' : 'warn'), text: entry.how === 'auto' ? 'automatisch' : 'manuell' }), h('span', { class: 'smc-badge', text: set.cmds.length + ' Befehle' }));
         const toggle = () => { st.open[set.id] = !card.classList.contains('open'); card.classList.toggle('open'); };
@@ -501,11 +632,20 @@
             set.auth && set.auth !== 'none' ? h('span', { class: 'smc-badge', text: 'Anmeldung: ' + ({ digest: 'Digest', basic: 'Basic', query: 'Parameter' }[set.auth] || set.auth) }) : null,
             unv ? h('span', { class: 'smc-badge warn', text: '◔ ' + unv + ' ungeprüft' }) : null, set.src ? h('a', { class: 'smc-lnk', href: set.src, target: '_blank', rel: 'noopener noreferrer', text: '📖 Dokumentation' }) : null);
         body.appendChild(meta);
+        if (set.auth === 'digest' || set.auth === 'basic') {                                 // Geräte-Passwort für ▶ Ausführen
+            const pw = h('input', { class: 'smc-in', type: 'password', autocomplete: 'off', placeholder: 'nur nötig, wenn am Gerät ein Passwort gesetzt ist', value: PW[dev.id] || '', 'aria-label': 'Passwort des Geräts' });
+            pw.addEventListener('input', () => { PW[dev.id] = pw.value; refreshers.forEach(f => f()); });
+            body.appendChild(h('div', { class: 'smc-vars' }, h('div', null, h('label', { text: 'Passwort des Geräts 🔒 (Benutzer „admin“)' }), pw)));
+        }
+        if (set.cmds.some(c => c.risk === 'read') && (set.proto || 'http') !== 'mqtt') {
+            const tb = h('button', { class: 'smc-btn sm', type: 'button', text: '▶ Alle Lese-Befehle testen', title: 'Sendet nur Befehle, die nichts verändern (Status, Info …), nacheinander an dieses Gerät und merkt sich, welche funktionieren.', disabled: !canExec() || !dev || dev.id === '__sample', onclick: () => testAllReads(set, dev, st, tb) });
+            body.appendChild(h('div', { class: 'smc-act', style: 'margin:4px 0 6px' }, tb, h('span', { class: 'smc-note', style: 'margin:0;align-self:center', text: 'Ändert nichts am Gerät.' })));
+        }
         if ((set.vars || []).length) {
             const vb = h('div', { class: 'smc-vars' });
             set.vars.forEach(v => {
                 const inp = h('input', { class: 'smc-in', type: v.secret ? 'password' : 'text', autocomplete: 'off', placeholder: v.secret ? 'wird nicht gespeichert' : str(v.hint), value: v.secret ? (SECRETS[vkey(set, v)] || '') : varValue(set, v, dev, sysVars(dev)), 'aria-label': v.label });
-                inp.addEventListener('input', () => { const val = inp.value; if (v.secret) SECRETS[vkey(set, v)] = val; else { clearTimeout(inp.__t); inp.__t = setTimeout(() => { el().__busy = true; setVarValue(dev.id, set, v, val); setTimeout(() => { el().__busy = false; }, 200); }, 350); if (v.global) { /* sofort lesbar */ } } refreshers.forEach(f => f()); });
+                inp.addEventListener('input', () => { const val = inp.value; if (v.secret) SECRETS[vkey(set, v)] = val; else { clearTimeout(inp.__t); inp.__t = setTimeout(() => { el().__busy = true; setVarValue(dev.id, set, v, val); refreshers.forEach(f => f()); setTimeout(() => { el().__busy = false; }, 200); }, 350); if (v.global) { /* sofort lesbar */ } } refreshers.forEach(f => f()); });
                 vb.appendChild(h('div', null, h('label', { text: v.label + (v.secret ? ' 🔒' : '') + (v.global ? ' (für alle Geräte)' : '') }), inp));
             });
             body.appendChild(vb);
@@ -577,7 +717,7 @@
     // ======================================================================
     // Bibliothek – Fenster
     // ======================================================================
-    const LIB = { win: null, vendor: null, tab: 'sets', sel: null, mode: 'view', draft: null, q: '', sample: null };
+    const LIB = { win: null, vendor: null, tab: 'sets', sel: null, mode: 'view', draft: null, q: '', sample: null, run: { res: {} } };
     function openLibrary(o) {
         o = o || {};
         injectStyles();
@@ -620,6 +760,7 @@
             if (isObj(j.ext)) Object.keys(j.ext).forEach(k => { u.ext[k] = j.ext[k]; rep.ext++; });
             if (Array.isArray(j.ruleOff)) j.ruleOff.forEach(x => { if (u.ruleOff.indexOf(x) < 0) u.ruleOff.push(x); });
             if (isObj(j.gvars)) Object.assign(u.gvars, j.gvars);
+            if (isObj(j.tested)) Object.keys(j.tested).forEach(k => { const a = u.tested[k] || {}, b = j.tested[k] || {}; u.tested[k] = Object.assign({}, a, b); });
         });
         rep.text = rep.vendors + ' Hersteller, ' + rep.sets + ' Sets, ' + rep.rules + ' Regeln, ' + rep.ext + ' Anpassungen'; return rep;
     }
@@ -730,7 +871,7 @@
         const sd = sampleDevice(); const groups = {}; set.cmds.forEach(c => { (groups[c.cat] = groups[c.cat] || []).push(c); });
         CATS.forEach(([k, label]) => { if (!groups[k]) return; right.appendChild(h('div', { class: 'smc-cat', text: label }));
             groups[k].forEach(c => { const r = resolveCmd(set, c, sd, {});
-                right.appendChild(h('div', { class: 'smc-row' }, h('div', null, h('div', { class: 'n' }, h('span', { class: 'smc-dot ' + c.risk }), h('b', { text: c.name }), c.unv ? h('span', { class: 'smc-badge warn', text: '◔ ungeprüft', title: 'Nicht in der Hersteller-Doku nachgelesen' }) : null, c._user ? h('span', { class: 'smc-badge blue', text: 'eigen' }) : (c._edited ? h('span', { class: 'smc-badge blue', text: 'angepasst' }) : null)),
+                right.appendChild(h('div', { class: 'smc-row' }, h('div', null, h('div', { class: 'n' }, h('span', { class: 'smc-dot ' + c.risk }), h('b', { text: c.name }), stateBadge(set.id, c), c._user ? h('span', { class: 'smc-badge blue', text: 'eigen' }) : (c._edited ? h('span', { class: 'smc-badge blue', text: 'angepasst' }) : null)),
                     h('code', { text: (r.proto === 'mqtt' ? 'MQTT ' : r.method + ' ') + (r.proto === 'mqtt' ? r.topic : (r.path)) + (r.body ? '   ' + r.body : '') })),
                     h('div', { class: 'smc-act', style: 'margin:0' }, h('button', { class: 'smc-btn sm', type: 'button', text: '📋', title: 'Kopieren', onclick: ev => copyMenu(ev.currentTarget, r) }), manage ? h('button', { class: 'smc-btn sm', type: 'button', text: '✏️', title: 'Bearbeiten', onclick: () => { LIB.mode = 'editCmd'; LIB.draft = { set: set.id, cmd: clone(c), _edit: true }; renderLib(); } }) : null, manage ? h('button', { class: 'smc-btn sm dan', type: 'button', text: '🗑', title: 'Entfernen', onclick: () => deleteCmd(set, c) }) : null)));
             }); });
@@ -786,7 +927,7 @@
         const D = LIB.draft, set = setById(D.set); if (!set) { LIB.mode = 'view'; return renderRight(); }
         const c = D.cmd; c.params = c.params || [];
         const proto = () => c.proto || set.proto || 'http';
-        const prev = h('div'), form = h('div');
+        const prev = h('div'), form = h('div'); let runner = null;
         const nm = h('input', { class: 'smc-in', value: c.name, placeholder: 'z. B. Einschalten' }), cat = h('select', { class: 'smc-in' }), rk = h('select', { class: 'smc-in' }), me = h('select', { class: 'smc-in' });
         CATS.forEach(x => cat.appendChild(h('option', { value: x[0], text: x[1] }))); cat.value = c.cat || 'steuern';
         Object.keys(RISK).forEach(k => rk.appendChild(h('option', { value: k, text: RISK[k].label }))); rk.value = c.risk || 'write';
@@ -830,7 +971,7 @@
                 r ? h('div', { class: 'smc-prev', style: 'margin-top:6px' }, h('span', { class: 'smc-m ' + (r.proto === 'mqtt' ? 'MQTT' : r.method), text: r.proto === 'mqtt' ? 'MQTT' : r.method }), h('code', { text: r.proto === 'mqtt' ? r.display : r.url + (r.body ? '\n' + r.body : '') })) : null,
                 lint.errors.length || lint.warnings.length ? h('ul', null, ...lint.errors.map(e => h('li', { style: 'color:#ffb3b3', text: e })), ...lint.warnings.map(e => h('li', { style: 'color:#ffd9a3', text: e }))) : null));
             const bw = form.querySelector('#smc-bodywrap'); if (bw) bw.style.display = (proto() !== 'mqtt' && ['POST', 'PUT', 'PATCH', 'DELETE'].indexOf(me.value) >= 0) ? '' : 'none';
-            saveBtn.disabled = bad;
+            saveBtn.disabled = bad; if (runner) runner.refresh();
         }
         [nm, cat, rk, me, nt, pathIn, topic, payload, bt, body].forEach(el => { el.addEventListener('input', sync); el.addEventListener('change', sync); });
         const saveBtn = h('button', { class: 'smc-btn pri', type: 'button', text: 'Speichern', onclick: () => {
@@ -843,13 +984,19 @@
                 else { e.edit = e.edit || {}; e.edit[c.id] = cc; }
             });
             LIB.mode = 'view'; LIB.draft = null; toast('Befehl gespeichert.'); } });
+        const devSel = h('select', { class: 'smc-in', style: 'max-width:340px', 'aria-label': 'Testgerät' }); devSel.appendChild(h('option', { value: '', text: '— Gerät wählen, um zu testen —' }));
+        devices().filter(d => !d.hidden).sort((a, b) => (vendorOf(a) === set.vendor ? -1 : 0) - (vendorOf(b) === set.vendor ? -1 : 0) || displayName(a).localeCompare(displayName(b), 'de')).slice(0, 150).forEach(d => { const o = h('option', { value: d.id, text: displayName(d) + ' – ' + (d.ip || '?') + ' (' + vendorById(vendorOf(d)).name + ')' }); if (LIB.sample === d.id) o.selected = true; devSel.appendChild(o); });
+        devSel.addEventListener('change', () => { LIB.sample = devSel.value || null; sync(); });
+        runner = makeRunner({ set: () => set, cmd: () => c, dev: () => sampleDevice(), vals: () => ({}), key: 'draft', st: LIB.run, record: false });
+        const testBox = h('div', { class: 'smc-pvbox', style: 'border-color:rgba(255,255,255,.18);background:rgba(255,255,255,.04)' }, h('b', { text: 'Testen, bevor du speicherst' }), h('div', { class: 'smc-note', text: 'Sendet diesen (noch nicht gespeicherten) Befehl mit den Standardwerten an ein echtes Gerät und zeigt die Antwort.' }),
+            h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px' }, devSel, runner.btn), runner.box);
         const isMqtt = proto() === 'mqtt';
         const httpBox = h('div', { style: isMqtt ? 'display:none' : '' }, h('div', { class: 'smc-g3', style: 'grid-template-columns:120px 1fr' }, field('Methode', me), h('div', { class: 'smc-f' }, h('label', { text: 'Adresse ab IP-Adresse' }), h('div', { style: 'display:flex' }, baseLab, h('div', { style: 'flex:1' }, (() => { pathIn.style.borderRadius = '0 8px 8px 0'; return pathIn; })())), h('div', { class: 'hint', text: 'Beginnt mit /. Alles vor dem Schrägstrich (Schema, IP, Port) kommt aus dem Set.' }))), h('div', { id: 'smc-bodywrap' }, h('div', { class: 'smc-g2', style: 'grid-template-columns:1fr 220px' }, field('Body', body), field('Format', bt))));
         const mqttBox = h('div', { style: isMqtt ? '' : 'display:none' }, field('Thema (Topic)', topic), field('Nachricht (Payload)', payload));
         form.append(httpBox, mqttBox);
         right.append(h('h3', { text: D._new ? 'Neuer Befehl' : 'Befehl bearbeiten' }), h('div', { class: 'smc-note', text: 'Set: ' + set.name + (set.builtIn ? ' (mitgeliefert – deine Änderung wird als Anpassung gespeichert)' : '') }),
             field('Name', nm), h('div', { class: 'smc-g3' }, field('Kategorie', cat), field('Art', rk, 'Lesen = verändert nichts. Vorsicht = nur kopierbar.'), field('Hinweis', nt)), form, phs,
-            h('div', { class: 'smc-sec', text: 'Parameter (werden als Eingabefelder angeboten)' }), pbox, h('button', { class: 'smc-btn sm', type: 'button', text: '＋ Parameter', onclick: () => { c.params.push({ k: '', label: '', type: 'text', def: '' }); drawParams(); } }), prev,
+            h('div', { class: 'smc-sec', text: 'Parameter (werden als Eingabefelder angeboten)' }), pbox, h('button', { class: 'smc-btn sm', type: 'button', text: '＋ Parameter', onclick: () => { c.params.push({ k: '', label: '', type: 'text', def: '' }); drawParams(); } }), testBox, prev,
             h('div', { class: 'smc-act', style: 'margin-top:12px' }, saveBtn, h('button', { class: 'smc-btn', type: 'button', text: 'Abbrechen', onclick: () => { LIB.mode = 'view'; LIB.draft = null; renderLib(); } })));
         drawParams(); drawPh(); sync();
     }
@@ -917,22 +1064,23 @@
     const HELP_CH = { id: 'e-commands', app: 'editor', icon: '📚', title: 'Befehlsbibliothek und Geräte-Befehle', kw: 'befehle bibliothek set regel hersteller shelly tasmota hue wled mqtt curl url parameter erkennung zuordnung',
         blocks: [
             { p: 'Zu jedem Gerät im Inventar zeigt der Bereich **⌘ Befehle** die passenden Steuer-, Status- und Konfigurationsbefehle des Herstellers. Welche Befehle zu welchem Gerät gehören, erkennen **Regeln** automatisch aus den gescannten Merkmalen (Hersteller, Generation, Modell, Kanäle).' },
-            { h: 'Benutzen' }, { ol: ['Im Verwaltungsfenster ein Gerät antippen → Reiter **Befehle**.', 'Parameter einstellen (Kanal, Helligkeit, Farbe …). Die **Adresse** darunter ändert sich live.', '**📋 Kopieren** liefert die URL, einen curl-Befehl oder PowerShell. **↗ Im Browser öffnen** führt einfache GET-Befehle in einem neuen Tab aus („Vorsicht“-Befehle lassen sich nur kopieren).'] },
-            { ul: ['**Falsch erkannt?** „Warum?“ zeigt die Regeln. Mit **＋ Set wählen** und **×** passt du die Sets für dieses Gerät an, **↺** stellt die Automatik wieder her.', '**Geheimnisse** (Passwörter, Tokens) gibst du im Block ein. Sie werden nie gespeichert.', 'Das Modul sendet selbst nichts. Es bereitet die Befehle nur vor.'] },
+            { h: 'Benutzen' }, { ol: ['Im Verwaltungsfenster ein Gerät antippen → Reiter **Befehle**.', 'Parameter einstellen (Kanal, Helligkeit, Farbe …). Die **Adresse** darunter ändert sich live.', '**▶ Ausführen** sendet den Befehl über den **Shelly-Helfer** an das Gerät und zeigt die Antwort. Lesende Befehle laufen sofort, ändernde fragen vorher, „Vorsicht“-Befehle verlangen die Eingabe von **JA**. **📋 Kopieren** liefert URL, curl oder PowerShell.'] },
+            { ul: ['**Falsch erkannt?** „Warum?“ zeigt die Regeln. Mit **＋ Set wählen** und **×** passt du die Sets für dieses Gerät an, **↺** stellt die Automatik wieder her.', '**Geheimnisse** (Passwörter, Tokens) gibst du im Block ein. Sie werden nie gespeichert.', '**✓ getestet** erscheint, sobald ein Befehl erfolgreich lief (statt ◔ ungeprüft). **▶ Alle Lese-Befehle testen** probiert ein ganzes Set durch, ohne etwas zu verändern.', 'Gesendet wird nur im Heimnetz (und an die Shelly-Cloud). Jeder Befehl steht im Protokoll des Helfers (daten/befehle.log), ohne Passwörter. Das Senden braucht das Recht „Befehle an Geräte senden“ und lässt sich im Helfer abschalten.'] },
             { h: 'Erweitern (📚 Befehlsbibliothek)' }, { ul: ['Mitgelieferte Sets sind schreibgeschützt, aber du kannst **Befehle hinzufügen, ändern oder ausblenden** – oder ein Set **als eigenes Set kopieren**.', 'Ein Befehl beginnt „**ab IP-Adresse**“: z. B. /rpc/Switch.Set?id={ch}&on=true. Platzhalter: {ip} {mac} {devid} und deine Parameter. [? … ?] ist ein optionaler Block.', '**Regeln** ordnen Sets zu. Bei **Nicht zugeordnet** legst du mit einem Klick eine Regel für ein unbekanntes Gerät an.', 'Eigene Hersteller, Sets und Regeln stehen im Browser-Speicher und im JSON-Export. **⬇ Exportieren / ⬆ Importieren** tauscht die Bibliothek zwischen Geräten.'] },
             { warn: 'Mit ◔ markierte Befehle konnten nicht in der Hersteller-Dokumentation nachgelesen werden. Bitte einmal ausprobieren.' }] };
-    const HELP = { comp: false, chap: false, rel: false };
+    const HELP = { comp: false, chap: false, rel: false, rel2: false };
     function integrateHelp() {
         const Hh = global.SmartHomeHelp; if (!Hh) return false;
         try {
             if (!HELP.comp && typeof Hh.registerComponent === 'function') { HELP.comp = true; Hh.registerComponent({ id: 'commands', file: 'smarthome.commands.js', label: 'Befehle', role: 'Befehlsbibliothek, Regeln', expected: VERSION, applies: () => !!doc.getElementById('editor-sidebar'), detect: () => VERSION, serverEval: t => { const m = /const VERSION = '([^']+)'/.exec(t); return m ? m[1] : null; } }); }
             if (!HELP.chap && Array.isArray(Hh.chapters)) { HELP.chap = true; if (!Hh.chapters.some(c => c.id === HELP_CH.id)) { const i = Hh.chapters.findIndex(c => c.id === 'e-shelly'); Hh.chapters.splice(i >= 0 ? i + 1 : Hh.chapters.length, 0, HELP_CH); } }
+            if (!HELP.rel2 && Array.isArray(Hh.releases)) { HELP.rel2 = true; if (!Hh.releases.some(r => r.id === '2026.12.28.2')) Hh.releases.unshift({ id: '2026.12.28.2', title: 'Befehle ausführen und testen', date: '28.12.2026', items: [['new', 'Editor', '**▶ Ausführen** je Befehl: sendet über den Shelly-Helfer (Version 1.1) und zeigt die Antwort. Bestätigung bei ändernden Befehlen, „JA“ bei gefährlichen.'], ['new', 'Editor', '**✓ getestet / ✗ Fehler** statt ◔ ungeprüft; **Alle Lese-Befehle testen** je Set; eigene Befehle lassen sich vor dem Speichern testen.'], ['new', 'Allgemein', 'Neues Recht **Befehle an Geräte senden**; Protokoll im Helfer (daten/befehle.log).']] }); }
             if (!HELP.rel && Array.isArray(Hh.releases)) { HELP.rel = true; if (!Hh.releases.some(r => r.id === '2026.12.28')) Hh.releases.unshift({ id: '2026.12.28', title: 'Befehlsbibliothek', date: '28.12.2026', items: [['new', 'Editor', '**Befehlsbibliothek**: Hersteller → Sets → Befehle (Shelly Gen1/Gen2+/MQTT/Cloud, Tasmota, WLED, ESPHome, Hue, Home Assistant, Zigbee2MQTT, Sonoff, AVM) mit eigenen Ergänzungen.'], ['new', 'Editor', '**Regeln** ordnen Geräten automatisch die passenden Befehls-Sets zu; Zuordnung jederzeit änderbar und erklärt („Warum?“).'], ['new', 'Editor', '**Befehlsblock** im Gerätedetail: Parameter, Live-Adresse, Kopieren (URL, curl, PowerShell), Öffnen im Browser.']] }); }
         } catch (e) { /* ignore */ }
         return HELP.comp && HELP.chap && HELP.rel;
     }
     function relabelRight() {                                                           // Recht der Benutzerverwaltung (kiosk.users.js) passend benennen
-        try { const U = global.KioskUsers; const it = U && U.catalog && U.catalog.smarthome && U.catalog.smarthome.items.find(i => i.key === 'shelly'); if (it) { it.label = 'Smart-Geräte, Inventar und Befehle verwalten'; it.hint = 'Netzwerk-Suche, Inventar, Befehlsbibliothek und Regeln (im Editor)'; } } catch (e) { /* ignore */ }
+        try { const U = global.KioskUsers; const it = U && U.catalog && U.catalog.smarthome && U.catalog.smarthome.items.find(i => i.key === 'shelly'); if (it) { it.label = 'Smart-Geräte, Inventar und Befehle verwalten'; it.hint = 'Netzwerk-Suche, Inventar, Befehlsbibliothek und Regeln (im Editor)'; } const items = U && U.catalog && U.catalog.smarthome && U.catalog.smarthome.items; if (items && !items.some(i => i.key === 'exec')) items.push({ key: 'exec', type: 'bool', label: 'Befehle an Geräte senden', hint: '▶ Ausführen im Befehlsblock (über den Shelly-Helfer)', guest: false, user: false }); } catch (e) { /* ignore */ }
     }
 
     // ======================================================================
@@ -947,7 +1095,7 @@
         resolve: (setId, cmdId, dev, values) => { const s = setById(setId), c = s && s.cmds.find(x => x.id === cmdId); return s && c ? resolveCmd(s, c, dev || SAMPLE, values) : null; }, resolveCmd: resolveCmd,
         lint: (setId, cmdId) => { const s = setById(setId), c = s && s.cmds.find(x => x.id === cmdId); return s && c ? lintCmd(s, c) : null; }, lintCmd: lintCmd,
         fill: fill, template: { fill: fill, namesIn: namesIn }, renderBlock: renderBlock, openLibrary: openLibrary, addSet: addSetTo, removeSet: removeSetFrom, resetSets: resetSets,
-        user: { load: loadUser, save: saveUser, mutate: mutate, import: importData }, canEdit: canEdit, on: on, off: off, _notify: emit, devIdOf: devIdOf, sample: SAMPLE, secrets: SECRETS, _lib: lib, _reset: () => { CACHE = null; }
+        user: { load: loadUser, save: saveUser, mutate: mutate, import: importData }, canEdit: canEdit, on: on, off: off, _notify: emit, config: config, canExec: canExec, buildExec: buildExec, testedOf: testedOf, recordTested: recordTested, makeRunner: makeRunner, devIdOf: devIdOf, sample: SAMPLE, secrets: SECRETS, _lib: lib, _reset: () => { CACHE = null; }
     };
     boot();
     if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', boot);
