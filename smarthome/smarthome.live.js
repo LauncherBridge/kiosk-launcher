@@ -1,108 +1,152 @@
 /* ============================================================================
- * smarthome.live.js  –  Live-Zustand der Smart-Geräte direkt im Browser (Zusatzmodul, Version 1.1)
+ * smarthome.live.js  –  Live-Zustand der Smart-Geräte direkt im Browser (Zusatzmodul, Version 1.3)
  *
  * Einbindung: genau EINE Zeile in smarthome/index.html, NACH smarthome.view.js (und nach smarthome.shelly.js, falls vorhanden):
  *     <script src="smarthome.live.js"></script>
  *
  * Was es tut
- *   Jedes Tablet verbindet sich selbst per WebSocket (ws://<IP>/rpc) mit den Shelly-Geräten (Gen2 und neuer), die einem Container
- *   zugeordnet sind. Die Geräte melden jede Änderung sofort von selbst (NotifyStatus) – auch wenn jemand den Wandschalter benutzt.
- *   Der Zustand wird in window.SmartHomeLiveState geschrieben, den die SmartHome-Ansicht schon kennt: Lampe an/aus und Helligkeit,
- *   Rolladen-Position, Verbraucher läuft. Es gibt keine Zentrale: Jedes Tablet fragt die Geräte selbst.
+ *   Jedes Tablet bzw. jeder Laptop verbindet sich selbst per WebSocket (ws://<IP>/rpc) mit den Shelly-Geräten (Gen2 und neuer), die einem
+ *   Container zugeordnet sind. Die Geräte melden jede Änderung sofort von selbst (NotifyStatus). Der Zustand wird in window.SmartHomeLiveState
+ *   geschrieben, den die SmartHome-Ansicht kennt: Lampe an/aus und Helligkeit, Rolladen-Position, Verbraucher läuft. Es gibt keine Zentrale.
+ *
+ * NEU in 1.2 – Abgefragt wird nur, was tatsächlich angezeigt wird (so wenig Verbindungen und Netzlast wie möglich)
+ *   Ein Gerät wird nur dann live abgefragt, wenn ALLE drei Bedingungen gelten:
+ *     1. Die Seite ist sichtbar (Reiter im Vordergrund, Kiosk-Fenster offen, Bildschirm an). Sonst ruhen alle Verbindungen.
+ *     2. Ein Container des Geräts liegt im gezeigten Bereich der Ansicht:
+ *          Etagenansicht  → alle Räume der Etage           (Rechte vorausgesetzt, siehe 3.)
+ *          Raumansicht    → nur dieser Raum                (Einstellung scope:'floor' = ganze Etage, 'all' = alles Erlaubte)
+ *          Editor         → Etage bzw. Raum des Editors
+ *     3. Der Benutzer darf diesen Raum sehen (KioskUsers.access → roomOk). Ein Gast mit nur einem freigegebenen Raum fragt in der
+ *          Etagenansicht nur die Geräte dieses einen Raums ab; die übrigen Räume bleiben neutral/inaktiv (das übernimmt die Ansicht).
+ *   Ausnahme „Immer live halten“: Ein Gerät mit dem Kennzeichen alwaysLive (Inventar, Geräteverwaltung → Übersicht → Zustand jetzt) wird
+ *   unabhängig von Etage und Raum der Ansicht abgefragt – aber nur, solange die Seite sichtbar ist UND der Benutzer einen Container des
+ *   Geräts sehen darf. Die Berechtigung wird nie übersteuert.
+ *   Wechselt der Bereich, bleiben die bisherigen Verbindungen noch graceMs (30 s) offen (kein ständiges Auf- und Zumachen beim Blättern).
+ *   Verliert ein Benutzer ein Recht (Abmelden), werden die betroffenen Verbindungen sofort geschlossen und ihre Anzeigewerte entfernt.
  *
  * Woher die Zuordnung kommt (Daten des Editors, nichts Neues):
  *   Projekt  project_<ID>:  rooms[Raum].smartContainers[] = { id, linkedObjectId, deviceBindings: [{ deviceId, channel?, mode?, thresholdW? }] }
- *   Inventar smarthome.shelly: devices[deviceId] = { ip, gen, vendor, … }       (deviceId = MAC-Adresse)
+ *   Inventar smarthome.shelly: devices[deviceId] = { ip, gen, vendor, alwaysLive?, … }       (deviceId = MAC-Adresse)
  *   Der Zustand wird für das verknüpfte Element (linkedObjectId) gesetzt – und zusätzlich für den Container selbst.
  *   Binding-Felder (alle optional): channel = Kanal-Nummer (ab 0) · mode: "output" (Standard) oder "power" · thresholdW (Standard 5)
  *   mode "power": Ein Verbraucher (z. B. Fernseher an einer Steckdose) gilt als "an", wenn die Leistung über der Schwelle liegt; er gilt
- *   erst nach einer Verzögerung als "aus" (Standard 20 s), damit kurze Pausen nicht flackern. Ist das Relais aus, ist er sofort aus.
+ *   erst nach einer Verzögerung als "aus" (Standard 20 s). Ist das Relais aus, ist er sofort aus.
  *
- * Verbindungen sparen: Ein Shelly nimmt nur wenige gleichzeitige Verbindungen an. Standardmäßig verbindet sich ein Tablet deshalb nur mit
- * den Geräten der gerade angezeigten Etage (scope "floor"); nach einem Etagenwechsel werden die alten Verbindungen nach 30 s geschlossen.
- *   SmartHomeLive.config.scope = 'all'   → alle zugeordneten Geräte (gespeichert in localStorage "smarthome.live.cfg")
+ * NEU in 1.3 – Hinweise je Element für die Ansicht (SmartHomeLive.hint(elementId), Ereignis "smarthomelive:hints")
+ *   Für jede Lampe, Steckdose, jeden Rolladen usw., der über einen Container mit einem Shelly verbunden ist (sowie für den Container selbst), liefert das Modul:
+ *     status   'ok'          Live verbunden → on (an/aus), brightness, stateText ("An · 60 %", "Aus", "An · Verbraucher läuft (85 W)", "Rollladen 40 % offen")
+ *              'noaccess'    Inaktiv – der Benutzer darf den Raum nicht sehen (es werden keine Gerätedaten genannt)
+ *              'unreachable' Shelly nicht erreichbar (nach unreachableAfterMs, mit Zeitpunkt „seit hh:mm")
+ *              'updating'    Firmware-Update läuft bzw. das Gerät startet danach neu (aus den Meldungen ota_begin/ota_progress/ota_success des Geräts)
+ *              'auth' | 'unsupported' | 'idle' | 'connecting'   Passwort / Gen1 bzw. anderer Hersteller / gerade nicht abgefragt / verbindet
+ *   Ein Gast mit Freigabe für 2 von 3 Räumen einer Etage sieht für diese zwei Räume alle Hinweise; der dritte Raum erscheint nur als „noaccess".
+ *   Das Update-Kennzeichen ist nur „nach Möglichkeit": Es erscheint, wenn die Live-Verbindung das Update-Ereignis des Geräts empfängt. Begann das Update vor der
+ *   Verbindung oder lief der Neustart ohne vorherige Meldung, zeigt das Modul „nicht erreichbar".
  *
- * Nicht enthalten (Version 1.0): Geräte mit Passwort, Gen1-Geräte und andere Hersteller. Sie erscheinen in status() mit Grund.
+ * Nicht enthalten: Geräte mit Passwort, Gen1-Geräte und andere Hersteller. Sie erscheinen in status() mit Grund.
  *
- * Neu in 1.1: deviceState(id) liefert den aktuellen Zustand je Kanal (Aktor/Sensor, an/aus, Helligkeit, Position, Leistung, Temperatur …) für die Geräteverwaltung;
- * watch(id)/unwatch(id) verbinden ein Gerät nur solange es im Verwaltungsfenster offen ist (auch ohne Container-Zuordnung).
+ * Einstellungen (localStorage "smarthome.live.cfg", per SmartHomeLive.configure({...}) setzbar):
+ *   scope: 'view' (Standard) | 'floor' | 'all'  ·  pauseHidden: true  ·  graceMs: 30000  ·  syncMs, thresholdW, offDelayMs …
  *
- * API: SmartHomeLive.version · config · status() · deviceState(id) · watch(id) · unwatch(id) · on(fn) · off(fn) · refresh() · call(deviceId, methode, params) · stop() · start()
- *      Ereignis: document "smarthomelive:change"
+ * API: SmartHomeLive.version · config · configure(patch) · status() · deviceState(id) · hint(elementId) · hints() · watch(id) · unwatch(id) · isAlways(id) · setAlways(id, an)
+ *      on(fn) · off(fn) · refresh() · call(deviceId, methode, params) · stop() · start()        Ereignis: document "smarthomelive:change"
  * ========================================================================== */
 (function (global) {
     'use strict';
     if (global.SmartHomeLive) return;
 
-    const VERSION = '1.1';
+    const VERSION = '1.3';
     const doc = global.document;
     const CFG_KEY = 'smarthome.live.cfg', INV_KEY = 'smarthome.shelly';
-    const DEFAULTS = { enabled: true, scope: 'floor', graceMs: 30000, unknownAfterMs: 20000, thresholdW: 5, offDelayMs: 20000, pingMs: 30000, pongMs: 10000, connectMs: 8000,
-        syncMs: 3000, backoff: [1000, 2000, 4000, 8000, 15000, 30000], noWsAfter: 3, retryNoWsMs: 300000, retryAuthMs: 600000 };
+    const DEFAULTS = { enabled: true, scope: 'view', pauseHidden: true, graceMs: 30000, unknownAfterMs: 20000, thresholdW: 5, offDelayMs: 20000, pingMs: 30000, pongMs: 10000, connectMs: 8000,
+        unreachableAfterMs: 8000, otaHoldMs: 240000, restartHoldMs: 90000, hintMs: 120,
+        syncMs: 2000, backoff: [1000, 2000, 4000, 8000, 15000, 30000], noWsAfter: 3, retryNoWsMs: 300000, retryAuthMs: 600000 };
     const isObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
     const sid = v => (v === null || v === undefined) ? '' : String(v);
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
     const num = v => (typeof v === 'number' && Number.isFinite(v)) ? v : null;
     const safe = (fn, fb) => { try { const v = fn(); return v === undefined ? fb : v; } catch (e) { return fb; } };
+    const asList = x => Array.isArray(x) ? x.filter(isObj) : (isObj(x) ? Object.values(x).filter(isObj) : []);
     const config = Object.assign({}, DEFAULTS);
     safe(() => { const o = JSON.parse(global.localStorage.getItem(CFG_KEY) || 'null'); if (isObj(o)) Object.keys(o).forEach(k => { if (k in DEFAULTS && typeof o[k] === typeof DEFAULTS[k]) config[k] = o[k]; }); });
+    if (['view', 'floor', 'all'].indexOf(config.scope) < 0) config.scope = 'view';
     const LOG = [];
     const note = m => { LOG.push(new Date().toISOString().slice(11, 19) + ' ' + m); if (LOG.length > 60) LOG.shift(); };
 
     // ------------------------------------------------------------------
-    // Daten lesen (Projekt, Inventar)
+    // Daten lesen (Projekt, Inventar, Ansicht, Rechte)
     // ------------------------------------------------------------------
     const readJSON = k => safe(() => JSON.parse(global.localStorage.getItem(k) || 'null'), null);
-    const viewApi = () => global.SmartHomeView || null;
-    function projectId() { const v = viewApi(); return (v && v.projectId) || safe(() => global.localStorage.getItem('last_project'), null); }
+    const lsLen = k => safe(() => (global.localStorage.getItem(k) || '').length, 0);
+    const view = () => global.SmartHomeView || null;
+    function projectId() { const v = view(); return (v && v.projectId) || safe(() => global.localStorage.getItem('last_project'), null); }
     const ROOM_LISTS = ['devices', 'windows', 'doors', 'furniture', 'garden'];
     const hostOk = h => /^[A-Za-z0-9]([A-Za-z0-9.-]{0,60}[A-Za-z0-9])?(:\d{1,5})?$/.test(h);
-    function activeFloor() { const v = viewApi(); return v && v.activeFloor ? sid(v.activeFloor) : ''; }
 
-    /** Alle Zuordnungen des aktuellen Projekts: Map deviceId → { id, bindings:[{ c, roomId, floorId, b, target }] } */
-    function collect(onlyActiveFloor) {
-        const pid = projectId(), p = pid ? readJSON('project_' + pid) : null, out = new Map();
-        if (!isObj(p) || !isObj(p.rooms)) return out;
-        const af = onlyActiveFloor ? activeFloor() : '';
-        Object.keys(p.rooms).forEach(rid => {
-            const room = p.rooms[rid]; if (!isObj(room)) return;
-            const floorId = sid(room.floorId);
-            if (af && floorId !== af) return;
+    /** Alle Zuordnungen des Projekts. map: deviceId → { id, bindings:[{ c, roomId, floorId, b, target }] }; struct für KioskUsers.access */
+    function collect() {
+        const pid = projectId(), p = pid ? readJSON('project_' + pid) : null, map = new Map(), struct = { floors: [], rooms: [] };
+        if (!isObj(p) || (!isObj(p.rooms) && !Array.isArray(p.rooms))) return { map: map, struct: struct, pid: pid };
+        const floors = asList(p.floors), roomFloor = {};
+        floors.forEach(f => { struct.floors.push({ id: sid(f.id) }); (Array.isArray(f.rooms) ? f.rooms : []).forEach(rid => { if (!roomFloor[sid(rid)]) roomFloor[sid(rid)] = sid(f.id); }); });
+        const entries = Array.isArray(p.rooms) ? p.rooms.filter(isObj).map(r => [sid(r.id), r]) : Object.keys(p.rooms).map(k => [k, p.rooms[k]]).filter(e => isObj(e[1]));
+        entries.forEach(e => {
+            const rid = sid(e[1].id || e[0]), room = e[1];
+            const floorId = sid(room.floorId !== undefined && room.floorId !== null ? room.floorId : room.floor) || roomFloor[rid] || '';
+            struct.rooms.push({ id: rid, floorId: floorId });
             (Array.isArray(room.smartContainers) ? room.smartContainers : []).forEach(c => {
                 if (!isObj(c) || !c.id || !Array.isArray(c.deviceBindings)) return;
                 let target = { id: sid(c.id), kind: 'container' };
                 const lid = sid(c.linkedObjectId);
                 if (lid) {
                     ROOM_LISTS.some(l => { const o = (Array.isArray(room[l]) ? room[l] : []).find(x => isObj(x) && sid(x.id) === lid); if (!o) return false; target = { id: lid, kind: l === 'windows' ? (o.hasRolladen ? 'rolladen' : 'window') : (l === 'doors' ? 'door' : 'element') }; return true; });
-                    if (target.kind === 'container') target = { id: lid, kind: 'element' };     // verknüpftes Element nicht in diesem Raum gefunden: trotzdem versuchen
+                    if (target.kind === 'container') target = { id: lid, kind: 'element' };
                 }
                 c.deviceBindings.forEach(b => {
                     if (!isObj(b) || !b.deviceId) return;
-                    const id = sid(b.deviceId); if (!out.has(id)) out.set(id, { id: id, bindings: [] });
-                    out.get(id).bindings.push({ c: sid(c.id), roomId: rid, floorId: floorId, b: b, target: target });
+                    const id = sid(b.deviceId); if (!map.has(id)) map.set(id, { id: id, bindings: [] });
+                    map.get(id).bindings.push({ c: sid(c.id), roomId: rid, floorId: floorId, b: b, target: target });
                 });
             });
         });
-        return out;
+        return { map: map, struct: struct, pid: pid };
     }
+    /** Darf der aktuelle Benutzer den Raum sehen? Maßgeblich ist KioskUsers.access (ganze Etage oder einzelner Raum); ohne Verwaltung: alles. */
+    function aclFor(struct, pid) {
+        const U = global.KioskUsers;
+        if (U && typeof U.access === 'function') { try { const a = U.access(pid, struct); if (a && typeof a.roomOk === 'function') return { ok: rid => !!a.roomOk(sid(rid)), restricted: !!a.restricted }; } catch (e) { note('Rechte: ' + e.message); } }
+        const V = view();
+        if (V && typeof V._roomOk === 'function') return { ok: rid => { try { return !!V._roomOk(rid); } catch (e) { return false; } }, restricted: null };
+        return { ok: () => true, restricted: false };
+    }
+    /** Der gezeigte Bereich: { visible, all, floorId, roomId, why } */
+    function scope() {
+        if (config.pauseHidden && doc.visibilityState === 'hidden') return { visible: false, why: 'Seite im Hintergrund (Reiter, Fenster oder Bildschirm)' };
+        const V = view(), editor = !!(doc.body && doc.body.classList.contains('editor-mode'));
+        let floorId = '', roomId = '';
+        if (editor) {
+            floorId = sid(safe(() => activeFloorId, '')); roomId = sid(safe(() => activeRoomId, ''));       // Auswahl des Editors (globale Variablen des Editors)
+            if (!floorId && V) { floorId = sid(V.activeFloor); }
+        } else if (V) {
+            if (V.root && V.root.isConnected && !V.root.getClientRects().length) return { visible: false, why: 'Ansicht ist nicht sichtbar (Fenster zu)' };
+            floorId = sid(V.activeFloor); roomId = sid(V.activeRoom);
+        } else return { visible: true, all: true, floorId: '', roomId: '', why: 'Keine Ansicht gefunden – alle zugeordneten Geräte' };
+        if (config.scope === 'all') return { visible: true, all: true, floorId: floorId, roomId: roomId };
+        return { visible: true, all: false, floorId: floorId, roomId: roomId };
+    }
+    const inView = (sc, bd) => !!sc.visible && (sc.all || (config.scope === 'view' && sc.roomId ? bd.roomId === sc.roomId : (!!sc.floorId && bd.floorId === sc.floorId)));
+    const invAlways = (devs, d) => !!d && (d.alwaysLive === true || (!!d.replaces && !!devs[d.replaces] && devs[d.replaces].alwaysLive === true));
 
     // ------------------------------------------------------------------
     // Zustand → Ansicht (SmartHomeLiveState)
     // ------------------------------------------------------------------
     const LS = () => global.SmartHomeLiveState || null;
     const WRITE_KEYS = ['on', 'brightness', 'rolladen'];
-    function writeTargets(bd, patch) {
-        const L = LS(); if (!L || !patch) return;
-        const ids = bd.target.id === bd.c ? [bd.c] : [bd.target.id, bd.c];
-        ids.forEach(id => { try { L.set(id, patch); } catch (e) { note('Zustand setzen: ' + e.message); } });
-    }
-    function clearTargets(bd) {
-        const L = LS(); if (!L) return;
-        const ids = bd.target.id === bd.c ? [bd.c] : [bd.target.id, bd.c];
-        ids.forEach(id => { try { L.unset(id, WRITE_KEYS); } catch (e) { /* ignore */ } });
-    }
+    const targetIds = bd => bd.target.id === bd.c ? [bd.c] : [bd.target.id, bd.c];
+    function writeTargets(bd, patch) { const L = LS(); if (!L || !patch) return; targetIds(bd).forEach(id => { try { L.set(id, patch); } catch (e) { note('Zustand setzen: ' + e.message); } }); }
+    function clearTargets(bd) { bd.last = null; const L = LS(); if (!L) return; targetIds(bd).forEach(id => { try { L.unset(id, WRITE_KEYS); } catch (e) { /* ignore */ } }); }
     function pickComponent(st, bd) {
-        const ch = num(Number(bd.b.channel)) !== null && bd.b.channel !== '' && bd.b.channel !== null && bd.b.channel !== undefined ? Number(bd.b.channel) : null;
+        const ch = bd.b.channel !== '' && bd.b.channel !== null && bd.b.channel !== undefined && num(Number(bd.b.channel)) !== null ? Number(bd.b.channel) : null;
         const order = bd.target.kind === 'rolladen' ? ['cover', 'light', 'switch'] : ['light', 'switch', 'cover'];
         for (const type of order) {
             if (ch !== null) { const k = type + ':' + ch; if (isObj(st[k])) return { type: type, key: k, comp: st[k] }; }
@@ -114,17 +158,24 @@
     // ------------------------------------------------------------------
     // Verbindung zu einem Gerät
     // ------------------------------------------------------------------
-    const CONNS = new Map(), LISTEN = [];
-    function emit() { LISTEN.slice().forEach(fn => { try { fn(status()); } catch (e) { /* ignore */ } }); try { doc.dispatchEvent(new CustomEvent('smarthomelive:change')); } catch (e) { /* ignore */ } }
+    const CONNS = new Map(), LISTEN = [], MEM = new Map();
+    function rememberConn(c) { MEM.set(c.id, { downSince: c.state !== 'open' ? c.downSince : 0, ota: c.ota && Date.now() < c.ota.until ? c.ota : null, upRef: c.upRef, otaErrorAt: c.otaErrorAt, at: Date.now() }); }
+    function restoreConn(c) {
+        const m = MEM.get(c.id); if (!m) return;
+        if (Date.now() - m.at < 600000) c.downSince = m.downSince || 0;                          // „seit hh:mm“ bleibt der echte Beginn des Ausfalls
+        c.ota = m.ota; c.upRef = m.upRef; c.otaErrorAt = m.otaErrorAt || 0;
+    }
+    function emit() { hintsDirty(); LISTEN.slice().forEach(fn => { try { fn(status()); } catch (e) { /* ignore */ } }); try { doc.dispatchEvent(new CustomEvent('smarthomelive:change')); } catch (e) { /* ignore */ } }
     const on = fn => { if (typeof fn === 'function' && LISTEN.indexOf(fn) < 0) LISTEN.push(fn); };
     const off = fn => { const i = LISTEN.indexOf(fn); if (i >= 0) LISTEN.splice(i, 1); };
     const src = 'kiosk-' + Math.random().toString(36).slice(2, 8);
 
     function Conn(id) {
-        this.id = id; this.host = ''; this.name = ''; this.state = 'idle'; this.detail = ''; this.ws = null; this.comps = {}; this.bindings = []; this.pow = Object.create(null);
-        this.fails = 0; this.everOpened = false; this.lastMsg = 0; this.connectedAt = 0; this.timers = {}; this.pending = Object.create(null); this.reqId = 1; this.dropAt = 0; this.wanted = true; this.closing = false;
+        this.id = id; this.host = ''; this.name = ''; this.state = 'idle'; this.detail = ''; this.reason = ''; this.ws = null; this.comps = {}; this.bindings = []; this.pow = Object.create(null);
+        this.fails = 0; this.everOpened = false; this.lastMsg = 0; this.connectedAt = 0; this.timers = {}; this.pending = Object.create(null); this.reqId = 1; this.wanted = true; this.closing = false;
+        this.downSince = 0; this.ota = null; this.otaErrorAt = 0; this.upRef = null; restoreConn(this);
     }
-    Conn.prototype.set = function (state, detail) { if (this.state === state && this.detail === (detail || '')) return; this.state = state; this.detail = detail || ''; emit(); };
+    Conn.prototype.set = function (state, detail) { if (state === 'open') this.downSince = 0; else if (!this.downSince) this.downSince = Date.now(); if (this.state === state && this.detail === (detail || '')) return; this.state = state; this.detail = detail || ''; emit(); };
     Conn.prototype.clearTimers = function () { Object.keys(this.timers).forEach(k => { clearTimeout(this.timers[k]); clearInterval(this.timers[k]); }); this.timers = {}; };
     Conn.prototype.open = function () {
         if (this.ws || !config.enabled) return;
@@ -138,14 +189,16 @@
         ws.onopen = () => {
             opened = true; clearTimeout(this.timers.connect); this.everOpened = true; this.lastMsg = Date.now();
             this.request('Shelly.GetStatus').then(r => {
-                if (r && r.error && r.error.code === 401) { this.set('auth', 'Das Gerät ist durch ein Passwort geschützt (nicht unterstützt in Version 1.0).'); this.stopForAuth(); return; }
+                if (r && r.error && r.error.code === 401) { this.set('auth', 'Das Gerät ist durch ein Passwort geschützt (nicht unterstützt in Version 1.x).'); this.stopForAuth(); return; }
                 if (!r || r.error || !isObj(r.result)) { this.fails++; this.set('failed', 'Unerwartete Antwort: ' + JSON.stringify(r && r.error || r).slice(0, 80)); try { ws.close(); } catch (e) { /* ignore */ } return; }
+                const up = num(isObj(r.result.sys) ? r.result.sys.uptime : null); this.checkReboot(up); this.upRef = up !== null ? { u: up, t: Date.now() } : null;
                 this.fails = 0; this.connectedAt = Date.now(); this.comps = {}; this.merge(r.result); this.set('open', ''); this.applyAll(); this.startPing();
             }).catch(() => { /* Zeitüberschreitung: onclose kümmert sich */ });
         };
         ws.onmessage = ev => {
             this.lastMsg = Date.now(); let m = null; try { m = JSON.parse(ev.data); } catch (e) { return; }
             if (m && m.id && this.pending[m.id]) { const p = this.pending[m.id]; delete this.pending[m.id]; clearTimeout(p.t); p.resolve(m); return; }
+            if (m && m.method === 'NotifyEvent' && isObj(m.params)) { this.onEvents(m.params); return; }
             if (m && (m.method === 'NotifyStatus' || m.method === 'NotifyFullStatus') && isObj(m.params)) { this.merge(m.params); this.applyAll(); }
         };
         ws.onerror = () => { /* Einzelheiten nennt der Browser absichtlich nicht; onclose folgt */ };
@@ -156,10 +209,10 @@
             if (this.closing || !this.wanted) { this.set('idle', ''); return; }
             if (!opened) { this.fails++; this.set('failed', this.everOpened ? 'Verbindung wird neu aufgebaut …' : (this.fails >= config.noWsAfter ? 'Keine Live-Schnittstelle (Gen1 oder Verbindungen belegt?)' : 'Keine Verbindung')); }
             else this.set('reconnecting', 'Verbindung verloren');
-            this.dropAt = this.dropAt || Date.now(); this.scheduleUnknown(); this.scheduleReconnect();
+            this.scheduleUnknown(); this.scheduleReconnect();
         };
     };
-    Conn.prototype.stopForAuth = function () { this.stopPing(); try { this.ws && this.ws.close(); } catch (e) { /* ignore */ } this.timers.retry = setTimeout(() => { if (this.state === 'auth') { this.state = 'idle'; this.ws = null; if (this.wanted) this.open(); } }, config.retryAuthMs); };
+    Conn.prototype.stopForAuth = function () { this.stopPing(); try { this.ws && this.ws.close(); } catch (e) { /* ignore */ } this.timers.retry = setTimeout(() => { if (this.state === 'auth') { this.state = 'idle'; this.ws = null; delete this.timers.retry; if (this.wanted) this.open(); } }, config.retryAuthMs); };
     Conn.prototype.scheduleReconnect = function () {
         if (!this.wanted || this.closing) return; clearTimeout(this.timers.retry);
         const noWs = !this.everOpened && this.fails >= config.noWsAfter, i = Math.min(Math.max(this.fails, 0), config.backoff.length - 1);
@@ -167,8 +220,14 @@
         this.timers.retry = setTimeout(() => { delete this.timers.retry; this.ws = null; if (this.wanted) this.open(); }, delay);
     };
     Conn.prototype.scheduleUnknown = function () {
-        clearTimeout(this.timers.unknown);
-        this.timers.unknown = setTimeout(() => { if (this.state !== 'open') { this.bindings.forEach(clearTargets); this.comps = {}; this.pow = Object.create(null); note(this.id + ': Zustand unbekannt (keine Verbindung)'); emit(); } }, config.unknownAfterMs);
+        if (this.timers.unknown) return;                                                       // läuft schon: nicht bei jedem Fehlversuch neu starten (sonst käme die Frist nie)
+        const fire = () => {
+            delete this.timers.unknown;
+            if (this.state === 'open') return;
+            const ov = this.otaView(); if (ov) { this.timers.unknown = setTimeout(fire, Math.max(500, this.ota.until - Date.now() + 500)); return; }          // während eines Updates/Neustarts den letzten Stand behalten
+            this.bindings.forEach(clearTargets); this.comps = {}; this.pow = Object.create(null); note(this.id + ': Zustand unbekannt (keine Verbindung)'); emit();
+        };
+        this.timers.unknown = setTimeout(fire, config.unknownAfterMs);
     };
     Conn.prototype.request = function (method, params, timeoutMs) {
         return new Promise(resolve => {
@@ -183,42 +242,69 @@
         this.stopPing();
         this.timers.ping = setInterval(() => {
             if (Date.now() - this.lastMsg < config.pingMs * 0.9) return;
-            this.request('Shelly.GetDeviceInfo', null, config.pongMs).then(r => { if (r && r.error && (r.error.code === -2)) { note(this.id + ': keine Antwort, Verbindung wird erneuert'); try { this.ws && this.ws.close(); } catch (e) { /* ignore */ } } });
+            this.request('Shelly.GetDeviceInfo', null, config.pongMs).then(r => { if (r && r.error && r.error.code === -2) { note(this.id + ': keine Antwort, Verbindung wird erneuert'); try { this.ws && this.ws.close(); } catch (e) { /* ignore */ } } });
         }, Math.max(200, config.pingMs / 2));
     };
     Conn.prototype.stopPing = function () { clearInterval(this.timers.ping); };
-    Conn.prototype.merge = function (params) {
-        Object.keys(params).forEach(k => { if (k === 'ts' || !isObj(params[k])) return; this.comps[k] = Object.assign({}, this.comps[k] || {}, params[k]); });
+    // Firmware-Update (nur nach Möglichkeit): Das Gerät meldet auf der Live-Verbindung ota_begin / ota_progress / ota_success / ota_error (Komponente „sys")
+    Conn.prototype.otaView = function (now) {
+        const o = this.ota; if (!o) return null;
+        if ((now || Date.now()) >= o.until) { this.ota = null; return null; }
+        return { state: o.state, pct: o.pct, since: o.since, fromUpdate: !!o.fromUpdate };
     };
+    Conn.prototype.onEvents = function (p) {
+        const list = Array.isArray(p.events) ? p.events : [], now = Date.now(); let ch = false;
+        list.forEach(ev => {
+            if (!isObj(ev) || sid(ev.component).indexOf('sys') !== 0) return;
+            const e = sid(ev.event);
+            if (e === 'ota_begin') { this.ota = { state: 'updating', pct: 0, since: now, until: now + config.otaHoldMs }; ch = true; note(this.id + ': Firmware-Update gestartet'); }
+            else if (e === 'ota_progress') { const pc = num(ev.progress_percent); if (!this.ota || this.ota.state !== 'updating') this.ota = { state: 'updating', pct: 0, since: now, until: 0 }; if (pc !== null) this.ota.pct = pc; this.ota.until = now + config.otaHoldMs; ch = true; }
+            else if (e === 'ota_success') { this.ota = { state: 'restarting', pct: 100, since: (this.ota && this.ota.since) || now, until: now + config.otaHoldMs, fromUpdate: true }; ch = true; note(this.id + ': Update abgeschlossen, Neustart'); }
+            else if (e === 'ota_error') { this.ota = null; this.otaErrorAt = now; ch = true; note(this.id + ': Update fehlgeschlagen'); }
+            else if (e === 'scheduled_restart') { if (!this.ota) { this.ota = { state: 'restarting', pct: null, since: now, until: now + config.restartHoldMs, fromUpdate: false }; ch = true; } }
+        });
+        if (ch) emit();
+    };
+    /** Nach dem Wiederverbinden: Ist das Gerät neu gestartet (Betriebszeit kleiner als erwartet), ist das Update vorbei. */
+    Conn.prototype.checkReboot = function (up) {
+        if (!this.ota) return; const now = Date.now();
+        if (now >= this.ota.until) { this.ota = null; return; }
+        if (up !== null && this.upRef) { const expect = this.upRef.u + (now - this.upRef.t) / 1000; if (up < expect - 5) { this.ota = null; note(this.id + ': Neustart erkannt'); } return; }
+        if (this.ota.state === 'restarting' && now - this.ota.since > 20000) this.ota = null;
+    };
+    Conn.prototype.merge = function (params) { Object.keys(params).forEach(k => { if (k === 'ts' || !isObj(params[k])) return; this.comps[k] = Object.assign({}, this.comps[k] || {}, params[k]); }); };
     Conn.prototype.close = function (silent) {
-        this.wanted = false; this.closing = true; this.clearTimers(); const ws = this.ws;
+        rememberConn(this); this.wanted = false; this.closing = true; this.clearTimers(); const ws = this.ws;
         if (ws) { try { ws.close(); } catch (e) { /* ignore */ } }
         this.ws = null; if (!silent) this.set('idle', ''); this.bindings.forEach(clearTargets); this.comps = {}; this.pow = Object.create(null);
     };
     Conn.prototype.applyAll = function () {
-        this.dropAt = 0; clearTimeout(this.timers.unknown);
+        clearTimeout(this.timers.unknown); delete this.timers.unknown;
         this.bindings.forEach(bd => {
-            const pc = pickComponent(this.comps, bd); if (!pc) return;
-            const c = pc.comp;
+            const pc = pickComponent(this.comps, bd); if (!pc) { bd.last = null; return; }
+            const c = pc.comp, mv = c.state === 'opening' || c.state === 'closing' ? c.state : null;
             if (bd.target.kind === 'rolladen') {
                 if (pc.type !== 'cover') return;
                 let pos = num(c.current_pos); if (pos === null) pos = c.state === 'closed' ? 0 : (c.state === 'open' ? 100 : null);
-                if (pos !== null) writeTargets(bd, { rolladen: clamp(100 - pos, 0, 100) });
+                if (pos !== null) { writeTargets(bd, { rolladen: clamp(100 - pos, 0, 100) }); bd.last = { kind: 'cover', pos: pos, moving: mv, on: pos > 0 }; }
                 return;
             }
-            if (pc.type === 'cover') { writeTargets(bd, { on: c.state !== 'closed' }); return; }
+            if (pc.type === 'cover') { const op = c.state !== 'closed'; writeTargets(bd, { on: op }); bd.last = { kind: 'cover', pos: num(c.current_pos), moving: mv, on: op }; return; }
             const patch = {};
             const key = bd.c + '|' + bd.b.deviceId + '|' + pc.key, wantPower = String(bd.b.mode || 'output') === 'power' && num(c.apower) !== null;
+            let onVal = typeof c.output === 'boolean' ? c.output : null;
             if (wantPower) {
-                const thr = num(Number(bd.b.thresholdW)) !== null && bd.b.thresholdW !== '' && bd.b.thresholdW !== undefined ? Number(bd.b.thresholdW) : config.thresholdW;
+                const thr = bd.b.thresholdW !== '' && bd.b.thresholdW !== undefined && bd.b.thresholdW !== null && num(Number(bd.b.thresholdW)) !== null ? Number(bd.b.thresholdW) : config.thresholdW;
                 const st = this.pow[key] || (this.pow[key] = { on: false, timer: 0 });
                 if (c.output === false) { clearTimeout(st.timer); st.timer = 0; st.on = false; patch.on = false; }
                 else if (c.apower > thr) { clearTimeout(st.timer); st.timer = 0; st.on = true; patch.on = true; }
-                else if (st.on && !st.timer) { st.timer = setTimeout(() => { st.timer = 0; st.on = false; writeTargets(bd, { on: false }); emit(); }, config.offDelayMs); }
+                else if (st.on && !st.timer) { st.timer = setTimeout(() => { st.timer = 0; st.on = false; writeTargets(bd, { on: false }); if (bd.last) bd.last.on = false; if (bd.last) bd.last.running = false; emit(); }, config.offDelayMs); }
                 else if (!st.on) patch.on = false;
+                onVal = st.on;
             } else if (typeof c.output === 'boolean') patch.on = c.output;
             if (pc.type === 'light' && num(c.brightness) !== null) patch.brightness = clamp(c.brightness, 0, 100);
             if (Object.keys(patch).length) writeTargets(bd, patch);
+            bd.last = { kind: pc.type, on: onVal, brightness: pc.type === 'light' ? num(c.brightness) : null, relay: typeof c.output === 'boolean' ? c.output : null, watts: num(c.apower), power: wantPower, running: wantPower ? onVal : null };
         });
         emit();
     };
@@ -242,10 +328,11 @@
         });
         return out;
     }
-    /** Aktueller Zustand eines Geräts: { state, detail, at, channels:[…] } – state 'open' = live verbunden */
+    /** Aktueller Zustand eines Geräts: { state, detail, at, reason, channels:[…] } – state 'open' = live verbunden, 'inactive' = gerade nicht angezeigt */
     function deviceState(id) {
-        const c = CONNS.get(id); if (c) return { state: c.state, detail: c.detail, at: c.lastMsg || null, channels: c.state === 'open' ? channelsOf(c) : [] };
-        const sk = SKIP.get(id); if (sk) return { state: sk.state, detail: sk.detail, at: null, channels: [] };
+        const c = CONNS.get(id); if (c) return { state: c.state, detail: c.detail, at: c.lastMsg || null, reason: c.reason, ota: (c.otaView() || {}).state || null, channels: c.state === 'open' ? channelsOf(c) : [] };
+        const sk = SKIP.get(id); if (sk) return { state: sk.state, detail: sk.detail, at: null, reason: '', channels: [] };
+        const ia = INACT.get(id); if (ia) return { state: 'inactive', detail: ia.detail, at: null, reason: '', channels: [] };
         return null;
     }
     const WATCH = new Set();
@@ -253,58 +340,175 @@
     function unwatch(id) { if (WATCH.delete(String(id))) { lastSig = ''; sync(); } }
 
     // ------------------------------------------------------------------
+    // Hinweise je Element (Lampe, Steckdose, Rolladen, Container …) – für die Ansicht
+    // ------------------------------------------------------------------
+    let HINTS = new Map(), CTX = null, hintTimer = 0, recheckTimer = 0, hintSig = '';
+    const HINT_ORDER = ['unreachable', 'updating', 'auth', 'connecting'];
+    const pad2 = n => String(n).padStart(2, '0');
+    const fmtT = ts => { const d = new Date(ts); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
+    const fmtW = w => (w >= 10 ? Math.round(w) : Math.round(w * 10) / 10).toString().replace('.', ',') + ' W';
+    function hintsDirty() { if (hintTimer) return; hintTimer = setTimeout(() => { hintTimer = 0; try { computeHints(); } catch (e) { note('Hinweise: ' + e.message); } }, config.hintMs); }
+    function partFor(bd, ctx, now) {
+        const id = sid(bd.b.deviceId), d = ctx.devs[id], name = d ? sid(d.custom || d.name || d.modelName || id) : id;
+        const ch = bd.b.channel !== undefined && bd.b.channel !== null && bd.b.channel !== '' && num(Number(bd.b.channel)) !== null ? Number(bd.b.channel) : null;
+        const P = (st, o) => Object.assign({ id: id, name: name, channel: ch, st: st }, o || {});
+        if (!d) return P('unsupported', { why: 'Das Gerät steht nicht im Inventar (Smart-Geräte → Inventar).' });
+        if ((sid(d.vendor) || 'shelly') !== 'shelly') return P('unsupported', { why: 'Anderer Hersteller: Live-Zustand im Browser nicht möglich – es gilt der gespeicherte Zustand.' });
+        if (Number(d.gen) === 1) return P('unsupported', { why: 'Gen1-Gerät: kein Live-Zustand im Browser – es gilt der gespeicherte Zustand.' });
+        if (!sid(d.ip).trim()) return P('unsupported', { why: 'Im Inventar fehlt die IP-Adresse des Geräts.' });
+        if (!ctx.sc.visible) return P('idle', { why: 'Die Seite ist im Hintergrund – die Abfrage ruht.' });
+        const c = CONNS.get(id);
+        if (!c || c.timers.grace) return P('idle', { why: 'Wird gerade nicht abgefragt (nicht im gezeigten Bereich).' });
+        const ov = c.otaView(now); if (ov) return P('updating', { ota: ov });
+        if (c.state === 'open') return P('ok', { last: bd.last || null });
+        if (c.state === 'auth') return P('auth');
+        if (c.state === 'blocked') return P('unreachable', { since: c.downSince || now, why: 'Der Browser blockiert die Verbindung ins Heimnetz (Erlaubnis „Lokales Netzwerk“ prüfen).' });
+        const failedOnce = c.fails > 0 || c.state === 'failed' || c.state === 'reconnecting';
+        if (c.downSince && failedOnce && now - c.downSince >= config.unreachableAfterMs) return P('unreachable', { since: c.downSince, why: c.detail || '' });
+        return P('connecting');
+    }
+    function stateOf(l) {
+        if (!l) return 'unbekannt';
+        if (l.kind === 'cover') {
+            if (l.moving) return l.moving === 'opening' ? 'Rollladen öffnet' : 'Rollladen schließt';
+            if (l.pos === null || l.pos === undefined) return l.on === false ? 'Rollladen geschlossen' : 'Rollladen offen';
+            return l.pos >= 100 ? 'Rollladen offen' : (l.pos <= 0 ? 'Rollladen geschlossen' : 'Rollladen ' + Math.round(l.pos) + ' % offen');
+        }
+        if (l.power && l.relay !== null && l.relay !== undefined) {
+            if (l.relay === false) return 'Aus';
+            const w = l.watts !== null && l.watts !== undefined ? ' (' + fmtW(l.watts) + ')' : '';
+            return l.running ? 'An · Verbraucher läuft' + w : 'An · Verbraucher aus' + w;
+        }
+        if (l.on === true) return 'An' + (l.brightness !== null && l.brightness !== undefined ? ' · ' + Math.round(l.brightness) + ' %' : '');
+        if (l.on === false) return 'Aus';
+        return 'unbekannt';
+    }
+    function buildHint(id, parts) {
+        const sts = parts.map(p => p.st); let st = null;
+        for (let i = 0; i < HINT_ORDER.length && !st; i++) if (sts.indexOf(HINT_ORDER[i]) >= 0) st = HINT_ORDER[i];
+        if (!st) st = sts.indexOf('ok') >= 0 ? 'ok' : (sts.indexOf('unsupported') >= 0 ? 'unsupported' : 'idle');
+        const pick = parts.filter(p => p.st === st), first = pick[0] || parts[0];
+        const h = { id: id, status: st, kind: '', on: null, brightness: null, stateText: '', text: '', label: '', since: 0, pct: null, note: '', devices: parts.map(p => ({ id: p.id, name: p.name, channel: p.channel, status: p.st })) };
+        if (st === 'ok') {
+            const ls = pick.map(p => p.last), ons = ls.map(l => l && l.on);
+            const allCover = ls.length > 0 && ls.every(l => l && l.kind === 'cover');                  // Rollladen: kein An/Aus (die Position zeigt die Ansicht am Fenster selbst)
+            h.on = allCover ? null : (ons.some(v => v === true) ? true : (ons.some(v => v === false) ? false : null));
+            const b = ls.map(l => l && l.brightness).find(v => typeof v === 'number'); h.brightness = typeof b === 'number' ? b : null;
+            const texts = Array.from(new Set(ls.map(stateOf))); h.stateText = texts.length === 1 ? texts[0] : (h.on === true ? 'An' : (h.on === false ? 'Aus' : 'unbekannt'));
+            h.text = 'Live verbunden'; h.label = h.on === true ? 'An' : (h.on === false ? 'Aus' : ''); h.kind = allCover ? 'cover' : 'onoff';
+        } else if (st === 'unreachable') {
+            h.since = Math.min.apply(null, pick.map(p => p.since || Date.now())); h.stateText = 'unbekannt';
+            h.text = (pick.length > 1 ? pick.length + ' Shelly' : 'Shelly') + ' nicht erreichbar seit ' + fmtT(h.since) + ' Uhr'; h.label = 'nicht erreichbar';
+            h.note = pick.map(p => p.why).filter(Boolean)[0] || '';
+        } else if (st === 'updating') {
+            const o = first.ota || {}; h.pct = typeof o.pct === 'number' ? o.pct : null; h.since = o.since || 0; h.stateText = 'unbekannt (wird aktualisiert)';
+            if (o.state === 'restarting') { h.text = o.fromUpdate ? 'Update abgeschlossen – das Gerät startet neu' : 'Das Gerät startet neu'; h.label = 'Neustart'; }
+            else { h.text = 'Firmware-Update läuft' + (h.pct !== null ? ' (' + Math.round(h.pct) + ' %)' : ''); h.label = 'Update'; }
+        } else if (st === 'auth') { h.text = 'Das Gerät ist durch ein Passwort geschützt – der Zustand lässt sich nicht abrufen.'; h.label = 'Passwort'; }
+        else if (st === 'connecting') { h.text = 'Verbindet …'; }
+        else h.text = (first && first.why) || '';
+        // Hinweis auf ein zuletzt fehlgeschlagenes Update (30 Minuten lang)
+        const failed = parts.map(p => { const c = CONNS.get(p.id); return c && c.otaErrorAt && Date.now() - c.otaErrorAt < 1800000 ? c.otaErrorAt : 0; }).filter(Boolean);
+        if (failed.length && !h.note) h.note = 'Das letzte Firmware-Update ist fehlgeschlagen (' + fmtT(Math.max.apply(null, failed)) + ' Uhr).';
+        return Object.freeze(h);
+    }
+    function computeHints() {
+        const next = new Map(), ctx = CTX; let again = false;
+        if (ctx && config.enabled) {
+            const now = Date.now();
+            ctx.elems.forEach((el, id) => {
+                const okB = el.bindings.filter(bd => ctx.acl.ok(bd.roomId));
+                if (!okB.length) { next.set(id, Object.freeze({ id: id, status: 'noaccess', kind: '', on: null, brightness: null, stateText: '', text: 'Inaktiv – keine Berechtigung', label: 'inaktiv', since: 0, pct: null, note: '', devices: [] })); return; }
+                const parts = okB.map(bd => partFor(bd, ctx, now)); if (parts.some(p => p.st === 'connecting' || p.st === 'updating')) again = true;
+                next.set(id, buildHint(id, parts));
+            });
+        }
+        const sig = Array.from(next.values()).map(h => [h.id, h.status, h.on, h.brightness, h.stateText, h.text, h.since, h.pct, h.note].join('|')).join('\n');
+        HINTS = next;
+        if (sig !== hintSig) { hintSig = sig; try { doc.dispatchEvent(new CustomEvent('smarthomelive:hints')); } catch (e) { /* ignore */ } }
+        if (again && !recheckTimer) recheckTimer = setTimeout(() => { recheckTimer = 0; hintsDirty(); }, 1000);          // zeitabhängige Übergänge: „verbindet" → „nicht erreichbar", Update-Ende
+    }
+    /** Hinweis zu einem Element (Raumobjekt oder Container) oder null, wenn es keinem Shelly zugeordnet ist. */
+    const hint = id => HINTS.get(sid(id)) || null;
+    const hints = () => { const o = {}; HINTS.forEach((h, id) => { o[id] = h; }); return o; };
+
+    // ------------------------------------------------------------------
+    // Kennzeichen „Immer live halten“ (im Inventar am Gerät)
+    // ------------------------------------------------------------------
+    const isAlways = id => { const inv = readJSON(INV_KEY), devs = isObj(inv) && isObj(inv.devices) ? inv.devices : {}; return invAlways(devs, devs[sid(id)]); };
+    function setAlways(id, flag) {
+        id = sid(id); flag = !!flag; const S = global.SmartHomeShelly;
+        if (S && typeof S.updateDevice === 'function') { const ok = S.updateDevice(id, d => { if (flag) d.alwaysLive = true; else delete d.alwaysLive; }); if (ok !== false) { lastSig = ''; setTimeout(tick, 0); return true; } }
+        const inv = readJSON(INV_KEY); if (!isObj(inv) || !isObj(inv.devices) || !inv.devices[id]) return false;
+        if (flag) inv.devices[id].alwaysLive = true; else delete inv.devices[id].alwaysLive;
+        try { global.localStorage.setItem(INV_KEY, JSON.stringify(inv)); } catch (e) { return false; }
+        lastSig = ''; setTimeout(tick, 0); return true;
+    }
+
+    // ------------------------------------------------------------------
     // Steuerung: welche Geräte brauchen eine Verbindung?
     // ------------------------------------------------------------------
-    let started = false, lastSig = '', syncTimer = 0;
-    const SKIP = new Map();                                                            // deviceId → { state, detail } (Geräte ohne Live-Verbindung)
-    function sync(force) {
-        if (!config.enabled) { CONNS.forEach(c => c.close(true)); CONNS.clear(); return; }
+    let started = false, lastSig = '', syncTimer = 0, lastScope = { visible: false, why: '' };
+    const SKIP = new Map();                                                            // deviceId → { state, detail }: Geräte ohne Live-Verbindung (Gen1, anderer Hersteller …)
+    const INACT = new Map();                                                           // deviceId → { name, detail }: zugeordnet, aber gerade nicht angezeigt
+    function sync() {
+        if (!config.enabled) { CONNS.forEach(c => c.close(true)); CONNS.clear(); SKIP.clear(); INACT.clear(); CTX = null; emit(); return; }
         const inv = readJSON(INV_KEY), devs = isObj(inv) && isObj(inv.devices) ? inv.devices : {};
-        const all = collect(false), floorMode = config.scope === 'floor' && !!viewApi();
-        const scoped = floorMode ? (activeFloor() ? collect(true) : new Map()) : all, wanted = new Set(Array.from(scoped.keys()));        // Ansicht noch ohne Etage: erst warten, nicht alles auf einmal verbinden
-        WATCH.forEach(w => { if (!all.has(w)) all.set(w, { id: w, bindings: [] }); if (!scoped.has(w)) scoped.set(w, all.get(w)); wanted.add(w); });     // im Verwaltungsfenster geöffnete Geräte
-        SKIP.clear();
+        const col = collect(), all = col.map, acl = aclFor(col.struct, col.pid), sc = scope(); lastScope = sc;
+        const elems = new Map();                                                                  // Element-ID (Raumobjekt UND Container) → alle Zuordnungen, auch in Räumen ohne Berechtigung
+        all.forEach(entry => entry.bindings.forEach(bd => { [bd.target.id, bd.c].forEach(eid => { if (!elems.has(eid)) elems.set(eid, { id: eid, bindings: [] }); const arr = elems.get(eid).bindings; if (arr.indexOf(bd) < 0) arr.push(bd); }); }));
+        WATCH.forEach(w => { if (!all.has(w)) all.set(w, { id: w, bindings: [] }); });                // im Verwaltungsfenster geöffnete Geräte
+        SKIP.clear(); INACT.clear();
+        const permitted = new Map(), want = new Map();
         all.forEach((entry, id) => {
-            const d = devs[id];
-            if (!d) { SKIP.set(id, { state: 'missing', detail: 'Gerät nicht im Inventar (Smart-Geräte → Inventar).' }); wanted.delete(id); return; }
-            const vendor = sid(d.vendor) || 'shelly';
-            if (vendor !== 'shelly') { SKIP.set(id, { state: 'other', detail: 'Anderer Hersteller: Live-Zustand nur über die Tablet-App.' }); wanted.delete(id); return; }
-            if (Number(d.gen) === 1) { SKIP.set(id, { state: 'gen1', detail: 'Gen1: keine Live-Schnittstelle im Browser.' }); wanted.delete(id); return; }
-            if (!sid(d.ip).trim()) { SKIP.set(id, { state: 'failed', detail: 'Keine IP-Adresse im Inventar.' }); wanted.delete(id); return; }
+            const d = devs[id], bound = entry.bindings.length > 0, okB = entry.bindings.filter(bd => acl.ok(bd.roomId)); permitted.set(id, okB);
+            if (bound && !okB.length && !WATCH.has(id)) return;                                      // der Benutzer darf nichts davon sehen: nicht erwähnen, nicht abfragen
+            if (!d) { SKIP.set(id, { state: 'missing', detail: 'Gerät nicht im Inventar (Smart-Geräte → Inventar).' }); return; }
+            if ((sid(d.vendor) || 'shelly') !== 'shelly') { SKIP.set(id, { state: 'other', detail: 'Anderer Hersteller: Live-Zustand nur über die Tablet-App.' }); return; }
+            if (Number(d.gen) === 1) { SKIP.set(id, { state: 'gen1', detail: 'Gen1: keine Live-Schnittstelle im Browser.' }); return; }
+            if (!sid(d.ip).trim()) { SKIP.set(id, { state: 'failed', detail: 'Keine IP-Adresse im Inventar.' }); return; }
+            const name = sid(d.custom || d.name || d.modelName || id);
+            if (!sc.visible) { INACT.set(id, { name: name, detail: sc.why }); return; }
+            if (okB.some(bd => inView(sc, bd))) want.set(id, 'view');
+            else if (invAlways(devs, d) && okB.length) want.set(id, 'always');
+            else if (WATCH.has(id)) want.set(id, 'watch');
+            else INACT.set(id, { name: name, detail: 'Nicht im gezeigten Bereich (Etage/Raum) – wird nicht abgefragt.' });
         });
-        // Verbindungen anlegen/aktualisieren
-        wanted.forEach(id => {
-            const entry = scoped.get(id), d = devs[id]; if (!entry || !d) return;
-            let c = CONNS.get(id);
+        want.forEach((reason, id) => {
+            const d = devs[id]; let c = CONNS.get(id);
             if (!c) { c = new Conn(id); CONNS.set(id, c); }
             clearTimeout(c.timers.grace); delete c.timers.grace;
-            const host = sid(d.ip).trim(); const hostChanged = c.host && c.host !== host;
-            c.host = host; c.name = sid(d.custom || d.name || d.modelName || id); c.bindings = entry.bindings;
+            const host = sid(d.ip).trim(), hostChanged = c.host && c.host !== host, nb = permitted.get(id) || [];
+            c.bindings.filter(o => !nb.some(n => n.c === o.c && sid(n.b.channel) === sid(o.b.channel))).forEach(clearTargets);       // Anzeige verlorener Zuordnungen entfernen
+            c.host = host; c.name = sid(d.custom || d.name || d.modelName || id); c.bindings = nb; c.reason = reason;
             if (hostChanged && c.ws) { c.wanted = true; try { c.ws.close(); } catch (e) { /* ignore */ } }
             if (!c.wanted) { c.wanted = true; c.fails = 0; }
             if (!c.ws && c.state !== 'auth' && !c.timers.retry) c.open();
             else if (c.state === 'open') c.applyAll();
         });
-        // nicht mehr benötigte Verbindungen nach Wartezeit schließen
+        CTX = { devs: devs, acl: acl, sc: sc, elems: elems };
         CONNS.forEach((c, id) => {
-            if (wanted.has(id)) return;
-            if (!all.has(id) || SKIP.has(id)) { c.close(true); CONNS.delete(id); return; }
+            if (want.has(id)) return;
+            const stay = (permitted.get(id) || []).length > 0 || WATCH.has(id);
+            if (!all.has(id) || SKIP.has(id) || !stay) { c.close(true); CONNS.delete(id); return; }              // Recht entzogen, Gerät entfernt oder nicht mehr geeignet: sofort
             if (!c.timers.grace) c.timers.grace = setTimeout(() => { c.close(); CONNS.delete(id); emit(); }, config.graceMs);
         });
         emit();
     }
     function signature() {
-        const pid = projectId();
-        return [config.enabled, config.scope, pid, activeFloor(), Array.from(WATCH).join(','), safe(() => (global.localStorage.getItem('project_' + pid) || '').length, 0), safe(() => (global.localStorage.getItem(INV_KEY) || '').length, 0)].join('|');
+        const sc = scope(), pid = projectId(), U = global.KioskUsers;
+        return [config.enabled, config.scope, config.pauseHidden, pid, sc.visible, sc.all ? 1 : 0, sc.floorId, sc.roomId, Array.from(WATCH).join(','), U && typeof U.current === 'function' ? safe(() => U.current().id, '') : '', lsLen('project_' + pid), lsLen(INV_KEY)].join('|');
     }
-    function tick() { const s = signature(); if (s !== lastSig) { lastSig = s; sync(); } }
+    function tick() { if (!started) return; const s = signature(); if (s !== lastSig) { lastSig = s; sync(); } }
     function reconnectAll() { CONNS.forEach(c => { if (!c.wanted) return; clearTimeout(c.timers.retry); delete c.timers.retry; if (c.state === 'auth') return; if (!c.ws || c.ws.readyState > 1) { c.ws = null; c.fails = 0; c.open(); } }); }
 
     function status() {
-        const rows = [];
-        CONNS.forEach((c, id) => rows.push({ id: id, name: c.name, host: c.host, state: c.state, detail: c.detail, lastMsg: c.lastMsg || null, connectedAt: c.connectedAt || null, bindings: c.bindings.length, wanted: c.wanted }));
-        SKIP.forEach((s, id) => { if (!CONNS.has(id)) rows.push({ id: id, name: id, host: '', state: s.state, detail: s.detail, lastMsg: null, connectedAt: null, bindings: 0, wanted: false }); });
-        return { version: VERSION, enabled: config.enabled, scope: config.scope, connected: rows.filter(r => r.state === 'open').length, total: rows.length, devices: rows, log: LOG.slice() };
+        const rows = [], flag = id => isAlways(id);
+        CONNS.forEach((c, id) => rows.push({ id: id, name: c.name, host: c.host, state: c.state, detail: c.detail, ota: (c.otaView() || {}).state || null, reason: c.timers.grace ? 'leaving' : c.reason, always: flag(id), lastMsg: c.lastMsg || null, connectedAt: c.connectedAt || null, bindings: c.bindings.length, wanted: c.wanted }));
+        SKIP.forEach((s, id) => { if (!CONNS.has(id)) rows.push({ id: id, name: id, host: '', state: s.state, detail: s.detail, reason: '', always: false, lastMsg: null, connectedAt: null, bindings: 0, wanted: false }); });
+        INACT.forEach((s, id) => { if (!CONNS.has(id)) rows.push({ id: id, name: s.name, host: '', state: 'inactive', detail: s.detail, reason: 'inactive', always: flag(id), lastMsg: null, connectedAt: null, bindings: 0, wanted: false }); });
+        return { version: VERSION, enabled: config.enabled, scope: config.scope, visible: !!lastScope.visible, view: { floorId: lastScope.floorId || '', roomId: lastScope.roomId || '', why: lastScope.why || '' },
+            connected: rows.filter(r => r.state === 'open').length, total: rows.length, inactive: rows.filter(r => r.state === 'inactive').length, devices: rows, log: LOG.slice() };
     }
     /** Befehl an ein verbundenes Gerät (z. B. 'Switch.Set', { id: 0, on: true }). Der neue Zustand kommt danach von selbst als Meldung. */
     function call(deviceId, method, params) {
@@ -316,18 +520,58 @@
     function start() {
         if (started) return; started = true; config.enabled = true;
         try { sync(); } catch (e) { note('Start: ' + e.message); }
-        syncTimer = setInterval(() => { try { tick(); } catch (e) { note('Abgleich: ' + e.message); } }, config.syncMs);
+        clearInterval(syncTimer); syncTimer = setInterval(() => { try { tick(); } catch (e) { note('Abgleich: ' + e.message); } }, config.syncMs);
         lastSig = signature();
+        try { if (doc.body && global.MutationObserver) new global.MutationObserver(() => setTimeout(tick, 0)).observe(doc.body, { attributes: true, attributeFilter: ['class'] }); } catch (e) { /* ignore */ }     // Editor ↔ Ansicht
+        [400, 1200, 3000].forEach(t => setTimeout(tick, t));                                                                         // die Ansicht initialisiert sich nach dem Laden
     }
-    function stop() { started = false; clearInterval(syncTimer); CONNS.forEach(c => c.close(true)); CONNS.clear(); emit(); }
+    function stop() { started = false; clearInterval(syncTimer); CONNS.forEach(c => c.close(true)); CONNS.clear(); SKIP.clear(); INACT.clear(); emit(); }
     function refresh() { lastSig = ''; sync(); }
+    function configure(patch) {
+        if (!isObj(patch)) return false; let ch = false;
+        Object.keys(patch).forEach(k => { if (k in DEFAULTS && typeof patch[k] === typeof DEFAULTS[k] && config[k] !== patch[k]) { if (k === 'scope' && ['view', 'floor', 'all'].indexOf(patch[k]) < 0) return; config[k] = patch[k]; ch = true; } });
+        if (ch) { safe(() => global.localStorage.setItem(CFG_KEY, JSON.stringify(config))); lastSig = ''; if (started) { clearInterval(syncTimer); syncTimer = setInterval(() => { try { tick(); } catch (e) { note('Abgleich: ' + e.message); } }, config.syncMs); sync(); } }
+        return ch;
+    }
 
-    global.addEventListener('storage', ev => { if (ev.key === null || ev.key === INV_KEY || (ev.key && ev.key.indexOf('project_') === 0) || ev.key === 'last_project') tick(); });
+    // ------------------------------------------------------------------
+    // Ereignisse, die den gezeigten Bereich oder die Rechte ändern
+    // ------------------------------------------------------------------
+    global.addEventListener('storage', ev => { if (ev.key === null || ev.key === INV_KEY || ev.key === 'last_project' || (ev.key && ev.key.indexOf('project_') === 0)) tick(); });
     ['SmartHomeView:floorChanged', 'SmartHomeView:roomChanged'].forEach(n => { global.addEventListener(n, () => setTimeout(tick, 0)); doc.addEventListener(n, () => setTimeout(tick, 0)); });
-    doc.addEventListener('visibilitychange', () => { if (doc.visibilityState === 'visible') { reconnectAll(); setTimeout(tick, 0); } });
+    doc.addEventListener('kioskusers:change', () => { lastSig = ''; setTimeout(tick, 0); });                // Rechte können sich ändern, ohne dass der Benutzer wechselt → immer neu abgleichen
+    doc.addEventListener('visibilitychange', () => { if (doc.visibilityState === 'visible') { reconnectAll(); } setTimeout(tick, 0); });
     global.addEventListener('online', reconnectAll);
 
-    global.SmartHomeLive = { version: VERSION, config: config, status: status, deviceState: deviceState, watch: watch, unwatch: unwatch, on: on, off: off, refresh: refresh, call: call, start: start, stop: stop, _conns: CONNS, _collect: collect };
+    // ------------------------------------------------------------------
+    // Schalter „Immer live halten“ in der Geräteverwaltung (Karte „Zustand jetzt“, smarthome.shelly.js ab 3.0)
+    // ------------------------------------------------------------------
+    let refocus = '';
+    function mountAlwaysToggle() {
+        const S = global.SmartHomeShelly; if (!S || !S._ui || typeof S.device !== 'function') return;
+        const card = doc.querySelector('.shl-live'); if (!card || card.querySelector('.shl-always')) return;
+        const id = sid(S._ui.sel); if (!id) return; const d = S.device(id);
+        if (!d || (sid(d.vendor) || 'shelly') !== 'shelly' || Number(d.gen) === 1) return;
+        const lab = doc.createElement('label'); lab.className = 'shl-always'; lab.style.cssText = 'display:flex;gap:12px;align-items:flex-start;margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.1);cursor:pointer';
+        const sw = doc.createElement('span'); sw.style.cssText = 'position:relative;display:inline-block;flex:none;width:40px;height:22px;margin-top:1px';
+        const inp = doc.createElement('input'); inp.type = 'checkbox'; inp.setAttribute('role', 'switch'); inp.checked = isAlways(id); inp.style.cssText = 'position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:1';
+        const track = doc.createElement('span'), knob = doc.createElement('span');
+        track.style.cssText = 'position:absolute;inset:0;border-radius:11px;transition:background .15s'; knob.style.cssText = 'position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s';
+        const paint = () => { track.style.background = inp.checked ? '#e0423f' : 'rgba(255,255,255,.2)'; knob.style.transform = inp.checked ? 'translateX(18px)' : 'none'; };
+        paint(); sw.append(inp, track, knob);
+        const tx = doc.createElement('span'); tx.style.cssText = 'min-width:0;font-size:13px;line-height:1.4';
+        const b = doc.createElement('b'); b.textContent = 'Immer live halten'; b.style.cssText = 'display:block;font:700 12.5px Consolas,monospace';
+        const sm = doc.createElement('span'); sm.style.cssText = 'display:block;opacity:.7;font-size:12px'; sm.textContent = 'Auch dann aktuell halten, wenn der Raum gerade nicht angezeigt wird. Nur solange die Seite sichtbar ist und der Benutzer einen Container dieses Geräts sehen darf.';
+        tx.append(b, sm); lab.append(sw, tx); card.appendChild(lab);
+        inp.setAttribute('aria-label', 'Immer live halten'); inp.addEventListener('change', () => { paint(); refocus = id; setAlways(id, inp.checked); });
+        if (refocus === id) { refocus = ''; try { inp.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+    }
+    const mountTimer = setInterval(() => { try { mountAlwaysToggle(); } catch (e) { /* ignore */ } }, 700);
+    safe(() => { const S = global.SmartHomeShelly; if (S && typeof S.on === 'function') S.on(() => setTimeout(mountAlwaysToggle, 0)); });
+    if (mountTimer && mountTimer.unref) mountTimer.unref();
+
+    global.SmartHomeLive = { version: VERSION, config: config, configure: configure, status: status, deviceState: deviceState, hint: hint, hints: hints, watch: watch, unwatch: unwatch, isAlways: isAlways, setAlways: setAlways,
+        on: on, off: off, refresh: refresh, call: call, start: start, stop: stop, _conns: CONNS, _collect: collect, _scope: scope };
     const boot = () => { if (!started && config.enabled) start(); };
     if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', boot); else setTimeout(boot, 0);
 })(window);
