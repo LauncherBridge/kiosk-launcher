@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.commands.js  –  Befehlsbibliothek, Erkennungsregeln und Befehlsblock (Version 1.2)
+ * smarthome.commands.js  –  Befehlsbibliothek, Erkennungsregeln und Befehlsblock (Version 1.3)
  *
  * Einbindung (NACH smarthome.commandpacks.js, VOR smarthome.shelly.js):   <script src="smarthome.commands.js"></script>
  *
@@ -8,7 +8,8 @@
  *     erweitern: eigene Befehle zu einem vorhandenen Set hinzufügen, Befehle ändern oder ausblenden, Sets kopieren, eigene Hersteller/Sets/Regeln.
  *   - Regeln: Anhand der eingescannten Merkmale (Hersteller, Generation, Modell, Kanäle …) wird jedem Gerät automatisch das passende Set zugeordnet.
  *     Die Zuordnung ist jederzeit änderbar (Sets hinzufügen/entfernen, Regeln ändern) und wird live erklärt („Warum?“).
- *   - Befehlsblock: Er sitzt im Detail eines Geräts (Verwaltungsfenster). Parameter einstellen, URL/curl/PowerShell kopieren, einfache Befehle im Browser öffnen.
+ *   - Befehlsblock: Er sitzt im Detail eines Geräts (Verwaltungsfenster). Parameter einstellen, ▶ Ausführen, URL/curl/PowerShell kopieren (⋯). Seit 1.3: Unter-Reiter Steuern/Status/Konfiguration/System, je Befehl eine Karte;
+ *     „Erkannt als“ und die Sets stehen in der Übersicht des Geräts (renderSetPanel). Bibliotheks-Fenster verschiebbar, ohne Abdunkeln.
  *   - ▶ Ausführen sendet einen Befehl ausschließlich über den Shelly-Helfer (smarthome.shelly.js → 127.0.0.1); das Modul selbst spricht keine Geräte an.
  *   - 1.2: Bedienelemente mit role="button" per Tastatur (Enter/Leertaste), sichtbarer Fokusrahmen, kein Neuaufbau mitten in einer Eingabe.
  *
@@ -19,11 +20,61 @@
  * API: SmartHomeCommands.version · vendors() · sets(vendor) · set(id) · rules() · setsFor(device) · resolve(setId, cmdId, device, werte) · lint(setId, cmdId)
  *      renderBlock(deviceId) · openLibrary(opts) · registerPack(pack) · evalRule(rule, device) · fill(vorlage, variablen, optionen) · on(fn)
  * ========================================================================== */
+/* ---- SmartHomeWin: gemeinsamer Fenster-Baustein (verschieben, nach vorn holen, Position merken) – in mehreren Modulen identisch eingebettet ---- */
+(function (global) {
+    'use strict';
+    if (global.SmartHomeWin) return;
+    const doc = global.document, KEY = 'smarthome.win.';
+    let Z = 2147482000;
+    const load = k => { try { return JSON.parse(global.localStorage.getItem(KEY + k) || 'null'); } catch (e) { return null; } };
+    const save = (k, v) => { try { if (v) global.localStorage.setItem(KEY + k, JSON.stringify(v)); else global.localStorage.removeItem(KEY + k); } catch (e) { /* ignore */ } };
+    const NODRAG = 'button,a,input,select,textarea,summary,[data-nodrag]';
+    const small = () => global.innerWidth <= 600;                                          // auf Handys sind Fenster Vollbild: nicht verschiebbar
+    function clamp(box) {
+        const r = box.getBoundingClientRect(), W = global.innerWidth, H = global.innerHeight;
+        box.style.left = Math.min(Math.max(r.left, 200 - r.width), W - 200) + 'px'; box.style.top = Math.min(Math.max(r.top, 0), H - 50) + 'px';
+    }
+    /** ov: Hülle (ohne Abdunkeln), box: das Fenster, handle: Griff (Kopfzeile), key: Name zum Merken der Position */
+    function attach(ov, box, handle, key) {
+        ov.style.zIndex = String(++Z);
+        const front = () => { if (ov.style.zIndex !== String(Z)) ov.style.zIndex = String(++Z); };
+        box.addEventListener('pointerdown', front, true);
+        const pin = () => {
+            if (box.style.position === 'fixed') return; const r = box.getBoundingClientRect();
+            box.style.position = 'fixed'; box.style.left = r.left + 'px'; box.style.top = r.top + 'px'; box.style.width = r.width + 'px'; box.style.height = r.height + 'px'; box.style.margin = '0'; box.style.maxWidth = 'none'; box.style.maxHeight = 'none';
+        };
+        const persist = () => { if (key && box.style.position === 'fixed') { const r = box.getBoundingClientRect(); save(key, { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }); } };
+        const reset = () => { ['position', 'left', 'top', 'width', 'height', 'margin', 'maxWidth', 'maxHeight'].forEach(p => { box.style[p] = ''; }); if (key) save(key, null); };
+        // Startposition: gemerkt, sonst leicht versetzt zu schon offenen Fenstern (damit sie sich nicht exakt überdecken)
+        global.requestAnimationFrame(() => {
+            if (small()) return;
+            const others = Array.from(doc.querySelectorAll('.shl-box,.smc-box,.shi-box')).filter(b => b !== box).length, s = key && load(key);
+            if (s) { pin(); box.style.left = s.x + 'px'; box.style.top = s.y + 'px'; if (s.w > 300) box.style.width = Math.min(s.w, global.innerWidth - 10) + 'px'; if (s.h > 200) box.style.height = Math.min(s.h, global.innerHeight - 10) + 'px'; clamp(box); }
+            else if (others) { pin(); box.style.left = (parseFloat(box.style.left) + others * 34) + 'px'; box.style.top = (parseFloat(box.style.top) + others * 30) + 'px'; clamp(box); }
+        });
+        handle.style.touchAction = 'none'; handle.style.cursor = 'grab'; handle.title = handle.title || 'Zum Verschieben ziehen · Doppelklick: Position zurücksetzen';
+        handle.addEventListener('pointerdown', e => {
+            if (e.button > 0 || small() || (e.target.closest && e.target.closest(NODRAG))) return;
+            pin(); const sx = e.clientX, sy = e.clientY, r = box.getBoundingClientRect(), ox = r.left, oy = r.top;
+            try { handle.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ } handle.style.cursor = 'grabbing'; box.classList.add('shw-drag');
+            const mv = ev => { box.style.left = (ox + ev.clientX - sx) + 'px'; box.style.top = (oy + ev.clientY - sy) + 'px'; };
+            const up = () => { handle.removeEventListener('pointermove', mv); handle.removeEventListener('pointerup', up); handle.removeEventListener('pointercancel', up); handle.style.cursor = 'grab'; box.classList.remove('shw-drag'); clamp(box); persist(); };
+            handle.addEventListener('pointermove', mv); handle.addEventListener('pointerup', up); handle.addEventListener('pointercancel', up);
+        });
+        handle.addEventListener('dblclick', e => { if (e.target.closest && e.target.closest(NODRAG)) return; reset(); });
+        let t = 0; const rs = () => { if (box.style.position === 'fixed') { clamp(box); clearTimeout(t); t = setTimeout(persist, 300); } };
+        global.addEventListener('resize', rs);
+        let ro = null; if (global.ResizeObserver) { ro = new global.ResizeObserver(() => { clearTimeout(t); t = setTimeout(persist, 400); }); ro.observe(box); }
+        return { front: front, reset: reset, detach: () => { global.removeEventListener('resize', rs); if (ro) ro.disconnect(); } };
+    }
+    global.SmartHomeWin = { attach: attach, version: '1.0' };
+})(window);
+
 (function (global) {
     'use strict';
     if (global.SmartHomeCommands) return;
 
-    const VERSION = '1.2';
+    const VERSION = '1.3';
     const doc = global.document;
     const LS_KEY = 'smarthome.commands';
     const isObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
@@ -335,8 +386,8 @@
         const st = h('style', { id: 'smc-style' });
         st.textContent = [
             '.smc-ov,.smc-ov *,.smc-block,.smc-block *{box-sizing:border-box}',
-            '.smc-ov{position:fixed;inset:0;z-index:2147482400;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.62);backdrop-filter:blur(6px);font-family:"Segoe UI",Roboto,Arial,sans-serif;color:#fff;text-align:left}',
-            '.smc-box{position:relative;display:flex;flex-direction:column;max-width:97vw;max-height:95vh;background:linear-gradient(160deg,rgba(38,12,12,.98),rgba(12,10,10,.99));border:1px solid rgba(255,80,80,.38);border-radius:16px;box-shadow:0 20px 70px rgba(0,0,0,.85)}',
+            '.smc-ov{position:fixed;inset:0;z-index:2147482400;display:flex;align-items:center;justify-content:center;pointer-events:none;font-family:"Segoe UI",Roboto,Arial,sans-serif;color:#fff;text-align:left}',
+            '.smc-box{position:relative;display:flex;flex-direction:column;max-width:97vw;max-height:95vh;background:linear-gradient(160deg,rgba(38,12,12,.98),rgba(12,10,10,.99));border:1px solid rgba(255,80,80,.45);border-radius:16px;pointer-events:auto;box-shadow:0 30px 90px rgba(0,0,0,.92),0 0 0 1px rgba(0,0,0,.75),0 0 54px rgba(255,60,60,.2);outline:none}.smc-box.shw-drag{box-shadow:0 40px 120px rgba(0,0,0,.95),0 0 0 1px rgba(255,90,90,.6),0 0 70px rgba(255,60,60,.3);opacity:.96}',
             '.smc-head{display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid rgba(255,255,255,.08)}.smc-head h2{margin:0;font-size:17px;font-weight:600;flex:1;color:#fff}',
             '.smc-x{border:0;background:rgba(255,255,255,.08);color:#fff;width:32px;height:32px;border-radius:50%;font-size:17px;cursor:pointer;padding:0}.smc-x:hover{background:rgba(255,255,255,.18)}',
             '.smc-btn{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#fff;border-radius:8px;padding:7px 13px;cursor:pointer;font:inherit;font-size:13px;margin:0;white-space:nowrap}.smc-btn:hover{background:rgba(255,255,255,.16)}.smc-btn:disabled{opacity:.4;cursor:default}',
@@ -360,7 +411,8 @@
             '.smc-cb{display:none;padding:6px 12px 12px}.smc-card.open>.smc-cb{display:block}',
             '.smc-vars{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px 12px;margin:8px 0;padding:8px 10px;border-radius:10px;background:rgba(255,184,108,.07);border:1px solid rgba(255,184,108,.25)}.smc-vars label{font-size:11.5px;opacity:.85;display:block;margin-bottom:2px}',
             '.smc-cat{font-size:11px;letter-spacing:.07em;text-transform:uppercase;opacity:.6;font-weight:600;margin:14px 0 4px}',
-            '.smc-cmd{border-top:1px solid rgba(255,255,255,.07);padding:8px 2px}.smc-cmd:first-of-type{border-top:0}',
+            '.smc-cmd{position:relative;margin:12px 0;padding:12px 14px 12px 18px;border-radius:12px;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.04));border:1px solid rgba(255,255,255,.17);box-shadow:0 6px 18px rgba(0,0,0,.55),0 1px 0 rgba(255,255,255,.06) inset;overflow:hidden}',
+            '.smc-cmd:before{content:"";position:absolute;left:0;top:0;bottom:0;width:5px;background:#2ecc71;box-shadow:0 0 12px rgba(46,204,113,.55)}.smc-cmd.risk-write:before{background:#ffb86c;box-shadow:0 0 12px rgba(255,184,108,.55)}.smc-cmd.risk-danger:before{background:#ff5a5a;box-shadow:0 0 12px rgba(255,90,90,.7)}.smc-cmd.risk-danger{border-color:rgba(255,90,90,.38)}',
             '.smc-ctop{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.smc-ctop b{font-size:13.5px;font-weight:600}',
             '.smc-dot{width:9px;height:9px;border-radius:50%;flex:none;background:#2ecc71;box-shadow:0 0 6px rgba(46,204,113,.6)}.smc-dot.write{background:#ffb86c;box-shadow:0 0 6px rgba(255,184,108,.6)}.smc-dot.danger{background:#ff5a5a;box-shadow:0 0 6px rgba(255,90,90,.7)}',
             '.smc-ctrls{display:flex;flex-wrap:wrap;gap:8px 12px;margin:6px 0 2px}.smc-p{display:flex;flex-direction:column;gap:2px;font-size:11.5px;opacity:.95;min-width:96px}.smc-p>span{opacity:.75}.smc-p .smc-in{padding:4px 8px;font-size:12.5px}.smc-p input[type=color]{padding:0;height:30px;width:54px;border:0;background:transparent;cursor:pointer}.smc-p .rg{display:flex;align-items:center;gap:6px}.smc-p input[type=range]{width:120px;accent-color:#ff5a5a}.smc-p .rg .smc-in{width:70px}',
@@ -369,6 +421,15 @@
             '.smc-act{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}',
             '.smc-empty{padding:26px 12px;text-align:center;opacity:.75}',
             '.smc-bslot{display:inline-flex}',
+            '.smc-prev{border:0!important;background:#040202!important;box-shadow:inset 0 2px 8px rgba(0,0,0,.9),inset 0 0 0 1px rgba(0,0,0,.65)}',
+            '.smc-cnote{font-size:12px;opacity:.7;margin:3px 0 4px}.smc-more{padding:1px 10px;font-size:17px;line-height:1.1}',
+            '.smc-settag{font:11px Consolas,monospace;opacity:.65;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:1px 6px}',
+            '.smc-bh .smc-in{flex:1;min-width:140px}.smc-setf{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}',
+            '.smc-fchip{border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.05);color:#ddd;border-radius:999px;padding:4px 11px;font:12.5px Consolas,monospace;cursor:pointer}.smc-fchip:hover{color:#fff;border-color:rgba(255,255,255,.4)}.smc-fchip.on{background:rgba(74,144,226,.24);border-color:#4a90e2;color:#fff}',
+            '.smc-subtabs{display:flex;gap:2px;margin:10px 0 4px;border-bottom:1px solid rgba(255,255,255,.16);overflow-x:auto}.smc-subtab{position:relative;background:transparent;border:0;color:#aaa;padding:9px 12px;font:13px Consolas,"Courier New",monospace;cursor:pointer;white-space:nowrap;margin:0}.smc-subtab:hover{color:#fff}',
+            '.smc-subtab[aria-selected="true"]{color:#4a90e2;font-weight:700}.smc-subtab[aria-selected="true"]:after{content:"";position:absolute;left:6px;right:6px;bottom:-1px;height:2px;background:#4a90e2;border-radius:2px}.smc-subtab .n{margin-left:6px;font-size:11px;opacity:.7}',
+            '.smc-access{border:1px solid rgba(255,184,108,.3);border-radius:10px;background:rgba(255,184,108,.05);margin:8px 0}.smc-ahead{display:flex;width:100%;align-items:center;gap:8px;border:0!important;background:transparent!important}.smc-abody{display:none;padding:0 12px 10px}.smc-access.open .smc-abody{display:block}',
+            '.smc-callout{border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.45;border:1px solid rgba(255,184,77,.4);background:rgba(255,184,77,.07)}.smc-callout b{display:block;margin-bottom:2px}.smc-btn.ghost{background:transparent;border-color:rgba(255,255,255,.18)}',
             '.smc-btn.run{border-color:rgba(46,204,113,.55);background:rgba(46,204,113,.16);font-weight:600}.smc-btn.run:hover{background:rgba(46,204,113,.32)}.smc-btn.run:disabled{opacity:.45}',
             '.smc-run{margin-top:4px}',
             '.smc-conf{margin:6px 0;padding:9px 11px;border-radius:10px;border:1px solid rgba(255,184,108,.5);background:rgba(255,184,108,.1)}.smc-conf.dan{border-color:rgba(255,90,90,.65);background:rgba(255,60,60,.12)}',
@@ -376,7 +437,7 @@
             '.smc-rbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.smc-rhead{font-weight:600;font-size:13px;overflow-wrap:anywhere}.smc-rhead.ok{color:#8ff0b0}.smc-rhead.warn{color:#ffd9a3}.smc-rhead.dan{color:#ffb3b3}',
             '.smc-rpre,.smc-rmsg pre{margin:6px 0 2px;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.5);font:12px/1.45 Consolas,"Courier New",monospace;max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#e9dede}',
             /* Bibliothek */
-            '.smc-lib{width:1320px;height:min(92vh,880px)}',
+            '.smc-lib{width:1320px;height:min(92vh,880px);overflow:hidden;resize:both;min-width:640px;min-height:420px}',
             '.smc-body{flex:1;min-height:0;display:flex}',
             '.smc-left{width:232px;flex:none;border-right:1px solid rgba(255,255,255,.08);padding:10px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}',
             '.smc-v{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:10px;cursor:pointer;border:1px solid transparent}.smc-v:hover{background:rgba(255,255,255,.08)}.smc-v.on{background:rgba(255,70,70,.22);border-color:rgba(255,90,90,.5)}.smc-v .ic{font-size:20px;width:26px;text-align:center}.smc-v .tx{flex:1;min-width:0}.smc-v .tx b{display:block;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.smc-v .tx small{opacity:.65;font-size:11.5px}',
@@ -402,13 +463,14 @@
     }
     function overlay(cls, title) {
         injectStyles();
-        const ov = h('div', { class: 'smc-ov' }), box = h('div', { class: 'smc-box ' + cls, role: 'dialog', 'aria-modal': 'true', 'aria-label': title });
-        const x = h('button', { class: 'smc-x', type: 'button', 'aria-label': 'Schließen', text: '×' });
+        const ov = h('div', { class: 'smc-ov' }), box = h('div', { class: 'smc-box ' + cls, role: 'dialog', 'aria-label': title, tabindex: '-1' });
+        const x = h('button', { class: 'smc-x', type: 'button', 'aria-label': 'Schließen', title: 'Schließen (Esc)', text: '×' });
         const head = h('div', { class: 'smc-head' }, h('h2', { text: title }), x);
         box.appendChild(head); ov.appendChild(box); doc.body.appendChild(ov);
-        const st = { onClose: null }, esc = ev => { if (ev.key === 'Escape' && !doc.querySelector('.smc-menu')) { ev.stopPropagation(); close(); } };
-        const close = () => { if (ov.parentNode) ov.remove(); doc.removeEventListener('keydown', esc, true); if (st.onClose) st.onClose(); };
-        doc.addEventListener('keydown', esc, true); x.addEventListener('click', close); ov.addEventListener('pointerdown', ev => { if (ev.target === ov) close(); });
+        const st = { onClose: null }, win = global.SmartHomeWin ? global.SmartHomeWin.attach(ov, box, head, 'smc.' + String(cls).split(' ')[0]) : null;
+        const close = () => { if (!ov.parentNode) return; ov.remove(); if (win) win.detach(); if (st.onClose) st.onClose(); };
+        box.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !doc.querySelector('.smc-menu')) { ev.stopPropagation(); close(); } });
+        x.addEventListener('click', close); setTimeout(() => { try { box.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }, 0);
         return { ov: ov, box: box, head: head, close: close, st: st };
     }
     function openMenu(anchor, build) {
@@ -527,7 +589,7 @@
         refresh(); render();
         return { btn: btn, box: box, refresh: refresh, render: render, run: run };
     }
-    async function testAllReads(set, dev, st, btn) {
+    async function testAllReads(set, dev, st, btn, quiet) {
         const list = set.cmds.filter(c => c.risk === 'read' && (c.proto || set.proto || 'http') !== 'mqtt');
         if (!list.length) { toast('In diesem Set gibt es keine Lese-Befehle zum Testen.'); return; }
         if (!canExec()) { toast('Dafür fehlt das Recht „Befehle an Geräte senden“.'); return; }
@@ -543,6 +605,7 @@
             if (res.ok && res.status >= 200 && res.status < 300) ok++; else bad++;
             if (!res.ok && res.error === 'network' && /Keine Antwort|abgelehnt|nicht erreichbar/.test(res.message || '') && i >= 2 && ok === 0) { stopMsg = 'Das Gerät antwortet nicht: ' + res.message; break; }
         }
+        if (quiet) return { ok: ok, bad: bad, skip: skip, stopMsg: stopMsg };
         if (block) { block.__busy = false; buildBlock(block, block.getAttribute('data-dev')); }
         toast(stopMsg ? 'Abgebrochen: ' + stopMsg : 'Test fertig: ' + ok + ' erfolgreich, ' + bad + ' mit Fehler/Hinweis' + (skip ? ', ' + skip + ' übersprungen (Angaben fehlen)' : '') + '.');
     }
@@ -554,6 +617,8 @@
         const el = h('div', { class: 'smc-block', 'data-dev': deviceId });
         BLOCKS.add(el); buildBlock(el, deviceId); return el;
     }
+    function renderSetPanel(deviceId) { injectStyles(); const el = h('div', { class: 'smc-block smc-sets', 'data-dev': deviceId, 'data-kind': 'sets' }); BLOCKS.add(el); buildSetPanel(el, deviceId); return el; }
+    const rebuild = el => (el.getAttribute('data-kind') === 'sets' ? buildSetPanel : buildBlock)(el, el.getAttribute('data-dev'));
     // Neu aufbauen – aber nie mitten in einer Eingabe (sonst gehen getippte Parameter verloren); dann nach dem Verlassen des Felds
     const typing = el => el.contains(doc.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(doc.activeElement.tagName);
     function refreshBlocks() {
@@ -561,10 +626,10 @@
             if (!el.isConnected) { BLOCKS.delete(el); return; }
             if (el.__busy) return;
             if (typing(el)) {
-                if (!el.__defer) { el.__defer = true; el.addEventListener('focusout', function f() { setTimeout(() => { if (typing(el)) return; el.removeEventListener('focusout', f); el.__defer = false; if (el.isConnected && !el.__busy) buildBlock(el, el.getAttribute('data-dev')); }, 0); }); }
+                if (!el.__defer) { el.__defer = true; el.addEventListener('focusout', function f() { setTimeout(() => { if (typing(el)) return; el.removeEventListener('focusout', f); el.__defer = false; if (el.isConnected && !el.__busy) rebuild(el); }, 0); }); }
                 return;
             }
-            buildBlock(el, el.getAttribute('data-dev'));
+            rebuild(el);
         });
     }
     on(refreshBlocks);
@@ -609,89 +674,123 @@
             else { item('📋 Adresse (URL)', r.url); item('📋 curl-Befehl', r.curl); item('📋 PowerShell', r.ps); if (r.body) item('📋 Nur den Body', r.body); }
         });
     }
-    function cmdRow(set, cmd, dev, st, refreshers) {
-        const key = set.id + '/' + cmd.id, vals = st.vals[key] || (st.vals[key] = {});
-        const row = h('div', { class: 'smc-cmd', 'data-cmd': cmd.id });
+    // ---- Befehlskarte (1.3): eine eigene Karte je Befehl, Farbbalken nach Risiko, URL als eingelassenes Feld
+    const SUBS = [['', 'Alle'], ['steuern', 'Steuern'], ['status', 'Status lesen'], ['konfig', 'Konfiguration'], ['system', 'System']];
+    function cmdRow(set, cmd, dev, st, refreshers, el) {
+        const key = set.id + '/' + cmd.id, vals = st.vals[key] || (st.vals[key] = {}), risk = cmd.risk || 'write';
+        const card = h('div', { class: 'smc-cmd risk-' + risk, 'data-cmd': cmd.id, role: 'group', 'aria-label': cmd.name });
         const slot = h('span', { class: 'smc-bslot' }), fillSlot = () => { slot.replaceChildren(); const b = stateBadge(set.id, cmd); if (b) slot.appendChild(b); };
-        const top = h('div', { class: 'smc-ctop' }, h('span', { class: 'smc-dot ' + cmd.risk, title: (RISK[cmd.risk] || RISK.write).label }), h('b', { text: cmd.name }),
-            slot,
-            cmd.risk === 'danger' ? h('span', { class: 'smc-badge dan', text: 'Vorsicht' }) : null, cmd._user ? h('span', { class: 'smc-badge blue', text: 'eigen' }) : (cmd._edited ? h('span', { class: 'smc-badge blue', text: 'angepasst' }) : null));
+        const more = h('button', { class: 'smc-btn sm ghost smc-more', type: 'button', 'aria-label': 'Mehr zu „' + cmd.name + '“', title: 'Kopieren, Bibliothek …', text: '⋯' });
+        const top = h('div', { class: 'smc-ctop' }, h('b', { text: cmd.name }), slot,
+            risk === 'danger' ? h('span', { class: 'smc-badge dan', text: 'Vorsicht' }) : (risk === 'write' ? h('span', { class: 'smc-badge warn', text: 'ändert etwas' }) : h('span', { class: 'smc-badge ok', text: 'nur lesen' })),
+            cmd._user ? h('span', { class: 'smc-badge blue', text: 'eigen' }) : (cmd._edited ? h('span', { class: 'smc-badge blue', text: 'angepasst' }) : null), h('span', { style: 'flex:1' }), more);
         const ctrls = h('div', { class: 'smc-ctrls' }), prev = h('div', { class: 'smc-prev' }), act = h('div', { class: 'smc-act' });
         fillSlot(); let last = null, runner = null;
         const upd = () => {
             last = resolveCmd(set, cmd, dev, vals); prev.replaceChildren();
             prev.appendChild(h('span', { class: 'smc-m ' + (last.proto === 'mqtt' ? 'MQTT' : last.method), text: last.proto === 'mqtt' ? (last.sub ? 'SUB' : 'MQTT') : last.method }));
             prev.appendChild(h('code', { class: last.ok ? '' : 'miss', text: last.proto === 'mqtt' ? last.display : (last.url + (last.body ? '\n' + last.body : '')), title: last.ok ? '' : 'Es fehlen Angaben: ' + last.missing.join(', ') }));
-            if (openBtn) openBtn.disabled = !canOpen();
             if (runner) runner.refresh();
         };
-        const canOpen = () => last && last.proto !== 'mqtt' && last.method === 'GET' && last.risk !== 'danger' && last.ok;
         (cmd.params || []).forEach(p => ctrls.appendChild(paramControl(p, dev, vals, upd)));
-        const cp = h('button', { class: 'smc-btn sm', type: 'button', text: '📋 Kopieren ▾', onclick: ev => { if (last) copyMenu(ev.currentTarget, last); } });
-        const openBtn = set.proto === 'mqtt' || cmd.proto === 'mqtt' ? null : h('button', { class: 'smc-btn sm', type: 'button', text: '↗ Im Browser öffnen', title: 'Nur für einfache GET-Befehle. „Vorsicht“-Befehle lassen sich nur kopieren.', onclick: () => {
-            if (!canOpen()) return;
-            if (last.risk === 'write' && !global.confirm('„' + cmd.name + '“ ändert etwas am Gerät.\n\nJetzt in einem neuen Tab ausführen?\n\n' + last.url)) return;
-            global.open(last.url, '_blank', 'noopener,noreferrer');
-        } });
+        more.addEventListener('click', ev => { const r = last; openMenu(ev.currentTarget, (m, close) => {
+            const item = (t, fn) => m.appendChild(h('button', { type: 'button', text: t, onclick: () => { close(); fn(); } }));
+            if (r) { if (r.proto === 'mqtt') { item('\uD83D\uDCCB mosquitto-Befehl kopieren', () => copyText(r.line)); item('\uD83D\uDCCB Thema kopieren', () => copyText(r.topic)); if (r.payload) item('\uD83D\uDCCB Nachricht kopieren', () => copyText(r.payload)); }
+                else { item('\uD83D\uDCCB Adresse (URL) kopieren', () => copyText(r.url)); item('\uD83D\uDCCB curl-Befehl kopieren', () => copyText(r.curl)); item('\uD83D\uDCCB PowerShell kopieren', () => copyText(r.ps)); if (r.body) item('\uD83D\uDCCB Body kopieren', () => copyText(r.body)); } }
+            item('\uD83D\uDCDA In der Bibliothek ansehen', () => openLibrary({ set: set.id })); if (set.src) item('\uD83D\uDCD6 Hersteller-Dokumentation', () => global.open(set.src, '_blank', 'noopener,noreferrer'));
+        }); });
         runner = makeRunner({ set: () => set, cmd: () => cmd, dev: () => dev, vals: () => vals, key: key, st: st, onAfter: fillSlot });
-        act.append(runner.btn, cp); if (openBtn) act.append(openBtn);
-        if (cmd.note) act.append(h('span', { class: 'smc-note', style: 'margin:0 0 0 4px;align-self:center', text: 'ℹ ' + cmd.note }));
-        row.append(top, ctrls, prev, act, runner.box); refreshers.push(upd); upd(); return row;
+        act.append(runner.btn);
+        card.append(...[top, cmd.note ? h('div', { class: 'smc-cnote', text: cmd.note }) : null, ctrls, prev, act, runner.box].filter(Boolean)); refreshers.push(upd); upd(); return card;
     }
-    function setCard(entry, dev, st) {
-        const set = entry.set, open = st.open[set.id] !== undefined ? st.open[set.id] : false;
-        const card = h('div', { class: 'smc-card' + (open ? ' open' : ''), 'data-set': set.id });
-        const unv = set.cmds.filter(c => c.unv && !(testedOf(set.id, c.id) || {}).ok).length, ven = vendorById(set.vendor);
-        const head = h('div', { class: 'smc-ch', role: 'button', tabindex: '0' }, h('span', { text: ven.icon }), h('span', { class: 't', text: set.name }),
-            h('span', { class: 'smc-badge ' + (entry.how === 'auto' ? 'ok' : 'warn'), text: entry.how === 'auto' ? 'automatisch' : 'manuell' }), h('span', { class: 'smc-badge', text: set.cmds.length + ' Befehle' }));
-        const toggle = () => { st.open[set.id] = !card.classList.contains('open'); card.classList.toggle('open'); };
-        head.addEventListener('click', toggle); head.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
-        const body = h('div', { class: 'smc-cb' }), refreshers = [];
-        if (set.desc) body.appendChild(h('div', { class: 'smc-note', text: set.desc }));
-        const meta = h('div', { class: 'smc-chips' }, h('span', { class: 'smc-badge', text: (set.proto || 'http') === 'mqtt' ? 'MQTT' : (str(set.scheme || 'http').toUpperCase() + (set.port ? ' · Port ' + set.port : '')) }),
-            set.auth && set.auth !== 'none' ? h('span', { class: 'smc-badge', text: 'Anmeldung: ' + ({ digest: 'Digest', basic: 'Basic', query: 'Parameter' }[set.auth] || set.auth) }) : null,
-            unv ? h('span', { class: 'smc-badge warn', text: '◔ ' + unv + ' ungeprüft' }) : null, set.src ? h('a', { class: 'smc-lnk', href: set.src, target: '_blank', rel: 'noopener noreferrer', text: '📖 Dokumentation' }) : null);
-        body.appendChild(meta);
-        if (set.auth === 'digest' || set.auth === 'basic') {                                 // Geräte-Passwort für ▶ Ausführen
+    /** Zugang & Variablen (Passwörter, Tokens, IDs) – eingeklappt, damit der Block ruhig bleibt */
+    function accessPanel(sets, dev, st, refreshers, el) {
+        const items = sets.filter(s => s.auth === 'digest' || s.auth === 'basic' || (s.vars || []).length); if (!items.length) return null;
+        const sys = sysVars(dev); let miss = 0;
+        items.forEach(s => (s.vars || []).forEach(v => { if (!filled(varValue(s, v, dev, sys)) && !v.def) miss++; }));
+        const box = h('div', { class: 'smc-access' + (st.accessOpen ? ' open' : '') });
+        const head = h('button', { class: 'smc-btn sm ghost smc-ahead', type: 'button', 'aria-expanded': st.accessOpen ? 'true' : 'false' }, h('span', { text: '\uD83D\uDD11 Zugang & Variablen' }), miss ? h('span', { class: 'smc-badge warn', text: '⚠ ' + miss + ' fehlen' }) : h('span', { class: 'smc-badge', text: 'ok' }), h('span', { style: 'flex:1' }), h('span', { text: st.accessOpen ? '▾' : '▸' }));
+        head.addEventListener('click', () => { st.accessOpen = !st.accessOpen; box.classList.toggle('open', st.accessOpen); head.setAttribute('aria-expanded', st.accessOpen ? 'true' : 'false'); head.lastChild.textContent = st.accessOpen ? '▾' : '▸'; });
+        const body = h('div', { class: 'smc-abody' });
+        if (items.some(s => s.auth === 'digest' || s.auth === 'basic')) {                  // ein Geräte-Passwort für alle Sets dieses Geräts
             const pw = h('input', { class: 'smc-in', type: 'password', autocomplete: 'off', placeholder: 'nur nötig, wenn am Gerät ein Passwort gesetzt ist', value: PW[dev.id] || '', 'aria-label': 'Passwort des Geräts' });
             pw.addEventListener('input', () => { PW[dev.id] = pw.value; refreshers.forEach(f => f()); });
-            body.appendChild(h('div', { class: 'smc-vars' }, h('div', null, h('label', { text: 'Passwort des Geräts 🔒 (Benutzer „admin“)' }), pw)));
+            body.appendChild(h('div', { class: 'smc-vars', style: 'margin-top:8px' }, h('div', null, h('label', { text: 'Passwort des Geräts \uD83D\uDD12 (Benutzer „admin“)' }), pw)));
         }
-        if (set.cmds.some(c => c.risk === 'read') && (set.proto || 'http') !== 'mqtt') {
-            const tb = h('button', { class: 'smc-btn sm', type: 'button', text: '▶ Alle Lese-Befehle testen', title: 'Sendet nur Befehle, die nichts verändern (Status, Info …), nacheinander an dieses Gerät und merkt sich, welche funktionieren.', disabled: !canExec() || !dev || dev.id === '__sample', onclick: () => testAllReads(set, dev, st, tb) });
-            body.appendChild(h('div', { class: 'smc-act', style: 'margin:4px 0 6px' }, tb, h('span', { class: 'smc-note', style: 'margin:0;align-self:center', text: 'Ändert nichts am Gerät.' })));
-        }
-        if ((set.vars || []).length) {
-            const vb = h('div', { class: 'smc-vars' });
-            set.vars.forEach(v => {
+        items.filter(s => (s.vars || []).length).forEach(set => {
+            body.appendChild(h('div', { class: 'smc-cat', style: 'margin-top:8px', text: set.name }));
+            const grid = h('div', { class: 'smc-vars' });
+            (set.vars || []).forEach(v => {
                 const inp = h('input', { class: 'smc-in', type: v.secret ? 'password' : 'text', autocomplete: 'off', placeholder: v.secret ? 'wird nicht gespeichert' : str(v.hint), value: v.secret ? (SECRETS[vkey(set, v)] || '') : varValue(set, v, dev, sysVars(dev)), 'aria-label': v.label });
-                inp.addEventListener('input', () => { const val = inp.value; if (v.secret) SECRETS[vkey(set, v)] = val; else { clearTimeout(inp.__t); inp.__t = setTimeout(() => { el().__busy = true; setVarValue(dev.id, set, v, val); refreshers.forEach(f => f()); setTimeout(() => { el().__busy = false; }, 200); }, 350); if (v.global) { /* sofort lesbar */ } } refreshers.forEach(f => f()); });
-                vb.appendChild(h('div', null, h('label', { text: v.label + (v.secret ? ' 🔒' : '') + (v.global ? ' (für alle Geräte)' : '') }), inp));
+                inp.addEventListener('input', () => { const val = inp.value; if (v.secret) SECRETS[vkey(set, v)] = val; else { clearTimeout(inp.__t); inp.__t = setTimeout(() => { el.__busy = true; setVarValue(dev.id, set, v, val); refreshers.forEach(f => f()); setTimeout(() => { el.__busy = false; }, 200); }, 350); } refreshers.forEach(f => f()); });
+                grid.appendChild(h('div', null, h('label', { text: v.label + (v.secret ? ' \uD83D\uDD12' : '') + (v.global ? ' (für alle Geräte)' : '') }), inp));
             });
-            body.appendChild(vb);
-            body.appendChild(h('div', { class: 'smc-note', style: 'margin-top:-4px', text: 'Passwörter und Tokens werden nicht gespeichert und müssen nach dem Neuladen neu eingetragen werden.' }));
-        }
-        function el() { return card.closest('.smc-block') || { __busy: false }; }
-        const q = st.q.trim().toLowerCase(), groups = {};
-        set.cmds.forEach(c => { if (q && (c.name + ' ' + str(c.path) + ' ' + str(c.topic) + ' ' + str(c.id)).toLowerCase().indexOf(q) < 0) return; (groups[c.cat] = groups[c.cat] || []).push(c); });
-        CATS.forEach(([k, label]) => { if (!groups[k]) return; body.appendChild(h('div', { class: 'smc-cat', text: label })); groups[k].forEach(c => body.appendChild(cmdRow(set, c, dev, st, refreshers))); });
-        if (!Object.keys(groups).length) body.appendChild(h('div', { class: 'smc-note', text: 'Keine Befehle für diesen Suchbegriff.' }));
-        if (q && Object.keys(groups).length && !card.classList.contains('open')) card.classList.add('open');
-        card.append(head, body); return card;
+            body.appendChild(grid);
+        });
+        body.appendChild(h('div', { class: 'smc-note', text: 'Passwörter und Tokens werden nicht gespeichert und müssen nach dem Neuladen neu eingetragen werden.' }));
+        box.append(head, body); return box;
+    }
+    async function testSets(sets, dev, st, btn, el) {
+        if (!canExec()) { toast('Dafür fehlt das Recht „Befehle an Geräte senden“.'); return; }
+        el.__busy = true; btn.disabled = true; let ok = 0, bad = 0, skip = 0, stopMsg = '';
+        for (const s of sets) { const r = (await testAllReads(s, dev, st, btn, true)) || { ok: 0, bad: 0, skip: 0, stopMsg: '' }; ok += r.ok; bad += r.bad; skip += r.skip; if (r.stopMsg) { stopMsg = r.stopMsg; break; } }
+        el.__busy = false; buildBlock(el, el.getAttribute('data-dev'));
+        toast(stopMsg ? 'Abgebrochen: ' + stopMsg : 'Test fertig: ' + ok + ' erfolgreich, ' + bad + ' mit Fehler/Hinweis' + (skip ? ', ' + skip + ' übersprungen (Angaben fehlen)' : '') + '.');
     }
     function buildBlock(el, id) {
         const dev = deviceById(id), st = bstOf(id); el.replaceChildren();
         if (!dev) { el.appendChild(h('div', { class: 'smc-empty', text: 'Gerät nicht gefunden.' })); return; }
+        const info = setsFor(dev), manage = canEdit(), refreshers = [];
+        if (!info.active.length) {
+            el.appendChild(h('div', { class: 'smc-callout' }, h('b', { text: 'Noch keine Befehle für dieses Gerät' }), 'Es passt keine Regel. Wähle in der Übersicht ein Set oder lege eine Regel an, damit solche Geräte künftig automatisch erkannt werden.',
+                h('div', { class: 'smc-act', style: 'margin-top:8px' }, manage ? h('button', { class: 'smc-btn sm', type: 'button', text: '＋ Regel für dieses Gerät anlegen', onclick: () => openLibrary({ newRuleFor: id }) }) : null, h('button', { class: 'smc-btn sm', type: 'button', text: '\uD83D\uDCDA Bibliothek', onclick: () => openLibrary({ vendor: vendorOf(dev) }) }))));
+            return;
+        }
+        let sets = info.active.map(a => a.set); if (st.setF && !sets.some(s => s.id === st.setF)) st.setF = ''; const allSets = sets; if (st.setF) sets = sets.filter(s => s.id === st.setF);
+        const q = st.q.trim().toLowerCase(), pool = [];
+        sets.forEach(s => s.cmds.forEach(c => { if (q && (c.name + ' ' + str(c.path) + ' ' + str(c.topic) + ' ' + str(c.id) + ' ' + str(c.note)).toLowerCase().indexOf(q) < 0) return; pool.push({ s: s, c: c }); }));
+        const cnt = { '': pool.length }; pool.forEach(x => { cnt[x.c.cat] = (cnt[x.c.cat] || 0) + 1; });
+        if (st.sub && !cnt[st.sub]) st.sub = '';
+        // Kopfzeile
+        const search = h('input', { class: 'smc-in', type: 'search', placeholder: 'Befehle suchen …', 'aria-label': 'Befehle suchen', value: st.q });
+        search.addEventListener('input', () => { clearTimeout(search.__t); search.__t = setTimeout(() => { st.q = search.value; el.__busy = false; buildBlock(el, id); const nq = el.querySelector('input[type=search]'); if (nq) { nq.focus(); nq.setSelectionRange(nq.value.length, nq.value.length); } }, 200); });
+        el.appendChild(h('div', { class: 'smc-bh' }, search, h('button', { class: 'smc-btn sm', type: 'button', text: '\uD83D\uDCDA Bibliothek', onclick: () => openLibrary({ vendor: vendorOf(dev) }) })));
+        // Set-Auswahl (nur wenn mehrere Sets aktiv)
+        if (allSets.length > 1) {
+            const row = h('div', { class: 'smc-setf', role: 'group', 'aria-label': 'Befehls-Set' });
+            const chip = (sid, label) => h('button', { class: 'smc-fchip' + ((st.setF || '') === sid ? ' on' : ''), type: 'button', 'aria-pressed': (st.setF || '') === sid ? 'true' : 'false', text: label, onclick: () => { st.setF = sid; buildBlock(el, id); } });
+            row.append(chip('', 'Alle Sets'), ...allSets.map(s => chip(s.id, s.name.replace(/^Gen\d\+? · /, '')))); el.appendChild(row);
+        }
+        // Unter-Reiter
+        const tabs = h('div', { class: 'smc-subtabs', role: 'tablist', 'aria-label': 'Art der Befehle' });
+        SUBS.forEach(([k, label]) => { const n = cnt[k] || 0; if (k && !n) return; tabs.appendChild(h('button', { class: 'smc-subtab', type: 'button', role: 'tab', 'aria-selected': (st.sub || '') === k ? 'true' : 'false', onclick: () => { st.sub = k; buildBlock(el, id); } }, label, h('span', { class: 'n', text: String(n) }))); });
+        el.appendChild(tabs);
+        // Zugang und Test
+        const acc = accessPanel(sets, dev, st, refreshers, el); if (acc) el.appendChild(acc);
+        const testable = sets.filter(s => (s.proto || 'http') !== 'mqtt' && s.cmds.some(c => c.risk === 'read')), nRead = testable.reduce((n, s) => n + s.cmds.filter(c => c.risk === 'read').length, 0);
+        if (nRead && (!st.sub || st.sub === 'status')) {
+            const tb = h('button', { class: 'smc-btn sm', type: 'button', text: '▶ ' + nRead + ' Lese-Befehle testen', title: 'Sendet nur Befehle, die nichts verändern (Status, Info …), nacheinander an dieses Gerät und merkt sich, welche funktionieren.', disabled: !canExec() || dev.id === '__sample' });
+            tb.addEventListener('click', () => testSets(testable, dev, st, tb, el)); el.appendChild(h('div', { class: 'smc-act', style: 'margin:8px 0 2px' }, tb, h('span', { class: 'smc-note', style: 'margin:0;align-self:center', text: 'Ändert nichts am Gerät.' })));
+        }
+        // Karten
+        const shown = pool.filter(x => !st.sub || x.c.cat === st.sub);
+        if (!shown.length) { el.appendChild(h('div', { class: 'smc-empty', text: q ? 'Keine Befehle für diesen Suchbegriff.' : 'Keine Befehle.' })); return; }
+        CATS.forEach(([k, label]) => {
+            const grp = shown.filter(x => x.c.cat === k); if (!grp.length) return;
+            if (!st.sub) el.appendChild(h('div', { class: 'smc-cat', text: label + ' · ' + grp.length }));
+            grp.forEach(x => { const c = cmdRow(x.s, x.c, dev, st, refreshers, el); if (allSets.length > 1 && !st.setF) c.querySelector('.smc-ctop').insertBefore(h('span', { class: 'smc-settag', text: x.s.name.replace(/^Gen\d\+? · /, '') }), c.querySelector('.smc-ctop').children[1]); el.appendChild(c); });
+        });
+    }
+    /** Übersicht-Baustein: „Erkannt als“, Warum, zugeordnete Sets, Vorschläge (früher oben im Reiter „Befehle“) */
+    function buildSetPanel(el, id) {
+        const dev = deviceById(id), st = bstOf(id); el.replaceChildren();
+        if (!dev) { el.appendChild(h('div', { class: 'smc-empty', text: 'Gerät nicht gefunden.' })); return; }
         const info = setsFor(dev), ven = vendorById(vendorOf(dev)), manage = canEdit();
-        if (!st.init) { st.init = true; info.active.slice(0, 2).forEach(a => { if (st.open[a.set.id] === undefined) st.open[a.set.id] = true; }); }
-        const q = h('input', { class: 'smc-in', type: 'search', placeholder: 'Befehle suchen …', 'aria-label': 'Befehle suchen', style: 'max-width:200px', value: st.q });
-        q.addEventListener('input', () => { clearTimeout(q.__t); q.__t = setTimeout(() => { st.q = q.value; el.__busy = false; buildBlock(el, id); const nq = el.querySelector('input[type=search]'); if (nq) { nq.focus(); nq.setSelectionRange(nq.value.length, nq.value.length); } }, 200); });
-        el.appendChild(h('div', { class: 'smc-bh' }, h('h4', { text: '⌘ Befehle' }), q, h('button', { class: 'smc-btn sm', type: 'button', text: '📚 Bibliothek', onclick: () => openLibrary({ vendor: vendorOf(dev) }) })));
         // Erkannt als
         const facts = [ven.name, Number(dev.gen) ? 'Gen' + dev.gen : '', dev.modelName || dev.model, dev.kindLabel].filter(Boolean).join(' · ');
         const chT = {}; (dev.channels || []).forEach(c => { chT[c.type] = (chT[c.type] || 0) + 1; });
         const ident = h('div', { class: 'smc-ident' }, h('b', { text: 'Erkannt als: ' }), doc.createTextNode(facts || '–'),
-            h('button', { class: 'smc-btn sm', type: 'button', style: 'margin-left:8px', text: st.why ? '▾ Warum?' : '▸ Warum?', onclick: () => { st.why = !st.why; buildBlock(el, id); } }));
+            h('button', { class: 'smc-btn sm', type: 'button', style: 'margin-left:8px', text: st.why ? '▾ Warum?' : '▸ Warum?', onclick: () => { st.why = !st.why; buildSetPanel(el, id); } }));
         if (st.why) {
             const ul = h('div', { style: 'margin-top:6px' });
             ul.appendChild(h('div', { class: 'smc-note', text: 'Merkmale: Hersteller ' + ven.name + ' · Generation ' + (dev.gen || '–') + ' · Modell ' + (dev.model || '–') + (dev.app ? ' · App ' + dev.app : '') + ' · Kanäle: ' + (Object.keys(chT).length ? Object.keys(chT).map(t => ((CH_TYPES.find(x => x[0] === t) || [0, t])[1]) + (chT[t] > 1 ? ' ×' + chT[t] : '')).join(', ') : 'keine gelesen') }));
@@ -714,7 +813,6 @@
                 manage ? h('button', { class: 'smc-btn sm', type: 'button', text: '＋ Regel für dieses Gerät anlegen', onclick: () => openLibrary({ newRuleFor: id }) }) : null));
             return;
         }
-        info.active.forEach(a => el.appendChild(setCard(a, dev, st)));
     }
     function pickSet(anchor, dev, info) {
         const act = {}; info.active.forEach(a => { act[a.set.id] = 1; });
@@ -1114,7 +1212,7 @@
         version: VERSION, registerPack: registerPack, vendors: vendors, sets: setsOf, set: setById, vendor: vendorById, rules: rulesAll, setsFor: setsFor, evalRule: evalRule, ruleText: condText,
         resolve: (setId, cmdId, dev, values) => { const s = setById(setId), c = s && s.cmds.find(x => x.id === cmdId); return s && c ? resolveCmd(s, c, dev || SAMPLE, values) : null; }, resolveCmd: resolveCmd,
         lint: (setId, cmdId) => { const s = setById(setId), c = s && s.cmds.find(x => x.id === cmdId); return s && c ? lintCmd(s, c) : null; }, lintCmd: lintCmd,
-        fill: fill, template: { fill: fill, namesIn: namesIn }, renderBlock: renderBlock, openLibrary: openLibrary, addSet: addSetTo, removeSet: removeSetFrom, resetSets: resetSets,
+        fill: fill, template: { fill: fill, namesIn: namesIn }, renderBlock: renderBlock, renderSetPanel: renderSetPanel, openLibrary: openLibrary, addSet: addSetTo, removeSet: removeSetFrom, resetSets: resetSets,
         user: { load: loadUser, save: saveUser, mutate: mutate, import: importData }, canEdit: canEdit, on: on, off: off, _notify: emit, config: config, canExec: canExec, buildExec: buildExec, testedOf: testedOf, recordTested: recordTested, makeRunner: makeRunner, devIdOf: devIdOf, sample: SAMPLE, secrets: SECRETS, _lib: lib, _reset: () => { CACHE = null; }
     };
     boot();
