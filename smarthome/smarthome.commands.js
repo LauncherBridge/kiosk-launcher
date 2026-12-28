@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.commands.js  –  Befehlsbibliothek, Erkennungsregeln und Befehlsblock (Version 1.0)
+ * smarthome.commands.js  –  Befehlsbibliothek, Erkennungsregeln und Befehlsblock (Version 1.2)
  *
  * Einbindung (NACH smarthome.commandpacks.js, VOR smarthome.shelly.js):   <script src="smarthome.commands.js"></script>
  *
@@ -9,7 +9,8 @@
  *   - Regeln: Anhand der eingescannten Merkmale (Hersteller, Generation, Modell, Kanäle …) wird jedem Gerät automatisch das passende Set zugeordnet.
  *     Die Zuordnung ist jederzeit änderbar (Sets hinzufügen/entfernen, Regeln ändern) und wird live erklärt („Warum?“).
  *   - Befehlsblock: Er sitzt im Detail eines Geräts (Verwaltungsfenster). Parameter einstellen, URL/curl/PowerShell kopieren, einfache Befehle im Browser öffnen.
- *   - Das Modul führt selbst KEINE Befehle aus und sendet nichts ins Netz.
+ *   - ▶ Ausführen sendet einen Befehl ausschließlich über den Shelly-Helfer (smarthome.shelly.js → 127.0.0.1); das Modul selbst spricht keine Geräte an.
+ *   - 1.2: Bedienelemente mit role="button" per Tastatur (Enter/Leertaste), sichtbarer Fokusrahmen, kein Neuaufbau mitten in einer Eingabe.
  *
  * Speicher: localStorage "smarthome.commands" (eigene Hersteller, Sets, Regeln, Änderungen) – Teil von "JSON exportieren".
  *           Gerätebezogen (Zuordnung, Variablen) liegt im Geräte-Inventar "smarthome.shelly" (Felder cmdSets, cmdVars).
@@ -22,7 +23,7 @@
     'use strict';
     if (global.SmartHomeCommands) return;
 
-    const VERSION = '1.1';
+    const VERSION = '1.2';
     const doc = global.document;
     const LS_KEY = 'smarthome.commands';
     const isObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
@@ -553,8 +554,27 @@
         const el = h('div', { class: 'smc-block', 'data-dev': deviceId });
         BLOCKS.add(el); buildBlock(el, deviceId); return el;
     }
-    function refreshBlocks() { BLOCKS.forEach(el => { if (!el.isConnected) { BLOCKS.delete(el); return; } if (el.__busy) return; buildBlock(el, el.getAttribute('data-dev')); }); }
+    // Neu aufbauen – aber nie mitten in einer Eingabe (sonst gehen getippte Parameter verloren); dann nach dem Verlassen des Felds
+    const typing = el => el.contains(doc.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(doc.activeElement.tagName);
+    function refreshBlocks() {
+        BLOCKS.forEach(el => {
+            if (!el.isConnected) { BLOCKS.delete(el); return; }
+            if (el.__busy) return;
+            if (typing(el)) {
+                if (!el.__defer) { el.__defer = true; el.addEventListener('focusout', function f() { setTimeout(() => { if (typing(el)) return; el.removeEventListener('focusout', f); el.__defer = false; if (el.isConnected && !el.__busy) buildBlock(el, el.getAttribute('data-dev')); }, 0); }); }
+                return;
+            }
+            buildBlock(el, el.getAttribute('data-dev'));
+        });
+    }
     on(refreshBlocks);
+    // Tastatur: Elemente mit role="button" (Chips, Listeneinträge) reagieren auf Enter und Leertaste wie Knöpfe
+    doc.addEventListener('keydown', ev => {
+        const t = ev.target; if (!t || !t.getAttribute || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+        if (t.getAttribute('role') !== 'button' || t.tagName === 'BUTTON' || !t.closest('.smc-ov,.smc-block,.smc-menu')) return;
+        ev.preventDefault(); t.click();
+    });
+    (function a11yStyle() { if (!doc.head || doc.getElementById('smc-a11y')) return; const st = doc.createElement('style'); st.id = 'smc-a11y'; st.textContent = '.smc-ov :focus-visible,.smc-block :focus-visible,.smc-menu :focus-visible{outline:2px solid #4a90e2;outline-offset:2px}'; doc.head.appendChild(st); })();
     function paramControl(p, dev, vals, upd) {
         const cur = vals[p.k] !== undefined ? vals[p.k] : defaultValue(p, dev);
         let ctl, wrap = h('label', { class: 'smc-p' }, h('span', { text: str(p.label || p.k) + (p.unit ? ' (' + p.unit + ')' : '') + (p.opt ? ' – optional' : '') }));
