@@ -414,6 +414,9 @@
     espSets.forEach(s => s.cmds.forEach(c => { if (['sw_on', 'sw_off', 'sw_state', 'li_state', 'sensor'].indexOf(c.id) < 0) c.unv = true; }));
     avmSets.forEach(s => s.cmds.forEach(c => { if (['state', 'power', 'energy', 'temp'].indexOf(c.id) >= 0) c.unv = true; }));
 
+    // MQTT-Sets: Zugangsdaten des Brokers (optional) – das Passwort wird nie gespeichert
+    [shellySets, tasmotaSets, z2mSets].forEach(list => list.forEach(s => { if (s.proto === 'mqtt') { s.vars = s.vars || []; if (!s.vars.some(v => v.k === 'mqttuser')) s.vars.push({ k: 'mqttuser', label: 'MQTT-Benutzer (optional)', global: true, def: '' }, { k: 'mqttpass', label: 'MQTT-Passwort (optional)', secret: true }); } }));
+
     // ---------------------------------------------------------------- Pakete
     const packs = [
         { id: 'shelly', version: PACK_VERSION, vendor: { id: 'shelly', name: 'Shelly', icon: '🟠', color: '#f4a340', url: 'https://shelly-api-docs.shelly.cloud/', order: 1, desc: 'Allterco Shelly: Gen1 (HTTP), Gen2+/Plus/Pro/Gen3/Gen4 (RPC), MQTT und Cloud.' }, sets: shellySets, rules: shellyRules },
