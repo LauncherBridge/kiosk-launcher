@@ -27,6 +27,9 @@
  *         SmartHomeLiveState.set("<Element-ID>", { on: true, brightness: 60 })  // Lampe/Gerät
  *         SmartHomeLiveState.unset("<Element-ID>", ["rolladen"])                // nur diese Werte entfernen
  *         SmartHomeLiveState.clear("<Element-ID>")  /  .clear()  (alle)
+ *   - Hinweise zu Smart-Geräten (smarthome.live.js ab 1.3, SmartHomeLive.hint(<Element-ID>)): An/Aus, „Inaktiv – keine Berechtigung", „Shelly nicht
+ *     erreichbar" und (nach Möglichkeit) „Firmware-Update läuft". Gezeigt als Kennzeichen am Raumobjekt bzw. Container, im Popup (Reiter „Status")
+ *     und in der Info-Leiste des Raums. Ohne smarthome.live.js erscheint nichts davon; die Ansicht läuft dann wie bisher.
  *   - Editor und Ansicht zeichnen sich bei jeder Änderung automatisch neu.
  *
  * Öffentliche API (kompatibel zu smarthome.module.js / smarthome.ui.js):
@@ -169,6 +172,22 @@
         };
     })();
     if (!global.SmartHomeLiveState) global.SmartHomeLiveState = LiveState;
+
+    // ------------------------------------------------------------------
+    // Hinweise zu Smart-Geräten (von smarthome.live.js). Ohne das Modul: immer null – nichts ändert sich.
+    // ------------------------------------------------------------------
+    const Hint = {
+        get(id) { try { const L = global.SmartHomeLive; return L && typeof L.hint === 'function' ? L.hint(id) : null; } catch (e) { return null; } },
+        // Anzeige-Art am Objekt: on | off | bad | upd | lock (alles andere bekommt kein Kennzeichen)
+        kind(h) {
+            if (!h) return null;
+            if (h.status === 'ok') return h.on === true ? 'on' : (h.on === false ? 'off' : null);
+            if (h.status === 'unreachable') return 'bad';
+            if (h.status === 'updating') return 'upd';
+            if (h.status === 'noaccess') return 'lock';
+            return null;
+        }
+    };
 
     // Fenster: Anschlagseite (hinge) und Öffnungsrichtung (side), gleiche Rechenregel wie im Editor.
     // Liefert Einheitsvektoren: n = vom Anschlag zur freien Seite, o = Öffnungsrichtung, s = Vorzeichen.
@@ -493,7 +512,7 @@
     // View
     // ------------------------------------------------------------------
     const View = {
-        version: '1.8',
+        version: '1.9',
 
         // öffentlicher Zustand
         activeFloor: null,
@@ -848,15 +867,23 @@
                 if (!room || room.floorId !== this.activeFloor) return;
                 const a = hasActive && mk.roomId !== this.activeRoom ? 0.5 : 1;
                 // Verknüpfung mit einem Raumobjekt (z. B. Lampe, Waschmaschine)
+                let linked = false;
                 if (mk.linkedObjectId) {
                     const target = room.scenery.find(o => o.id === mk.linkedObjectId);
                     if (target) {
+                        linked = true;
                         const p1 = S(mk.x, mk.y), p2 = S(target.x, target.y);
                         c.save(); c.globalAlpha = a; c.setLineDash([4, 4]); c.strokeStyle = P.accent; c.lineWidth = 1.5;
                         c.beginPath(); c.moveTo(p1[0], p1[1]); c.lineTo(p2[0], p2[1]); c.stroke(); c.restore();
                     }
                 }
                 this._drawObject(c, S, cam.k, { x: mk.x, y: mk.y, w: mk.w, h: mk.h, rot: mk.rot, color: OBJ_COLOR.smart, type: mk.type, icon: OBJ_ICON[mk.type] || '📦' }, a, this._isOn(mk));
+                if (!linked) this._drawHint(c, S, cam.k, { id: mk.id, x: mk.x, y: mk.y, w: mk.w, h: mk.h }, a);          // Container ohne Raumobjekt trägt das Kennzeichen selbst
+            });
+            // 7) Kennzeichen an verknüpften Raumobjekten (Lampe, Steckdose, Rolladen …) – über Wänden und Containern
+            rooms.forEach(r => {
+                const a = hasActive && r.id !== this.activeRoom ? 0.5 : 1;
+                r.scenery.forEach(o => this._drawHint(c, S, cam.k, o, a));
             });
         },
 
@@ -927,6 +954,39 @@
                 c.fillText(o.icon || '❖', 0, 1);
                 c.restore();
             }
+        },
+
+        // Kennzeichen oben rechts am Objekt: grün = an, grau = aus, orange Dreieck = Shelly nicht erreichbar, blau = Update/Neustart, durchgestrichen = keine Berechtigung
+        _drawHint(c, S, k, o, alpha) {
+            const h = Hint.get(o.id), kind = Hint.kind(h);
+            if (!kind) return;
+            const s = S(o.x, o.y), w = (o.w || 20) * k, hh = (o.h || 20) * k;
+            const r = clamp(Math.min(w, hh) * 0.24, 5, 10);
+            const x = s[0] + w / 2 - r * 0.3, y = s[1] - hh / 2 + r * 0.3;
+            c.save();
+            c.globalAlpha = alpha * (kind === 'lock' ? 0.8 : 1);
+            c.lineWidth = 1.5; c.lineJoin = 'round';
+            c.beginPath(); c.arc(x, y, r + 1.6, 0, Math.PI * 2); c.fillStyle = 'rgba(0,0,0,0.55)'; c.fill();                    // dunkler Rand für Kontrast
+            if (kind === 'on' || kind === 'off' || kind === 'upd' || kind === 'lock') {
+                c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2);
+                c.fillStyle = kind === 'on' ? '#3ddc84' : (kind === 'upd' ? '#4a90e2' : (kind === 'lock' ? 'rgba(90,90,90,0.9)' : '#2b2f36'));
+                c.fill();
+                c.strokeStyle = kind === 'on' ? '#d9ffe9' : (kind === 'upd' ? '#dbe9fb' : '#a9aeb6'); c.stroke();
+            }
+            if (kind === 'bad') {                                                                                                  // Warndreieck mit Ausrufezeichen
+                const q = r * 1.25;
+                c.beginPath(); c.moveTo(x, y - q); c.lineTo(x + q * 1.05, y + q * 0.85); c.lineTo(x - q * 1.05, y + q * 0.85); c.closePath();
+                c.fillStyle = '#ff8a3d'; c.fill(); c.strokeStyle = '#fff1e3'; c.stroke();
+                c.fillStyle = '#1b1208'; c.font = 'bold ' + Math.round(r * 1.25) + 'px "Segoe UI",Arial,sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+                c.fillText('!', x, y + q * 0.2);
+            } else if (kind === 'upd') {                                                                                           // Pfeil nach oben
+                c.strokeStyle = '#ffffff'; c.lineWidth = Math.max(1.4, r * 0.28);
+                c.beginPath(); c.moveTo(x, y + r * 0.55); c.lineTo(x, y - r * 0.5); c.moveTo(x - r * 0.45, y - r * 0.05); c.lineTo(x, y - r * 0.55); c.lineTo(x + r * 0.45, y - r * 0.05); c.stroke();
+            } else if (kind === 'lock') {                                                                                          // durchgestrichen
+                c.strokeStyle = '#d0d3d8'; c.lineWidth = Math.max(1.4, r * 0.25);
+                c.beginPath(); c.moveTo(x - r * 0.65, y + r * 0.65); c.lineTo(x + r * 0.65, y - r * 0.65); c.stroke();
+            }
+            c.restore();
         },
 
         // Fenster je Typ, Zustand, Anschlag und Öffnungsrichtung (gleiche Regeln wie im Editor).
@@ -1234,6 +1294,11 @@
 
             // Live-Zustände (z. B. Shelly): Ansicht und Info-Leiste aktualisieren
             LiveState.subscribe(() => { this.draw(); this._renderBottom(); });
+            // Hinweise (smarthome.live.js): Kennzeichen, Info-Leiste und – falls offen – das Status-Popup aktualisieren
+            document.addEventListener('smarthomelive:hints', () => {
+                if (!this.root || !this.root.isConnected) return;
+                try { this.draw(); this._renderBottom(); if (this._popupMarker && this._popupTab === 'status') this._renderPopup(); } catch (e) { console.warn('[SmartHomeView] Hinweise', e); }
+            });
 
             if (global.ResizeObserver && this.root) {
                 this._ro = new ResizeObserver(() => { if (this._resize()) { if (!this._anim) this._fit(false); } });
@@ -1515,6 +1580,9 @@
             if (st.doorsOpen) parts.push(st.doorsOpen + ' ' + (st.doorsOpen === 1 ? 'Tür' : 'Türen') + ' offen');
             if (st.shuttersClosed) parts.push(st.shuttersClosed + ' Rolladen geschlossen');
             if (st.shuttersHalf) parts.push(st.shuttersHalf + ' Rolladen halb offen');
+            let nBad = 0, nUpd = 0; m.markers.forEach(x => { if (x.roomId !== room.id) return; const hh = Hint.get(x.id); if (hh && hh.status === 'unreachable') nBad++; else if (hh && hh.status === 'updating') nUpd++; });
+            if (nBad) parts.push('⚠ ' + nBad + ' Shelly nicht erreichbar');
+            if (nUpd) parts.push('⬆ ' + nUpd + ' Shelly aktualisiert');
             if (parts.length) info += ' · ' + parts.join(', ');
             bar.appendChild(make('span', 'shv-info', info));
 
@@ -1547,6 +1615,9 @@
         },
 
         _isOn(mk) {
+            const h = Hint.get(mk.id);
+            if (h && h.status === 'noaccess') return false;                                      // Raum nicht freigegeben: neutral
+            if (h && h.status === 'ok' && typeof h.on === 'boolean') return h.on;                // Live-Zustand vom Gerät
             const p = this._previewState()[mk.id];
             if (p && typeof p.on === 'boolean') return p.on;
             return !!(mk.state.on || mk.state.isOn || mk.state.ison);
@@ -1576,7 +1647,7 @@
             const pop = $('smarthome-popup');
             pop.querySelectorAll('.sh-popup-tabs button[data-tab]').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === this._popupTab));
             body.replaceChildren();
-            const row = (a, b) => { const r = make('div', 'shv-row'); r.appendChild(make('span', '', a)); r.appendChild(make('strong', '', b)); body.appendChild(r); };
+            const row = (a, b, cls) => { const r = make('div', 'shv-row'); r.appendChild(make('span', '', a)); r.appendChild(make('strong', cls || '', b)); body.appendChild(r); };
             const room = this.model && this.model.byRoom[mk.roomId];
 
             if (this._popupTab === 'status') {
@@ -1584,8 +1655,20 @@
                 row('Art', mk.kind === 'container' ? 'Smart-Device-Container' : 'Gerät');
                 row('Typ', mk.type || '—');
                 row('Raum', room ? room.name : '—');
-                if (this._canSwitch(mk)) row('Zustand', this._isOn(mk) ? 'An' : 'Aus');
-                body.appendChild(make('p', 'shv-note', 'Vorschau-Modus: Es besteht noch keine Verbindung zur Hardware.'));
+                const hint = Hint.get(mk.id);
+                if (hint && hint.status !== 'noaccess') {                                         // Container mit Shelly: Live-Zustand und Verbindungshinweise
+                    const saved = this._canSwitch(mk) ? (this._isOn(mk) ? 'An' : 'Aus') + ' (gespeichert)' : '—';
+                    if (hint.status === 'ok') row('Zustand', hint.stateText || '—', hint.on === true ? 'shv-on' : '');
+                    else if (hint.status === 'unreachable' || hint.status === 'updating') row('Zustand', 'unbekannt', 'shv-warn');
+                    else row('Zustand', saved);
+                    row('Verbindung', hint.text || '—', hint.status === 'unreachable' ? 'shv-bad' : (hint.status === 'updating' ? 'shv-upd' : (hint.status === 'ok' ? 'shv-on' : '')));
+                    (hint.devices || []).forEach(d => row('Gerät', d.name + (d.channel !== null && d.channel !== undefined ? ' · Kanal ' + (d.channel + 1) : '')));
+                    if (hint.note) row('Hinweis', hint.note, 'shv-warn');
+                    body.appendChild(make('p', 'shv-note', hint.status === 'ok' ? 'Live-Zustand direkt vom Gerät.' : 'Es wird der gespeicherte Zustand angezeigt (Vorschau-Modus).'));
+                } else {
+                    if (this._canSwitch(mk)) row('Zustand', this._isOn(mk) ? 'An' : 'Aus');
+                    body.appendChild(make('p', 'shv-note', 'Vorschau-Modus: Es besteht noch keine Verbindung zur Hardware.'));
+                }
             } else if (this._popupTab === 'actions') {
                 if (!userCan('smarthome', 'devices')) { body.appendChild(make('p', 'shv-note', 'Geräte schalten ist für den aktuellen Benutzer nicht freigegeben. Bitte oben im Fensterkopf anmelden.')); return; }
                 if (!this._canSwitch(mk)) { body.appendChild(make('p', 'shv-note', 'Für diesen Typ sind noch keine Aktionen vorgesehen.')); return; }
@@ -1649,6 +1732,7 @@
                 '#sh-floor-list select.shv-project option{background:#1c1c1c;color:#fff}',
                 '#smarthome-root #hlp-viewdock{padding:0 12px}#smarthome-root.shv-narrow #hlp-viewdock{padding:0 8px}',                      /* Hilfe-Knopf bündig mit den Etagen */
                 '#sh-floor-list .shv-note,#sh-popup-body .shv-note{color:#C8C8C8;font-size:13px;line-height:1.4;margin:10px 6px}',
+                '#sh-popup-body .shv-row strong.shv-on{color:#3ddc84}#sh-popup-body .shv-row strong.shv-warn{color:#ffb84d}#sh-popup-body .shv-row strong.shv-bad{color:#ff8a3d}#sh-popup-body .shv-row strong.shv-upd{color:#6fb1ff}',
                 '#shv-toolbar{position:absolute;z-index:35;top:10px;left:var(--shv-left,176px);right:12px;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;min-height:38px;box-sizing:border-box;padding:4px 10px;border-radius:10px;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);color:#fff;font-family:"Segoe UI",Roboto,Arial,sans-serif;font-size:14px}',
                 /* Pfad wie #editor-breadcrumb in der Editor-Titelleiste */
                 '#shv-toolbar .shv-crumb{margin-right:auto;flex:1 1 90px;display:flex;gap:6px;align-items:center;overflow:hidden;white-space:nowrap;min-width:0;font-family:"Consolas","Courier New",monospace;font-size:18px;color:#fff}',
@@ -1696,3 +1780,4 @@
 
     global.SmartHomeView = View;
 })(window);
+
