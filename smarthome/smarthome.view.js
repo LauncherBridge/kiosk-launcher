@@ -1605,7 +1605,7 @@
                 body.appendChild(make('p', 'shv-note', 'Noch keine Historie vorhanden.'));
             } else {
                 if (mk.bindings.length) {
-                    mk.bindings.forEach(bd => row('Gerät ' + (bd && bd.role ? '(' + sid(bd.role) + ')' : ''), sid(bd && bd.deviceId) + (bd && bd.channel !== undefined ? ' · Kanal ' + sid(bd.channel) : '')));
+                    mk.bindings.forEach(bd => { const did = sid(bd && bd.deviceId), SHL = window.SmartHomeShelly, nm = SHL && typeof SHL.displayNameById === 'function' ? SHL.displayNameById(did) : ''; row('Gerät ' + (bd && bd.role ? '(' + sid(bd.role) + ')' : ''), (nm ? nm + ' (' + did + ')' : did) + (bd && bd.channel !== undefined && bd.channel !== null ? ' · Kanal ' + (Number(bd.channel) + 1) : '')); });   // Name aus dem Geräte-Inventar (smarthome.shelly.js); Kanal ab 1 gezählt wie dort
                 } else if (mk.deviceId || mk.model) {
                     row('Gerät', mk.deviceId || '—'); row('Modell', mk.model || '—');
                 } else body.appendChild(make('p', 'shv-note', 'Diesem Eintrag ist noch kein physisches Gerät zugeordnet.'));
