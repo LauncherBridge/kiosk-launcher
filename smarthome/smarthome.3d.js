@@ -1,5 +1,11 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.5.1)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.6)
+ *
+ * 3.6: Türen (Türblatt-Modelle, Zarge, Griff, Bänder) und Fenster (Rahmen, Flügel, Glas, Sprossen, Griff) im neuen Look;
+ *      Treppen: Bauweise massiv / freistehend mit Wangen / auf Stützen, offene oder geschlossene Stufen, Ecktreppe mit
+ *      Podest oder gewendelten Stufen; Objekte werden an Raumwänden beschnitten (3D + 2D) und beim Verschieben im Raum gehalten
+ *      (Treppen ausgenommen – sie dürfen an eine schräge Wand stoßen und werden dort sichtbar abgeschnitten).
+ *      Schalter: Smarthome3D.config.clipAtWalls / keepInside (true/false).
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.ui.js:
  *     <script src="smarthome.3d.js"></script>
@@ -481,7 +487,7 @@
             const hc = num(d.hCm);
             out.doors.push({
                 type: d.type || 'zimmertuer', seg: d.seg, sg: sg, t: ((c[0] - sg.x1) * sg.ux + (c[1] - sg.y1) * sg.uy) / sg.len, cx: c[0], cy: c[1], w: (d.width || 90) * u,
-                hinge: d.hinge, side: d.side, open: !!d.open, h: (hc !== null ? hc : CFG.doorCm) / CM * u, color: d.color, selected: !!d.selected
+                hinge: d.hinge, side: d.side, open: !!d.open, h: (hc !== null ? hc : CFG.doorCm) / CM * u, color: d.color, selected: !!d.selected, model: d.model
             });
         });
         (src.windows || []).forEach(w => {
@@ -492,7 +498,7 @@
             out.windows.push({
                 type: type, seg: w.seg, sg: sg, t: ((c[0] - sg.x1) * sg.ux + (c[1] - sg.y1) * sg.uy) / sg.len, cx: c[0], cy: c[1], w: (w.width || 80) * u,
                 hinge: w.hinge, side: w.side, open: !!w.open, z: (zc !== null ? zc : def.z) / CM * u, h: Math.max(1, hc !== null ? hc : def.h) / CM * u,
-                rol: !!w.rol, rolPos: num(w.rolPos) || 0, selected: !!w.selected
+                rol: !!w.rol, rolPos: num(w.rolPos) || 0, selected: !!w.selected, frame: w.frame, sprV: w.sprV, sprH: w.sprH, wCm: (w.width || 80) * CM, hCm: Math.max(1, hc !== null ? hc : def.h)
             });
         });
         (src.objects || []).forEach(o => {
@@ -745,16 +751,16 @@
             if (cam.st > 0 && rt > 0.02) { tracePoly(ctx, hi); ctx.fillStyle = fill(p.c, (p.f || 1) * 1.12 * (p.ft || 1), a0); ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 0.6; ctx.stroke(); }
         };
         const drawPrism = p => {
-            const pts = p.pts, n = pts.length, lo = pts.map(q => P(q[0], q[1], p.z0)), hi = pts.map(q => P(q[0], q[1], p.z1)); let area = 0;
+            const pts = p.pts, n = pts.length, lo = pts.map(q => P(q[0], q[1], p.z0)), hi = pts.map(q => P(q[0], q[1], p.z1)), pa = p.a === undefined ? 1 : p.a; let area = 0;
             for (let i = 0; i < n; i++) { const a = pts[i], b = pts[(i + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; }
             const sg = area > 0 ? 1 : -1;
             for (let i = 0; i < n; i++) {
                 const a = pts[i], b = pts[(i + 1) % n], ex = b[0] - a[0], ey = b[1] - a[1], l = Math.hypot(ex, ey) || 1, nl = wn(sg > 0 ? ey / l : -ey / l, sg > 0 ? -ex / l : ex / l);
                 if (nl[0] * hx + nl[1] * hy <= 0.02) continue;
                 const j = (i + 1) % n;
-                tracePoly(ctx, [lo[i], lo[j], hi[j], hi[i]]); ctx.fillStyle = fill(p.c, (p.f || 1) * faceF(nl[0], nl[1], 0), 1); ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.7; ctx.stroke();
+                tracePoly(ctx, [lo[i], lo[j], hi[j], hi[i]]); ctx.fillStyle = fill(p.c, (p.f || 1) * faceF(nl[0], nl[1], 0), pa); ctx.fill(); if (!p.noEdge) { ctx.strokeStyle = edge; ctx.lineWidth = 0.7; ctx.stroke(); }
             }
-            if (cam.st > 0) { tracePoly(ctx, hi); ctx.fillStyle = fill(p.c, (p.f || 1) * 1.12, 1); ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.7; ctx.stroke(); }
+            if (cam.st > 0 && !p.noTop) { tracePoly(ctx, hi); ctx.fillStyle = fill(p.c, (p.f || 1) * 1.12 * (p.ft || 1), pa); ctx.fill(); if (!p.noEdge) { ctx.strokeStyle = edge; ctx.lineWidth = 0.7; ctx.stroke(); } }
         };
         const drawPoly = p => {
             const q = p.pts; if (q.length < 3) return;
@@ -829,7 +835,7 @@
     }
     function modelKey(o, lod) {
         const e = o.el || {};
-        return [o.type, Math.round(o.wCm * 10), Math.round(o.dCm * 10), Math.round(o.hCm * 10), lod, o.color || '', o.lit ? 1 : 0, o.lamp ? 1 : 0, e.corner || '', e.legA || '', e.legB || '', e.stairDir || '', imgKeyOf(e), e.imgFit || '', e.id || o.id || ''].join('|');
+        return [o.type, Math.round(o.wCm * 10), Math.round(o.dCm * 10), Math.round(o.hCm * 10), lod, o.color || '', o.lit ? 1 : 0, o.lamp ? 1 : 0, e.corner || '', e.legA || '', e.legB || '', e.stairDir || '', e.unterbau || '', e.stufen || '', e.wende || '', imgKeyOf(e), e.imgFit || '', e.id || o.id || ''].join('|');
     }
     function modelParts(o, lod) {
         const key = modelKey(o, lod);
@@ -1869,27 +1875,41 @@
         let outline;
         if (type === 'treppe_ecke') {
             const L = stairDims(W, D, el), b = L.b, L1 = D - b, L2 = W - b;
-            const k = clamp(Math.round(1 + (n - 1) * L1 / (L1 + L2)), 2, n - 1), t1 = L1 / (k - 1), t2 = L2 / (n - k);
-            for (let i = 1; i < k; i++) steps.push({ x0: W / 2 - b, x1: W / 2, y0: D / 2 - i * t1, y1: D / 2 - (i - 1) * t1, i: i });
-            steps.push({ x0: W / 2 - b, x1: W / 2, y0: -D / 2, y1: -D / 2 + b, i: k, landing: true });
-            for (let j = 1; j <= n - k; j++) steps.push({ x0: W / 2 - b - j * t2, x1: W / 2 - b - (j - 1) * t2, y0: -D / 2, y1: -D / 2 + b, i: k + j });
             const rail = [];                                                                                // Innenseite (offene Seite)
-            for (let i = 1; i < k; i++) rail.push([W / 2 - b, D / 2 - (i - 0.5) * t1, i]);
-            rail.push([W / 2 - b, -D / 2 + b, k]);
-            for (let j = 1; j <= n - k; j++) rail.push([W / 2 - b - (j - 0.5) * t2, -D / 2 + b, k + j]);
+            let kc;                                                                                         // Stufe in der Ecke (Höhe des Podests bzw. mittlere Wendelstufe)
+            if (el && el.wende === 'gewendelt' && n >= 5) {                                                // 3.6: gewendelte Stufen statt Podest
+                const r1 = clamp(Math.round((n - 3) * L1 / (L1 + L2)), 1, n - 4), r2 = n - 3 - r1, t1 = L1 / r1, t2 = L2 / r2, k = r1 + 1;
+                for (let i = 1; i <= r1; i++) steps.push({ x0: W / 2 - b, x1: W / 2, y0: D / 2 - i * t1, y1: D / 2 - (i - 1) * t1, i: i, run: 1 });
+                const C = [W / 2 - b, -D / 2 + b], p0 = [W / 2, -D / 2 + b], p1 = [W / 2, -D / 2 + b / 3], O = [W / 2, -D / 2], p2 = [W / 2 - b / 3, -D / 2], p3 = [W / 2 - b, -D / 2];
+                [[C, p0, p1], [C, p1, O, p2], [C, p2, p3]].forEach((poly, j) => steps.push({ x0: W / 2 - b, x1: W / 2, y0: -D / 2, y1: -D / 2 + b, i: k + j, poly: poly.map(q => q.slice()), wind: true }));
+                for (let j = 1; j <= r2; j++) steps.push({ x0: W / 2 - b - j * t2, x1: W / 2 - b - (j - 1) * t2, y0: -D / 2, y1: -D / 2 + b, i: k + 2 + j, run: 2 });
+                for (let i = 1; i <= r1; i++) rail.push([W / 2 - b, D / 2 - (i - 0.5) * t1, i]);
+                rail.push([W / 2 - b, -D / 2 + b, k + 1]);
+                for (let j = 1; j <= r2; j++) rail.push([W / 2 - b - (j - 0.5) * t2, -D / 2 + b, k + 2 + j]);
+                kc = k + 1;
+            } else {
+                const k = clamp(Math.round(1 + (n - 1) * L1 / (L1 + L2)), 2, n - 1), t1 = L1 / (k - 1), t2 = L2 / (n - k);
+                for (let i = 1; i < k; i++) steps.push({ x0: W / 2 - b, x1: W / 2, y0: D / 2 - i * t1, y1: D / 2 - (i - 1) * t1, i: i, run: 1 });
+                steps.push({ x0: W / 2 - b, x1: W / 2, y0: -D / 2, y1: -D / 2 + b, i: k, landing: true });
+                for (let j = 1; j <= n - k; j++) steps.push({ x0: W / 2 - b - j * t2, x1: W / 2 - b - (j - 1) * t2, y0: -D / 2, y1: -D / 2 + b, i: k + j, run: 2 });
+                for (let i = 1; i < k; i++) rail.push([W / 2 - b, D / 2 - (i - 0.5) * t1, i]);
+                rail.push([W / 2 - b, -D / 2 + b, k]);
+                for (let j = 1; j <= n - k; j++) rail.push([W / 2 - b - (j - 0.5) * t2, -D / 2 + b, k + j]);
+                kc = k;
+            }
             rails.push(rail);
             outline = lOutline(W, D, b, b, 1);
             let guard = [[3, 4, 5, 0].map(i => [outline[i][0], outline[i][1]])];                          // Innenkanten + Ende von Lauf 2 (Antritt bleibt frei)
             if (L.s < 0) {                                                                                  // spiegeln
-                steps.forEach(s => { const a = -s.x1, c2 = -s.x0; s.x0 = a; s.x1 = c2; });
+                steps.forEach(s => { const a = -s.x1, c2 = -s.x0; s.x0 = a; s.x1 = c2; if (s.poly) s.poly = s.poly.map(p => [-p[0], p[1]]).reverse(); });
                 rails.forEach(r => r.forEach(p => { p[0] = -p[0]; }));
                 guard = guard.map(g => g.map(p => [-p[0], p[1]]));
                 outline = lOutline(W, D, b, b, -1);
             }
-            return { n: n, rise: rise, steps: steps, rails: rails, outline: outline, down: L.down, guard: L.down ? guard : null };
+            return { n: n, rise: rise, steps: steps, rails: rails, outline: outline, down: L.down, guard: L.down ? guard : null, b: b, s: L.s, kc: kc };
         }
         const t = D / n, down = !!(el && el.stairDir === 'down');
-        for (let i = 1; i <= n; i++) steps.push({ x0: -W / 2, x1: W / 2, y0: D / 2 - i * t, y1: D / 2 - (i - 1) * t, i: i });
+        for (let i = 1; i <= n; i++) steps.push({ x0: -W / 2, x1: W / 2, y0: D / 2 - i * t, y1: D / 2 - (i - 1) * t, i: i, run: 1 });
         const rail = []; for (let i = 1; i <= n; i++) rail.push([-W / 2, D / 2 - (i - 0.5) * t, i]); rails.push(rail);
         outline = [[-W / 2, -D / 2], [W / 2, -D / 2], [W / 2, D / 2], [-W / 2, D / 2]];
         return { n: n, rise: rise, steps: steps, rails: rails, outline: outline, down: down, guard: down ? [[[-W / 2, D / 2], [-W / 2, -D / 2], [W / 2, -D / 2], [W / 2, D / 2]]] : null };
@@ -1897,10 +1917,54 @@
     function stairModel(c) {
         const W = c.W, D = c.D, H = c.H, P = collector(), col = c.col, G = stairGeom(c.type, W, D, H, c.el || {}), rc = [96, 84, 72], pc = [70, 62, 56], hh = 90;
         if (!G.down) {
+            // 3.6: Unterbau 'massiv' (bis zum Boden, wie bisher) | 'wangen' (freistehend, darunter offen) | 'stuetzen' (Mittelholm + Stützen)
+            //      Stufen 'geschlossen' (mit Setzstufen) | 'offen' (ohne Setzstufen) – gilt bei freistehend und auf Stützen
+            const el = c.el || {}, ub = (el.unterbau === 'wangen' || el.unterbau === 'stuetzen') ? el.unterbau : 'massiv', solid = ub === 'massiv', riser = !solid && el.stufen !== 'offen';
+            const tt = 5, wc = shade(col, 0.8), sc = [92, 92, 96];
             G.steps.forEach(s => {
                 if (s.i >= G.n && c.type === 'treppe_ecke') return;                                         // letzte Stufe = obere Etage
-                P.add(PB(s.x0, s.x1, s.y0, s.y1, 0, s.i * G.rise, shade(col, s.landing ? 1.04 : (s.i % 2 ? 0.96 : 1.0)), { ft: s.i % 2 ? 0.97 : 1.04 }));
+                const zt = s.i * G.rise, z0 = solid ? 0 : zt - tt, cc = shade(col, s.landing ? 1.04 : (s.i % 2 ? 0.96 : 1.0));
+                if (s.poly) P.add(PR(s.poly, z0, zt, cc));
+                else P.add(PB(s.x0, s.x1, s.y0, s.y1, z0, zt, cc, { ft: s.i % 2 ? 0.97 : 1.04 }));
+                if (riser && !s.poly && !s.landing && zt - tt > (s.i - 1) * G.rise + 0.5) {                  // Setzstufe an der Vorderkante
+                    const za = (s.i - 1) * G.rise, zb = zt - tt, sh = shade(col, 0.84);
+                    if (s.run === 2) { const fx = (G.s || 1) > 0 ? s.x1 : s.x0; P.add(PB(fx - 1.6, fx, s.y0, s.y1, za, zb, sh)); }
+                    else P.add(PB(s.x0, s.x1, s.y1 - 1.6, s.y1, za, zb, sh));
+                }
             });
+            if (!solid) {
+                // Läufe als Mittellinie (cm, ungespiegelt): a → b, Oberkante za → zb, halbe Breite hw, Querrichtung q
+                const runs = [];
+                if (c.type === 'treppe_ecke') {
+                    const b = G.b, zc = G.kc * G.rise;
+                    runs.push({ a: [W / 2 - b / 2, D / 2], b: [W / 2 - b / 2, -D / 2 + b / 2], za: G.rise, zb: zc, hw: b / 2, q: [1, 0] });
+                    runs.push({ a: [W / 2 - b / 2, -D / 2 + b / 2], b: [-W / 2, -D / 2 + b / 2], za: zc, zb: H, hw: b / 2, q: [0, 1] });
+                } else runs.push({ a: [0, D / 2], b: [0, -D / 2], za: G.rise, zb: H, hw: W / 2, q: [1, 0] });
+                const mx = p => c.type === 'treppe_ecke' && G.s < 0 ? [-p[0], p[1]] : p;
+                const band = (a, b, za, zb, dep, colr) => {                                                   // senkrechte, schräge Platte (Wange/Holm)
+                    const A = mx(a), B = mx(b), lo = za - dep;
+                    let pts;
+                    if (lo > 0.5) pts = [[A[0], A[1], lo], [A[0], A[1], za], [B[0], B[1], zb], [B[0], B[1], zb - dep]];
+                    else { const t0 = clamp((dep - za) / pmax(1, zb - za), 0, 1); pts = [[A[0], A[1], 0], [A[0], A[1], za], [B[0], B[1], zb], [B[0], B[1], zb - dep], [A[0] + (B[0] - A[0]) * t0, A[1] + (B[1] - A[1]) * t0, 0]]; }
+                    P.add(PP(pts, colr, { two: true }));
+                };
+                const off = (p, q, d) => [p[0] + q[0] * d, p[1] + q[1] * d];
+                runs.forEach(r => {
+                    if (ub === 'wangen') {                                                                    // Wangen links und rechts (mit Stärke)
+                        [-1, 1].forEach(sd => [0, 4].forEach(dd => band(off(r.a, r.q, sd * (r.hw - dd)), off(r.b, r.q, sd * (r.hw - dd)), r.za + 3, r.zb + 3, 28, wc)));
+                    } else {                                                                                  // Mittelholm + Stützen
+                        [-5, 5].forEach(dd => band(off(r.a, r.q, dd), off(r.b, r.q, dd), r.za - tt, r.zb - tt, 20, sc));
+                        [0.5].concat(c.type === 'treppe_ecke' ? [] : [0.85]).forEach(t => {
+                            const p = mx([r.a[0] + (r.b[0] - r.a[0]) * t, r.a[1] + (r.b[1] - r.a[1]) * t]), zt = r.za - tt + (r.zb - r.za) * t - 20;
+                            if (zt > 25) P.add(PB(p[0] - 3.5, p[0] + 3.5, p[1] - 3.5, p[1] + 3.5, 0, zt, sc));
+                        });
+                    }
+                });
+                if (c.type === 'treppe_ecke') {                                                               // Eckpfosten an der Innenecke
+                    const p = mx([W / 2 - G.b, -D / 2 + G.b]), zc = G.kc * G.rise;
+                    P.add(PB(p[0] - 4, p[0] + 4, p[1] - 4, p[1] + 4, 0, zc + (c.lod >= 2 ? hh : 0), ub === 'wangen' ? wc : sc));
+                }
+            }
             if (c.lod >= 2) G.rails.forEach(r => {
                 const pts = r.map(p => { let x = p[0], y = p[1]; if (c.type === 'treppe') x = p[0] + 1.8; else { const L = stairDims(W, D, c.el); const sx = L.s; if (Math.abs(x - sx * (W / 2 - L.b)) < 0.01) x = x + sx * 1.8; if (Math.abs(y - (-D / 2 + L.b)) < 0.01) y = y - 1.8; } return [x, y, p[2]]; });
                 const every = pmax(1, Math.round(pts.length / 6));
@@ -1917,7 +1981,7 @@
             let nx = ey / l, ny = -ex / l; if (!pointInPoly2(mx + nx * 2, my + ny * 2, ol)) { nx = -nx; ny = -ny; }
             P.add(outQuad([a[0], a[1], -H], [b[0], b[1], -H], [b[0], b[1], 0], [a[0], a[1], 0], [mx - nx * 50, my - ny * 50, -H / 2], [84, 78, 72], { under: 1 }));
         }
-        G.steps.forEach(s => { if (s.i >= G.n) return; const dk = 1.08 - 0.55 * s.i / G.n; P.add(PB(s.x0, s.x1, s.y0, s.y1, -H, -s.i * G.rise, shade(col, dk * (s.landing ? 1.0 : (s.i % 2 ? 0.9 : 1.0))), { under: 2, ft: s.i % 2 ? 0.94 : 1.08 })); });
+        G.steps.forEach(s => { if (s.i >= G.n) return; const dk = 1.08 - 0.55 * s.i / G.n; if (s.poly) { P.add(PR(s.poly, -H, -s.i * G.rise, shade(col, dk), { under: 2 })); return; } P.add(PB(s.x0, s.x1, s.y0, s.y1, -H, -s.i * G.rise, shade(col, dk * (s.landing ? 1.0 : (s.i % 2 ? 0.9 : 1.0))), { under: 2, ft: s.i % 2 ? 0.94 : 1.08 })); });
         P.clip = ol;
         P.add(PL(ol.concat([ol[0]]).map(q => [q[0], q[1], 0.2]), 0.9, [230, 226, 218]));                     // Kante der Öffnung
         if (c.lod >= 1 && G.guard) G.guard.forEach(g => {                                                    // Geländer um die Öffnung (Antritt bleibt frei)
@@ -1933,6 +1997,219 @@
     // ------------------------------------------------------------------
     // 3D-Szene: Wände, Türen, Fenster, Objekte als Zeichenelemente, hinten -> vorn sortiert (Maler-Verfahren)
     // ------------------------------------------------------------------
+    // ==================================================================
+    // 3.6: TÜREN UND FENSTER IM NEUEN LOOK (passend zu smarthome.openings.js)
+    //   Türblatt mit Modell (Kassette, Glas, Rillen …), Zarge, Drücker/Stoßgriff, Bänder. Fenster mit Blendrahmen,
+    //   Flügelrahmen, Glas, Sprossen (senkrecht/waagerecht je Flügel) und Griff. Zustand offen/geschlossen wie bisher
+    //   (elementIsOpen bzw. SmartHomeLiveState.isOpen – ein späterer Tür-/Fensterkontakt wirkt damit automatisch).
+    //   Mit SmartHomeOpenings.enabled = false wird wieder der alte Look gezeichnet.
+    // ==================================================================
+    const OPEN3 = {
+        types: {
+            zimmertuer: ['kassette', 'glatt', 'landhaus', 'lichtausschnitt', 'glas_oben', 'sprossenglas', 'rillen', 'ganzglas'],
+            haustuer: ['modern', 'klassisch', 'lichtausschnitt', 'glas_oben', 'sprossenglas', 'rillen', 'glatt'],
+            terrassentuer: ['glas', 'sprossenglas', 'bruestung'],
+            gartentor: ['latten', 'gitter']
+        },
+        wins: { fenster: 1, fenster_doppelt: 1, fenster_kipp: 1, fenster_schiebe: 1 },
+        glass: [178, 210, 234], metal: [200, 204, 210], leaf: [241, 238, 232], frame: [246, 246, 244]
+    };
+    //   Rechtecke: [u0, u1, v0, v1] – u quer über das Blatt (0 = Bandseite, 1 = Schlossseite), v von unten (0) nach oben (1)
+    const DOOR3 = {
+        glatt: {},
+        kassette: { panels: [[0.17, 0.83, 0.08, 0.44], [0.17, 0.83, 0.52, 0.9]] },
+        landhaus: { panels: [[0.13, 0.46, 0.07, 0.42], [0.54, 0.87, 0.07, 0.42], [0.13, 0.46, 0.5, 0.9], [0.54, 0.87, 0.5, 0.9]] },
+        lichtausschnitt: { glass: [[0.6, 0.74, 0.14, 0.86]] },
+        glas_oben: { panels: [[0.16, 0.84, 0.08, 0.47]], glass: [[0.16, 0.84, 0.55, 0.9]] },
+        sprossenglas: { glass: [[0.15, 0.85, 0.12, 0.9]], bars: [1, 3] },
+        rillen: { grooves: 5 },
+        ganzglas: { glass: [[0.06, 0.94, 0.03, 0.97]] },
+        modern: { glass: [[0.16, 0.27, 0.1, 0.9]], bar: true },
+        klassisch: { panels: [[0.16, 0.84, 0.07, 0.4]], glass: [[0.16, 0.84, 0.48, 0.88]], bars: [1, 0] },
+        glas: { glass: [[0.1, 0.9, 0.06, 0.94]] },
+        bruestung: { panels: [[0.12, 0.88, 0.06, 0.34]], glass: [[0.12, 0.88, 0.41, 0.94]] },
+        latten: { slats: true },
+        gitter: { rails: true }
+    };
+    const newLook3 = () => !(global.SmartHomeOpenings && global.SmartHomeOpenings.enabled === false);
+    function doorModel3(d) { const l = OPEN3.types[d && d.type]; if (!l) return null; return l.indexOf(d.model) >= 0 ? d.model : l[0]; }
+    function quv(ctx, Q, a0, a1, b0, b1) { tracePoly(ctx, [Q(a0, b0), Q(a1, b0), Q(a1, b1), Q(a0, b1)]); }
+    function lineUV(ctx, Q, a0, b0, a1, b1, col, lw) { const p = Q(a0, b0), q = Q(a1, b1); ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.stroke(); }
+    function pxLen(Q) { const a = Q(0, 0), b = Q(1, 0), c = Q(0, 1); return [Math.hypot(b[0] - a[0], b[1] - a[1]), Math.hypot(c[0] - a[0], c[1] - a[1])]; }
+    // Türblatt (Q(u, v) → Bildschirmpunkt). o: model, col, sel, hCm
+    function drawLeaf3(ctx, Q, o) {
+        const m = DOOR3[o.model] || {}, c = o.col, sz = pxLen(Q), s = clamp(sz[0] / 60, 0.35, 2.2);
+        const edgeC = rgba(shade(c, 0.55), 0.95), hv = clamp(105 / (o.hCm || 200), 0.3, 0.7);
+        ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+        if (m.rails) {                                                                  // Gittertor: Rahmen + Stäbe, durchsichtig
+            const bc = rgba(shade(c, 0.85), 1);
+            [[0.03, 0.06, 0.97, 0.06], [0.03, 0.94, 0.97, 0.94], [0.03, 0.5, 0.97, 0.5], [0.03, 0.06, 0.03, 0.94], [0.97, 0.06, 0.97, 0.94]].forEach(l => lineUV(ctx, Q, l[0], l[1], l[2], l[3], bc, Math.max(1, 2.4 * s)));
+            for (let i = 1; i < 10; i++) { const a = 0.03 + 0.94 * i / 10; lineUV(ctx, Q, a, 0.06, a, 0.98, bc, Math.max(0.8, 1.3 * s)); }
+        } else {
+            quv(ctx, Q, 0, 1, 0, 1); ctx.fillStyle = rgba(c, 0.97); ctx.fill();
+            if (m.slats) {                                                              // Lattentor: Fugen, Riegel, Strebe
+                const n = 9; for (let i = 1; i < n; i++) { const a = i / n; lineUV(ctx, Q, a, 0, a, 1, rgba(shade(c, 0.55), 0.85), Math.max(0.6, 1.1 * s)); }
+                [[0.12, 0.2], [0.8, 0.88]].forEach(r => { quv(ctx, Q, 0.02, 0.98, r[0], r[1]); ctx.fillStyle = rgba(shade(c, 0.82), 1); ctx.fill(); });
+                lineUV(ctx, Q, 0.06, 0.2, 0.94, 0.8, rgba(shade(c, 0.78), 1), Math.max(1.2, 3 * s));
+            }
+            (m.panels || []).forEach(r => {                                             // Füllungen (Kassetten)
+                quv(ctx, Q, r[0], r[1], r[2], r[3]); ctx.fillStyle = rgba(shade(c, 0.86), 1); ctx.fill(); ctx.strokeStyle = rgba(shade(c, 0.6), 0.8); ctx.lineWidth = Math.max(0.5, 0.8 * s); ctx.stroke();
+                quv(ctx, Q, r[0] + 0.035, r[1] - 0.035, r[2] + 0.018, r[3] - 0.018); ctx.fillStyle = rgba(shade(c, 1.05), 1); ctx.fill();
+            });
+            (m.glass || []).forEach(r => {                                              // Glasfelder (+ Sprossen)
+                quv(ctx, Q, r[0], r[1], r[2], r[3]); ctx.fillStyle = rgba(OPEN3.glass, 0.82); ctx.fill(); ctx.strokeStyle = rgba(shade(c, 0.6), 0.95); ctx.lineWidth = Math.max(0.6, 1.1 * s); ctx.stroke();
+                lineUV(ctx, Q, r[0] + (r[1] - r[0]) * 0.15, r[2] + (r[3] - r[2]) * 0.25, r[0] + (r[1] - r[0]) * 0.45, r[2] + (r[3] - r[2]) * 0.75, 'rgba(255,255,255,0.45)', Math.max(0.6, 1.2 * s));
+                const b = m.bars || [0, 0];
+                for (let i = 1; i <= b[0]; i++) { const a = r[0] + (r[1] - r[0]) * i / (b[0] + 1); lineUV(ctx, Q, a, r[2], a, r[3], rgba(c, 1), Math.max(0.8, 1.8 * s)); }
+                for (let i = 1; i <= b[1]; i++) { const v = r[2] + (r[3] - r[2]) * i / (b[1] + 1); lineUV(ctx, Q, r[0], v, r[1], v, rgba(c, 1), Math.max(0.8, 1.8 * s)); }
+            });
+            if (m.grooves) for (let i = 0; i < m.grooves; i++) { const v = 0.25 + 0.55 * i / (m.grooves - 1); lineUV(ctx, Q, 0.12, v, 0.88, v, rgba(shade(c, 0.66), 0.9), Math.max(0.6, 1 * s)); }
+            quv(ctx, Q, 0, 1, 0, 1); ctx.strokeStyle = edgeC; ctx.lineWidth = Math.max(0.8, 1.1 * s); ctx.stroke();
+        }
+        // Bänder (Scharniere) an der Bandseite
+        [0.14, 0.86].forEach(v => lineUV(ctx, Q, 0.005, v - 0.03, 0.005, v + 0.03, rgba(shade(OPEN3.metal, 0.8), 1), Math.max(1, 2.4 * s)));
+        // Griff
+        const M = rgba(OPEN3.metal, 1), Md = rgba(shade(OPEN3.metal, 0.65), 1);
+        if (m.bar) lineUV(ctx, Q, 0.87, hv - 0.2, 0.87, hv + 0.2, M, Math.max(1.4, 3 * s));
+        else if (m.slats || m.rails) lineUV(ctx, Q, 0.9, hv, 0.99, hv, Md, Math.max(1.2, 2.6 * s));
+        else {
+            const p = Q(0.9, hv); ctx.beginPath(); ctx.arc(p[0], p[1], Math.max(1, 2 * s), 0, Math.PI * 2); ctx.fillStyle = Md; ctx.fill();
+            lineUV(ctx, Q, 0.9, hv, 0.78, hv, M, Math.max(1, 2.2 * s));
+        }
+        if (o.sel) { quv(ctx, Q, 0, 1, 0, 1); ctx.strokeStyle = 'rgba(102,170,255,1)'; ctx.lineWidth = 2.2; ctx.stroke(); }
+        ctx.restore();
+    }
+    // Fensterfläche (Q(u, v) → Bildschirmpunkt). o: frame, wings, nv, nh, wCm, hCm, fCm, frameOnly, sash, hingeEnd, edge, lw
+    function drawPane3(ctx, Q, o) {
+        const fu = clamp(o.fCm / o.wCm, 0.008, 0.2), fv = clamp(o.fCm / o.hCm, 0.008, 0.2), F = o.frame, sz = pxLen(Q);
+        ctx.save(); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
+        const ring = (a0, a1, b0, b1, du, dv, col) => { ctx.fillStyle = col; [[a0, a1, b0, b0 + dv], [a0, a1, b1 - dv, b1], [a0, a0 + du, b0 + dv, b1 - dv], [a1 - du, a1, b0 + dv, b1 - dv]].forEach(r => { quv(ctx, Q, r[0], r[1], r[2], r[3]); ctx.fill(); }); };
+        if (!o.frameOnly) {
+            quv(ctx, Q, fu, 1 - fu, fv, 1 - fv); ctx.fillStyle = rgba(OPEN3.glass, 0.42); ctx.fill();
+        }
+        ring(0, 1, 0, 1, fu, fv, rgba(F, 0.98));
+        if (!o.frameOnly) {
+            const W = o.wings || 1, a0 = fu, a1 = 1 - fu, b0 = fv, b1 = 1 - fv, su = fu * 0.85, sv = fv * 0.85;
+            const mlw = Math.max(0.7, sz[0] * fu * 0.45), mc = rgba(shade(F, 0.97), 1);
+            for (let k = 0; k < W; k++) {
+                const x0 = a0 + (a1 - a0) * k / W, x1 = a0 + (a1 - a0) * (k + 1) / W;
+                if (!o.sash) ring(x0, x1, b0, b1, su, sv, rgba(shade(F, 0.93), 0.98));
+                const g0 = o.sash ? x0 : x0 + su, g1 = o.sash ? x1 : x1 - su, h0 = o.sash ? b0 : b0 + sv, h1 = o.sash ? b1 : b1 - sv;
+                lineUV(ctx, Q, g0 + (g1 - g0) * 0.12, h0 + (h1 - h0) * 0.3, g0 + (g1 - g0) * 0.4, h0 + (h1 - h0) * 0.8, 'rgba(255,255,255,0.4)', Math.max(0.6, mlw * 0.6));
+                for (let i = 1; i <= o.nv; i++) { const a = g0 + (g1 - g0) * i / (o.nv + 1); lineUV(ctx, Q, a, h0, a, h1, mc, mlw); }
+                for (let j = 1; j <= o.nh; j++) { const b = h0 + (h1 - h0) * j / (o.nh + 1); lineUV(ctx, Q, g0, b, g1, b, mc, mlw); }
+                quv(ctx, Q, g0, g1, h0, h1); ctx.strokeStyle = rgba(shade(F, 0.62), 0.7); ctx.lineWidth = 0.6; ctx.stroke();
+                // Griff an der Schlossseite des Flügels
+                const hu = o.sash ? 1 - fu * 0.5 : (W === 2 ? (k === 0 ? x1 - su * 0.5 : x0 + su * 0.5) : (o.hingeEnd ? x0 + su * 0.5 : x1 - su * 0.5));
+                lineUV(ctx, Q, hu, 0.5, hu, 0.5 - clamp(14 / o.hCm, 0.04, 0.2), rgba(shade(OPEN3.metal, 0.85), 1), Math.max(1, sz[0] * fu * 0.55));
+            }
+        }
+        quv(ctx, Q, 0, 1, 0, 1); ctx.strokeStyle = o.edge; ctx.lineWidth = o.lw; ctx.stroke();
+        ctx.restore();
+    }
+
+    // ==================================================================
+    // 3.6: OBJEKTE AN DER WAND BESCHNEIDEN
+    //   Ragt ein Objekt (z. B. die Ecke einer Treppe an einer schrägen Wand) über eine Raumwand hinaus, wird der Teil
+    //   jenseits der Wand nicht gezeichnet – in 3D geometrisch (Teil für Teil), in 2D über eine Zeichenmaske.
+    //   Gilt nur für Objekte, deren Mitte im Raum liegt (Garten-/Außenobjekte und Markise bleiben unberührt).
+    // ==================================================================
+    const CLIP = { tolCm: 1.5, cache: new WeakMap() };
+    // Halbebenen (lokal, cm): innen, wenn x*n[0] + y*n[1] >= off
+    function wallPlanes(o, R, k) {
+        if (!R || !R.segs || !o || !o.pts || o.awn || !(k > 0) || isWallType(o.type)) return null;      // Wandobjekte sitzen auf der Wandlinie
+        const poly = R._clipPoly || (R._clipPoly = R.segs.map(s => [s.x1, s.y1]));
+        if (poly.length < 3 || !pointInPoly2(o.cx, o.cy, poly)) return null;
+        const cr = Math.cos(o.rr || 0), sr = Math.sin(o.rr || 0), tol = CLIP.tolCm * k, out = [];
+        R.segs.forEach(s => {
+            if (s.nx === null || !(s.len > 0)) return;
+            let beyond = false;
+            o.pts.forEach(p => { const d = (p[0] - s.x1) * s.nx + (p[1] - s.y1) * s.ny, t = (p[0] - s.x1) * s.ux + (p[1] - s.y1) * s.uy; if (d < -tol && t > -tol && t < s.len + tol) beyond = true; });
+            if (!beyond) return;
+            const d0 = (o.cx - s.x1) * s.nx + (o.cy - s.y1) * s.ny;
+            out.push({ n: [s.nx * cr + s.ny * sr, -s.nx * sr + s.ny * cr], off: (-d0 - tol) / k });
+        });
+        return out.length ? out : null;
+    }
+    const inHP = (pl, x, y) => x * pl.n[0] + y * pl.n[1] - pl.off;
+    function clipPoly2(pts, planes) {                                                   // Sutherland-Hodgman, 2D
+        let cur = pts;
+        planes.forEach(pl => {
+            if (!cur.length) return;
+            const nx = [];
+            for (let i = 0; i < cur.length; i++) {
+                const a = cur[i], b = cur[(i + 1) % cur.length], da = inHP(pl, a[0], a[1]), db = inHP(pl, b[0], b[1]);
+                if (da >= 0) nx.push(a);
+                if ((da >= 0) !== (db >= 0)) { const t = da / (da - db); nx.push(a.map((v, j) => v + (b[j] - v) * t)); }
+            }
+            cur = nx;
+        });
+        return cur;
+    }
+    const allIn = (pts, planes) => pts.every(p => planes.every(pl => inHP(pl, p[0], p[1]) >= -1e-6));
+    const allOut = (pts, planes) => planes.some(pl => pts.every(p => inHP(pl, p[0], p[1]) < 1e-6));
+    function clipLine(pts, planes) {                                                    // Polylinie → Stücke innerhalb
+        const pieces = []; let cur = [];
+        for (let i = 0; i < pts.length - 1; i++) {
+            let a = pts[i], b = pts[i + 1], t0 = 0, t1 = 1;
+            planes.forEach(pl => { const da = inHP(pl, a[0], a[1]), db = inHP(pl, b[0], b[1]); if (da < 0 && db < 0) { t0 = 2; return; } if (da < 0) t0 = pmax(t0, da / (da - db)); else if (db < 0) t1 = pmin(t1, da / (da - db)); });
+            if (t0 >= t1) { if (cur.length > 1) pieces.push(cur); cur = []; continue; }
+            const P0 = a.map((v, j) => v + (b[j] - v) * t0), P1 = a.map((v, j) => v + (b[j] - v) * t1);
+            if (!cur.length || t0 > 0) { if (cur.length > 1) pieces.push(cur); cur = [P0]; }
+            cur.push(P1);
+            if (t1 < 1) { pieces.push(cur); cur = []; }
+        }
+        if (cur.length > 1) pieces.push(cur);
+        return pieces;
+    }
+    function clipParts(parts, planes) {
+        const key = planes.map(p => p.n[0].toFixed(3) + ',' + p.n[1].toFixed(3) + ',' + p.off.toFixed(1)).join(';');
+        let m = CLIP.cache.get(parts); if (m && m.key === key) return m.res;
+        const out = [], map = {};
+        const strip = p => { const o = Object.assign({}, p); ['x0', 'x1', 'y0', 'y1'].forEach(k => delete o[k]); return o; };
+        parts.forEach((p, i) => {
+            let q = null;
+            switch (p.k) {
+                case 'box': {
+                    const r = [[p.x0, p.y0], [p.x1, p.y0], [p.x1, p.y1], [p.x0, p.y1]];
+                    if (allIn(r, planes)) q = p;
+                    else { const c = clipPoly2(r, planes); if (c.length >= 3) { q = strip(p); q.k = 'prism'; q.pts = c; } }
+                    break;
+                }
+                case 'prism': { if (allIn(p.pts, planes)) q = p; else { const c = clipPoly2(p.pts, planes); if (c.length >= 3) { q = strip(p); q.pts = c; } } break; }
+                case 'cyl': {
+                    const r = []; for (let j = 0; j < 16; j++) { const a = j / 16 * Math.PI * 2; r.push([p.cx + Math.cos(a) * p.rx, p.cy + Math.sin(a) * p.ry]); }
+                    if (allIn(r, planes)) q = p;
+                    else { const c = clipPoly2(r, planes); if (c.length >= 3) q = { k: 'prism', pts: c, z0: p.z0, z1: p.z1, c: p.c, f: p.f, a: p.a }; }
+                    break;
+                }
+                case 'poly': { if (allIn(p.pts, planes)) q = p; else if (!allOut(p.pts, planes)) { const c = clipPoly2(p.pts, planes); if (c.length >= 3) { q = strip(p); q.pts = c; } } break; }
+                case 'line': {
+                    if (allIn(p.pts, planes)) q = p;
+                    else { clipLine(p.pts, planes).forEach(pc => { const o = strip(p); o.pts = pc; delete o.host; out.push(finishPart(o)); }); }
+                    break;
+                }
+                case 'glow': { if (allIn([p.p], planes)) q = p; break; }
+                case 'tex': { if (allIn(p.q, planes)) q = p; break; }
+                default: q = p;
+            }
+            if (!q) return;
+            if (q !== p) q = finishPart(q);
+            map[i] = out.length; out.push(q);
+        });
+        // aufgesetzte Teile (host) neu zuordnen; fehlt der Träger, entfällt das Teil
+        const res = [];
+        const idx = {};
+        out.forEach((q, j) => {
+            if (q.host !== undefined) { if (map[q.host] === undefined) return; }
+            idx[j] = res.length; res.push(q);
+        });
+        const fixed = res.map(q => (q.host !== undefined) ? Object.assign({}, q, { host: idx[map[q.host]] }) : q);
+        if (parts.clip) fixed.clip = parts.clip;
+        CLIP.cache.set(parts, { key: key, res: fixed });
+        return fixed;
+    }
+
     function addRoomPrims(prims, labels, picks, R, cam, S) {
         const P = (X, Y, z) => proj(cam, X, Y, z);
         const H = S.wallH, u = S.unit;
@@ -2028,8 +2305,9 @@
             }
             const sg = d.sg, ux = sg.ux, uy = sg.uy, half = d.w / 2;
             const A = [d.cx - ux * half, d.cy - uy * half], B = [d.cx + ux * half, d.cy + uy * half], M = [d.cx, d.cy];
-            const col = rgbOf(d.color, [255, 255, 255]);
-            const st = { fill: rgba(col, 0.34), stroke: rgba(col, 0.95), lw: d.selected ? 2.2 : 1.4 };
+            const NL = newLook3(), dm = NL ? doorModel3(d) : null;
+            const col = rgbOf(d.color, NL ? OPEN3.leaf : [255, 255, 255]);
+            const st = { fill: rgba(col, NL ? 0.9 : 0.34), stroke: NL ? rgba(shade(col, 0.55), 0.95) : rgba(col, 0.95), lw: d.selected ? 2.2 : 1.4 };
             if (d.selected) st.stroke = 'rgba(102,170,255,1)';
             addPick([P(A[0], A[1], 0), P(B[0], B[1], 0), P(B[0], B[1], d.h), P(A[0], A[1], d.h)], d.cx, d.cy, 0, P(M[0], M[1], d.h / 2)[2], 'door');
             const nin = sg.nx !== null ? [sg.nx, sg.ny] : [-uy, ux];
@@ -2041,13 +2319,25 @@
                 if (d.open) { const endA = d.hinge === 'start'; vquad('door', endA ? A : M, endA ? M : B, 0, d.h, st); }
                 else vquad('door', A, B, 0, d.h, st);
             } else if (d.type === 'garagentor') {
-                if (!d.open) vquad('door', A, B, 0, d.h, st);
+                if (!d.open) vquad('door', A, B, 0, d.h, NL ? Object.assign({}, st, { slats: 5 }) : st);
                 else { const dep = 40 * u; hquad('door', [A, B, [B[0] + nin[0] * dep, B[1] + nin[1] * dep], [A[0] + nin[0] * dep, A[1] + nin[1] * dep]], d.h, st); }
             } else {
                 const hs = d.hinge === 'start', Hh = hs ? A : B, O = hs ? B : A, len = d.w;
                 const ex = (O[0] - Hh[0]) / len, ey = (O[1] - Hh[1]) / len, sv = d.side === -1 ? -1 : 1;
                 const tip = d.open ? [Hh[0] + (-ey * sv) * len, Hh[1] + (ex * sv) * len] : O;
-                vquad('door', Hh, tip, 0, d.h, st);
+                if (!dm) vquad('door', Hh, tip, 0, d.h, st);
+                else {                                                                      // 3.6: Zarge + Türblatt mit Modell
+                    const jw = Math.min(len * 0.08, 4.5 * u), Lw = len - 2 * jw, hL = d.h - jw;
+                    const Ain = [Hh[0] + ex * jw, Hh[1] + ey * jw], Oin = [O[0] - ex * jw, O[1] - ey * jw];
+                    const zs = { fill: rgba(shade(col, 0.9), 0.96), stroke: rgba(shade(col, 0.5), 0.8), lw: 0.8 };
+                    vquad('door', Hh, Ain, 0, d.h, zs); vquad('door', Oin, O, 0, d.h, zs); vquad('door', Ain, Oin, hL, d.h, zs);
+                    let P0, P1;
+                    if (d.open) { P0 = [Hh[0] + ex * jw * 0.3 + (-ey * sv) * jw * 0.3, Hh[1] + ey * jw * 0.3 + (ex * sv) * jw * 0.3]; P1 = [P0[0] + (-ey * sv) * Lw, P0[1] + (ex * sv) * Lw]; }
+                    else { P0 = Ain; P1 = Oin; }
+                    const Q = (a, b) => P(P0[0] + (P1[0] - P0[0]) * a, P0[1] + (P1[1] - P0[1]) * a, hL * b);
+                    const mid = P((P0[0] + P1[0]) / 2, (P0[1] + P1[1]) / 2, hL / 2), hCm = d.h / u * CM;
+                    push('door', mid[2], ctx => drawLeaf3(ctx, Q, { model: dm, col: col, sel: d.selected, hCm: hCm }), 0, hL);
+                }
             }
         });
 
@@ -2066,6 +2356,13 @@
             const faint = rgba(COL, 0.4), dash = [4, 3];
             const leafSt = { fill: rgba(COL, 0.26), stroke: edge, lw: lw };
             const at = (p, v, d) => [p[0] + v[0] * d, p[1] + v[1] * d];
+            const NLw = newLook3() && !!OPEN3.wins[w.type];                               // 3.6: Rahmen, Glas, Sprossen, Griff
+            const FR = rgbOf(w.frame, OPEN3.frame), nvS = clamp(Math.round(num(w.sprV) || 0), 0, 6), nhS = clamp(Math.round(num(w.sprH) || 0), 0, 6);
+            const po = x => Object.assign({ frame: FR, nv: nvS, nh: nhS, wCm: w.wCm || 80, hCm: w.hCm || 120, fCm: 6, edge: edge, lw: lw, hingeEnd: endH, wings: 1 }, x);
+            const pane = (kind, p0, p1, za, zb, opts, tv) => {
+                const Q = (a, b) => P(p0[0] + (p1[0] - p0[0]) * a + (tv ? tv[0] * b : 0), p0[1] + (p1[1] - p0[1]) * a + (tv ? tv[1] * b : 0), za + (zb - za) * b);
+                const mid = Q(0.5, 0.5); push(kind, mid[2], ctx => drawPane3(ctx, Q, opts), za, zb);
+            };
             addPick([P(A[0], A[1], z0), P(B[0], B[1], z0), P(B[0], B[1], z1), P(A[0], A[1], z1)], w.cx, w.cy, z0, P(C[0], C[1], (z0 + z1) / 2)[2], 'window');
 
             if (w.type === 'dachfenster') {
@@ -2079,31 +2376,37 @@
                 for (let i = 0; i < 28; i++) { const a = i / 28 * Math.PI * 2; ring.push(P(C[0] + ux * r * Math.cos(a), C[1] + uy * r * Math.cos(a), zc + r * Math.sin(a))); }
                 push('win', dMid, ctx => { tracePoly(ctx, ring); ctx.fillStyle = rgba(COL, w.open ? 0.08 : 0.2); ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = lw + 0.6; ctx.stroke(); }, z0, z0 + 2 * r);
             } else {
+                if (NLw) pane('win', A, B, z0, z1, po({ wings: w.type === 'fenster_doppelt' ? 2 : 1, frameOnly: w.open || w.type === 'fenster_schiebe', fCm: (w.open || w.type === 'fenster_schiebe') ? 5 : 6 }));
+                else {
                 const fa = P(A[0], A[1], z0), fb = P(B[0], B[1], z0), fc = P(B[0], B[1], z1), fd = P(A[0], A[1], z1);
                 push('win', dMid, ctx => { tracePoly(ctx, [fa, fb, fc, fd]); ctx.fillStyle = rgba(COL, w.open ? 0.05 : 0.18); ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = lw; ctx.stroke(); }, z0, z1);
+                }
             }
             if (w.type === 'fenster_doppelt') {
                 const r = L / 2;
                 [[A, [ux, uy]], [B, [-ux, -uy]]].forEach(h => {
                     const tip = at(h[0], ov, r);
-                    if (w.open) vquad('sash', h[0], tip, z0, z1, leafSt); else polyline('sash', [[h[0][0], h[0][1], z0], [tip[0], tip[1], z0]], faint, 1.1, dash);
+                    if (w.open && NLw) pane('sash', h[0], tip, z0, z1, po({ sash: true, wCm: (w.wCm || 80) / 2, fCm: 5 }));
+                    else if (w.open) vquad('sash', h[0], tip, z0, z1, leafSt); else polyline('sash', [[h[0][0], h[0][1], z0], [tip[0], tip[1], z0]], faint, 1.1, dash);
                     arc('arc', h[0], r, h[1], ov, z0, w.open ? rgba(COL, 0.65) : faint, 1.1, w.open ? null : dash);
                 });
             } else if (w.type === 'fenster_kipp') {
                 const tilt = (w.open ? 18 : 8) * u;
                 const a2 = at(A, ov, tilt), b2 = at(B, ov, tilt);
                 const q = [P(A[0], A[1], z0), P(B[0], B[1], z0), P(b2[0], b2[1], z1), P(a2[0], a2[1], z1)];
-                push('sash', dMid, ctx => { tracePoly(ctx, q); ctx.fillStyle = rgba(COL, w.open ? 0.22 : 0.1); ctx.fill(); ctx.strokeStyle = w.open ? edge : faint; ctx.lineWidth = 1.2; if (!w.open) ctx.setLineDash(dash); ctx.stroke(); ctx.setLineDash([]); }, z0, z1);
+                if (NLw) { if (w.open) pane('sash', A, B, z0, z1, po({ sash: true, fCm: 5 }), [ov[0] * tilt, ov[1] * tilt]); }
+                else push('sash', dMid, ctx => { tracePoly(ctx, q); ctx.fillStyle = rgba(COL, w.open ? 0.22 : 0.1); ctx.fill(); ctx.strokeStyle = w.open ? edge : faint; ctx.lineWidth = 1.2; if (!w.open) ctx.setLineDash(dash); ctx.stroke(); ctx.setLineDash([]); }, z0, z1);
             } else if (w.type === 'fenster_schiebe') {
                 const ovl = 0.08 * L, lane = 2 * u;
                 const Pn = t => [Hh[0] + nv[0] * t, Hh[1] + nv[1] * t];
                 const off = d => [ov[0] * d, ov[1] * d];
-                const seg = (t0, t1, d) => { const p0 = Pn(t0), p1 = Pn(t1), o = off(d); vquad('sash', [p0[0] + o[0], p0[1] + o[1]], [p1[0] + o[0], p1[1] + o[1]], z0, z1, leafSt); };
+                const seg = (t0, t1, d) => { const p0 = Pn(t0), p1 = Pn(t1), o = off(d); if (NLw) { pane('sash', [p0[0] + o[0], p0[1] + o[1]], [p1[0] + o[0], p1[1] + o[1]], z0, z1, po({ sash: true, fCm: 5, wCm: (t1 - t0) / u * CM })); return; } vquad('sash', [p0[0] + o[0], p0[1] + o[1]], [p1[0] + o[0], p1[1] + o[1]], z0, z1, leafSt); };
                 seg(0, L / 2 + ovl, -lane);
                 if (w.open) seg(0, L / 2 + ovl, lane); else seg(L / 2 - ovl, L, lane);
             } else {                                                                   // Drehflügel (und rund)
                 const tip = at(Hh, ov, L);
-                if (w.open && w.type !== 'fenster_rund') vquad('sash', Hh, tip, z0, z1, leafSt);
+                if (w.open && w.type !== 'fenster_rund' && NLw) pane('sash', Hh, tip, z0, z1, po({ sash: true, fCm: 5 }));
+                else if (w.open && w.type !== 'fenster_rund') vquad('sash', Hh, tip, z0, z1, leafSt);
                 else if (!w.open) polyline('sash', [[Hh[0], Hh[1], z0], [tip[0], tip[1], z0]], faint, 1.1, dash);
                 arc('arc', Hh, L, nv, ov, z0, w.open ? rgba(COL, 0.65) : faint, 1.1, w.open ? null : dash);
             }
@@ -2185,7 +2488,9 @@
             }
             addPick(hull(hp), o.gx !== undefined ? o.gx : o.cx, o.gy !== undefined ? o.gy : o.cy, z0, mid[2], 'obj');
 
-            const lodM = o._lod === undefined ? 2 : o._lod, mparts = (lodM > 0 && !aw && MODELS[o.type]) ? modelParts(o, lodM) : null;
+            const lodM = o._lod === undefined ? 2 : o._lod;
+            let mparts = (lodM > 0 && !aw && MODELS[o.type]) ? modelParts(o, lodM) : null;
+            if (mparts && CFG.clipAtWalls !== false) { try { const pl = wallPlanes(o, R, u / CM); if (pl) mparts = clipParts(mparts, pl); } catch (e) { console.warn('[3D] Wand-Beschnitt', e); } }
             if (mparts) {                                                                // 3.4: zusammengesetztes Modell statt eines Quaders
                 const gk = { cx: o.cx, cy: o.cy, cr: Math.cos(o.rr || 0), sr: Math.sin(o.rr || 0), k: u / CM, z0: z0 };
                 push('box', mid[2], ctx => { drawModel(ctx, cam, mparts, gk, o.lit, CUR.moving); if (o.selected) drawSelBox(ctx, cam, gk, o.wCm, o.dCm, o.hCm); }, z0, z1);
@@ -2353,9 +2658,9 @@
         const open = d => (typeof global.elementIsOpen === 'function') ? !!global.elementIsOpen(d) : !!(d && d.isOpen);
         const rolp = w => (typeof global.rolladenPos === 'function') ? global.rolladenPos(w) : (num(w.rolladenPos) || 0);
         const doorSrc = (d, i, act) => ({ type: d.type, seg: d.wallIndex, x: d.x, y: d.y, width: d.width, hinge: d.hinge, side: d.side, open: open(d), hCm: d.hCm,
-            color: d.design && d.design.blatt && d.design.blatt.color, selected: !!(act && hit && hit.type === 'door' && hit.index === i) });
+            color: d.design && d.design.blatt && d.design.blatt.color, model: d.blattModell, selected: !!(act && hit && hit.type === 'door' && hit.index === i) });
         const winSrc = (w, i, act) => ({ type: w.type, seg: w.wallIndex, x: w.x, y: w.y, width: w.width, hinge: w.hinge, side: w.side, open: open(w), zCm: w.zCm, hCm: w.hCm,
-            rol: !!w.hasRolladen, rolPos: rolp(w), selected: !!(act && hit && hit.type === 'window' && hit.index === i) });
+            rol: !!w.hasRolladen, rolPos: rolp(w), frame: w.color, sprV: w.sprossenV, sprH: w.sprossenH, selected: !!(act && hit && hit.type === 'window' && hit.index === i) });
         const rooms = [];
         const srcA = { pts: RD.points || [], closed: !!RD.isClosed, segs: segsOf(RD.points, RD.isClosed), accent: false, dim: false, doors: [], windows: [], objects: [] };
         (RD.doors || []).forEach((d, i) => { if (validXY(d)) srcA.doors.push(doorSrc(d, i, true)); });
@@ -2639,6 +2944,72 @@
             try { (this.getRoomObjectList('furniture') || []).forEach(f => { if (f && L_TYPES[f.type] && Number.isFinite(f.x) && !inLShape(f, wx, wy, slack)) { hid.push([f, f.x]); f.x = NaN; } }); } catch (e) { /* ignore */ }
             try { return o.apply(this, arguments); } finally { hid.forEach(h => { h[0].x = h[1]; }); }
         });
+        // 3.6 (äußerste Hülle, damit auch L-Objekte wie die Ecktreppe beschnitten werden): Objekte nicht über die Wand hinaus zeichnen (2D-Maske) und frei stehende Objekte beim Verschieben im Raum halten
+        const CLIP_ONLY = { treppe: 1, treppe_ecke: 1 };                               // große Objekte: dürfen an die Wand stoßen, werden beschnitten
+        const fpCorners = o => {
+            const w = (o.width || 24) / 2, h = (o.height || 24) / 2, r = (o.rotation || 0) * DEG, c = Math.cos(r), s = Math.sin(r);
+            return [[-w, -h], [w, -h], [w, h], [-w, h]].map(q => [o.x + q[0] * c - q[1] * s, o.y + q[0] * s + q[1] * c]);
+        };
+        const roomWalls = RDx => {
+            const P = RDx.points || [], out = [];
+            if (!RDx.isClosed || P.length < 3) return out;
+            for (let i = 0; i < P.length; i++) {
+                const a = P[i], b = P[(i + 1) % P.length], dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy);
+                if (!(L > 0)) continue;
+                let nx = -dy / L, ny = dx / L; const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+                if (!RDx.isPointInsideRoom(mx + nx * 3, my + ny * 3)) { if (RDx.isPointInsideRoom(mx - nx * 3, my - ny * 3)) { nx = -nx; ny = -ny; } else continue; }
+                out.push({ a: a, ux: dx / L, uy: dy / L, L: L, nx: nx, ny: ny });
+            }
+            return out;
+        };
+        const crossesWall = (RDx, o) => fpCorners(o).some(p => !RDx.isPointInsideRoom(p[0], p[1]));
+        function keepInside(RDx, o, type) {
+            if (!o || type === 'garden' || !Number.isFinite(o.x) || !Number.isFinite(o.y) || CLIP_ONLY[o.type] || isWallType(o.type) || Number.isFinite(o.wallIndex)) return;
+            if (!RDx.isClosed || typeof RDx.isPointInsideRoom !== 'function' || !RDx.isPointInsideRoom(o.x, o.y)) return;
+            const walls = roomWalls(RDx);
+            for (let it = 0; it < 4; it++) {
+                let mx = 0, my = 0;
+                walls.forEach(w => {
+                    let pen = 0;
+                    fpCorners(o).forEach(p => { const rx = p[0] - w.a.x, ry = p[1] - w.a.y, d = rx * w.nx + ry * w.ny, t = rx * w.ux + ry * w.uy; if (d < 0 && t > 0 && t < w.L && -d > pen) pen = -d; });
+                    if (pen > 0.01) { if (Math.abs(w.nx * pen) > Math.abs(mx)) mx = w.nx * pen; if (Math.abs(w.ny * pen) > Math.abs(my)) my = w.ny * pen; }
+                });
+                if (!mx && !my) return;
+                const nx = o.x + mx, ny = o.y + my;
+                if (!RDx.isPointInsideRoom(nx, ny)) return;                             // Objekt größer als die Stelle: so lassen
+                o.x = Math.round(nx * 100) / 100; o.y = Math.round(ny * 100) / 100;
+            }
+        }
+        wrap(RD, 'moveRoomObjectTo', o => function () {
+            const r = o.apply(this, arguments);
+            if (CFG.keepInside !== false) try { const d = this.draggingObject; if (d) keepInside(this, this.getRoomObjectList(d.type)[d.index], d.type); } catch (e) { console.warn('[3D] Im Raum halten', e); }
+            return r;
+        });
+        wrap(RD, 'scaleRoomObject', o => function (obj) {
+            const r = o.apply(this, arguments);
+            if (CFG.keepInside !== false) try { keepInside(this, obj, ''); if (typeof this.render === 'function') this.render(); } catch (e) { /* ignore */ }
+            return r;
+        });
+        wrap(RD, 'drawRoomObjects', o => function () {
+            if (CFG.clipAtWalls === false || !this.isClosed || !this.points || this.points.length < 3 || !this.ctx || typeof this.isPointInsideRoom !== 'function') return o.apply(this, arguments);
+            const all = [], cut = [];
+            try {
+                LIST_NAMES.forEach(n => { (Array.isArray(this[n]) ? this[n] : []).forEach(x => { if (x && Number.isFinite(x.x) && Number.isFinite(x.y)) { all.push([x, x.x]); if (n !== 'garden' && !isWallType(x.type) && this.isPointInsideRoom(x.x, x.y) && crossesWall(this, x)) cut.push([x, x.x]); } }); });
+            } catch (e) { return o.apply(this, arguments); }
+            if (!cut.length) return o.apply(this, arguments);
+            const args = arguments;
+            cut.forEach(c => { c[0].x = NaN; });
+            try { o.apply(this, args); } finally { cut.forEach(c => { c[0].x = c[1]; }); }
+            const rest = all.filter(a => cut.every(c => c[0] !== a[0]));
+            rest.forEach(a => { a[0].x = NaN; });
+            const ctx = this.ctx;
+            ctx.save();
+            try {
+                ctx.beginPath(); this.points.forEach((p, i) => { if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); }); ctx.closePath(); ctx.clip();
+                return o.apply(this, args);
+            } finally { ctx.restore(); rest.forEach(a => { a[0].x = a[1]; }); }
+        });
+
         wrap(RD, 'scaleRoomObject', o => function (obj, f) {
             if (!obj || FLAT_TYPES.indexOf(obj.type) < 0) return o.apply(this, arguments);
             const od = (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(obj.type) : null, w = clamp((num(obj.width) !== null ? obj.width : ((od && od.w) || 24)) * f, 2.4, 600), d = OBJ3D[obj.type] || [0, 40];
@@ -2844,6 +3215,11 @@
         if (t === 'treppe_ecke') {
             fields.push(numField('legA', 'Laufbreite', e => pickN(e.legA, 95), (e, v) => { e.legA = r1(v); e.legB = r1(v); }, e => { delete e.legA; delete e.legB; }, 95, 60, 200));
             fields.push({ type: 'select', id: 'corner', label: 'Richtung der Wende (beim Hinaufgehen)', get: e => e.corner === 'left' ? 'left' : 'right', set: (e, v) => { e.corner = v; }, reset: e => { delete e.corner; }, options: [['right', 'Wende nach links (Ecke hinten rechts)'], ['left', 'Wende nach rechts (Ecke hinten links)']] });
+        }
+        if (t === 'treppe_ecke') fields.push({ type: 'select', id: 'wende', label: 'In der Ecke', get: e => e.wende === 'gewendelt' ? 'gewendelt' : 'podest', set: (e, v) => { if (v === 'gewendelt') e.wende = 'gewendelt'; else delete e.wende; }, reset: e => { delete e.wende; }, options: [['podest', 'Podest (ebene Fläche in der Ecke)'], ['gewendelt', 'gewendelte Stufen (laufen um die Ecke)']] });
+        if (t === 'treppe' || t === 'treppe_ecke') {
+            fields.push({ type: 'select', id: 'unterbau', label: 'Bauweise (nach oben)', get: e => (e.unterbau === 'wangen' || e.unterbau === 'stuetzen') ? e.unterbau : 'massiv', set: (e, v) => { if (v === 'wangen' || v === 'stuetzen') e.unterbau = v; else delete e.unterbau; }, reset: e => { delete e.unterbau; }, options: [['massiv', 'nach unten geschlossen (massiv)'], ['wangen', 'freistehend mit Wangen (darunter offen)'], ['stuetzen', 'auf Stützen (Mittelholm)']] });
+            fields.push({ type: 'select', id: 'stufen', label: 'Stufen (bei freistehend / Stützen)', get: e => e.stufen === 'offen' ? 'offen' : 'geschlossen', set: (e, v) => { if (v === 'offen') e.stufen = 'offen'; else delete e.stufen; }, reset: e => { delete e.stufen; }, options: [['geschlossen', 'geschlossen (mit Setzstufen)'], ['offen', 'offen (ohne Setzstufen)']] });
         }
         if (t === 'treppe' || t === 'treppe_ecke') fields.push({ type: 'select', id: 'stairDir', label: 'Treppe führt …', get: e => e.stairDir === 'down' ? 'down' : 'up', set: (e, v) => { if (v === 'down') e.stairDir = 'down'; else delete e.stairDir; }, reset: e => { delete e.stairDir; }, options: [['up', 'nach oben (ins nächste Geschoss)'], ['down', 'nach unten (Öffnung im Boden)']] });
         if (t === 'bilderrahmen') fields.push({ type: 'image', id: 'img' });
@@ -3093,8 +3469,8 @@
         const isOpen = it => (L && L.isOpen) ? !!L.isOpen(it) : !!(it && it.isOpen);
         const rooms = V._floorRooms().map(r => {
             const src = { pts: r.pts, closed: r.closed, segs: (r.walls || []).map(w => ({ x1: w.a.x, y1: w.a.y, x2: w.b.x, y2: w.b.y })), accent: hasA && r.id === V.activeRoom, dim: hasA && r.id !== V.activeRoom, pick: true, doors: [], windows: [], objects: [] };
-            (r.doors || []).forEach(d => { const it = d.item || {}; src.doors.push({ type: it.type, seg: d.wall, x: d.cx, y: d.cy, width: d.width, hinge: it.hinge, side: it.side, open: isOpen(it), hCm: it.hCm, color: it.design && it.design.blatt && it.design.blatt.color }); });
-            (r.windows || []).forEach(w => { const it = w.item || {}; src.windows.push({ type: it.type, seg: w.wall, x: w.cx, y: w.cy, width: w.width, hinge: it.hinge, side: it.side, open: isOpen(it), zCm: it.zCm, hCm: it.hCm, rol: !!it.hasRolladen, rolPos: (L && L.rolladen) ? L.rolladen(it) : num(it.rolladenPos) }); });
+            (r.doors || []).forEach(d => { const it = d.item || {}; src.doors.push({ type: it.type, seg: d.wall, x: d.cx, y: d.cy, width: d.width, hinge: it.hinge, side: it.side, open: isOpen(it), hCm: it.hCm, color: it.design && it.design.blatt && it.design.blatt.color, model: it.blattModell }); });
+            (r.windows || []).forEach(w => { const it = w.item || {}; src.windows.push({ type: it.type, seg: w.wall, x: w.cx, y: w.cy, width: w.width, hinge: it.hinge, side: it.side, open: isOpen(it), zCm: it.zCm, hCm: it.hCm, rol: !!it.hasRolladen, rolPos: (L && L.rolladen) ? L.rolladen(it) : num(it.rolladenPos), frame: it.color, sprV: it.sprossenV, sprH: it.sprossenH }); });
             (r.scenery || []).forEach(o => {
                 const h = raw[o.id] || {};
                 src.objects.push({ kind: o.kind, type: o.type, x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot, zCm: h.zCm, hCm: h.hCm, color: o.color, icon: o.icon,
@@ -3557,7 +3933,7 @@
         const g = stairGeom('treppe_ecke', Wu * CM, Du * CM, pickN(el && el.hCm, 240), el || {}), f = 1 / CM * k;
         ctx.save(); ctx.globalAlpha = alpha === undefined ? 1 : alpha; ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,0.55)';
         if (g.down) ctx.setLineDash([4, 3]);
-        g.steps.forEach(s => { ctx.strokeRect(s.x0 * f, s.y0 * f, (s.x1 - s.x0) * f, (s.y1 - s.y0) * f); });
+        g.steps.forEach(s => { if (s.poly) { ctx.beginPath(); s.poly.forEach((p, i) => { if (i) ctx.lineTo(p[0] * f, p[1] * f); else ctx.moveTo(p[0] * f, p[1] * f); }); ctx.closePath(); ctx.stroke(); } else ctx.strokeRect(s.x0 * f, s.y0 * f, (s.x1 - s.x0) * f, (s.y1 - s.y0) * f); });
         ctx.setLineDash([]);
         const r = g.rails[0], L = stairDims(Wu * CM, Du * CM, el || {}), off = L.b / 2;
         const line = r.map(p => { let x = p[0], y = p[1]; if (Math.abs(x - L.s * (Wu * CM / 2 - L.b)) < 0.01) x += L.s * off; if (Math.abs(y - (-Du * CM / 2 + L.b)) < 0.01) y -= off; return [x * f, y * f]; });
@@ -3628,7 +4004,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.5.1', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.6', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
