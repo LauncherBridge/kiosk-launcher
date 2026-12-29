@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.shelly.js  –  Smart-Geräte: suchen, abgleichen, verwalten und im Grundriss zuordnen (Zusatzmodul, Version 3.1)
+ * smarthome.shelly.js  –  Smart-Geräte: suchen, abgleichen, verwalten und im Grundriss zuordnen (Zusatzmodul, Version 3.2)
  *
  * Einbindung: genau EINE Zeile in smarthome/index.html, NACH smarthome.startview.js,
  *             smarthome.commandpacks.js und smarthome.commands.js:
@@ -34,6 +34,10 @@
  *   - 3.1: Im Fenster werden ALLE Geräte live abgefragt (Einstellung, Standard an) · Suche über alle Angaben (z. B. „Gen2“, MAC, Raum, „offen“) · neue Filter:
  *     Zustand (Eingeschaltet, Ausgeschaltet, Offen, Geschlossen, Teilweise offen, Fährt, Verbraucher läuft), Verbindung (live/nicht live/Update), Generation,
  *     Ort (Etage › Raum), Weitere (Immer live, Update verfügbar, Notiz, eigener Name) · Export als Excel: EINE Tabelle, eine Zeile je Gerät.
+ *
+ *   - 3.2: Feste IP / DHCP je Gerät (Technik, Filter „IP-Adresse“, Suche, Excel-Export) – live vom Gerät (Gen2+, smarthome.live.js ab 1.6) oder vom Suchlauf (Helfer ab 1.2) ·
+ *     Firmware: Karte im Gerät (Nach Update suchen / Jetzt aktualisieren) und Fenster „Firmware-Updates“ für viele Geräte mit Sicherheitsstopp nach dem ersten Gerät ·
+ *     Spalten „Update verfügbar“ und Netzwerkangaben im Excel-Export.
  *
  * API: SmartHomeShelly.version · inventory() · devices() · device(id) · displayNameById(id) · updateDevice(id, fn) · addManual(felder)
  *      merge(inv, scan, jetzt) · scan(opts) · cancel() · open(filter, opts) · state() · counts() · config
@@ -93,7 +97,7 @@
     'use strict';
     if (global.SmartHomeShelly) return;
 
-    const VERSION = '3.1';
+    const VERSION = '3.2';
     const doc = global.document;
     const LS_KEY = 'smarthome.shelly', LS_SEEN = 'smarthome.shelly.helperSeen';
     const PORTS = [48620, 48621, 48622, 48623, 48624, 48625, 48626, 48627, 48628, 48629];
@@ -132,7 +136,7 @@
     // ======================================================================
     // Inventar: Abgleich (rein, ohne Browser – wird getestet)
     // ======================================================================
-    const TECH = ['ip', 'hostname', 'gen', 'model', 'app', 'modelName', 'ver', 'profile', 'kind', 'kindLabel', 'kindGuess', 'summary', 'channels', 'power', 'notes', 'via'];
+    const TECH = ['ip', 'hostname', 'gen', 'model', 'app', 'modelName', 'ver', 'profile', 'kind', 'kindLabel', 'kindGuess', 'summary', 'channels', 'power', 'notes', 'via', 'net', 'fw'];
     const str = v => (v === null || v === undefined) ? '' : String(v);
     const chanSig = d => (d.channels || []).map(c => c.type).join(',');
     const isScanned = d => !d.manual && vendorOf(d) === 'shelly';                         // vom Abgleich verwaltet
@@ -304,10 +308,10 @@
     // ======================================================================
     // Befehle senden (über den Helfer ab Version 1.1)
     // ======================================================================
-    async function execRequest(req) {
+    async function execRequest(req, quiet) {
         if (!H.base) {
             const f = await findHelper(() => { try { toast('Falls Ihr Browser jetzt fragt, ob diese Seite auf Geräte im lokalen Netzwerk zugreifen darf: bitte „Zulassen“ wählen.'); } catch (e) { /* ignore */ } });
-            if (!f.ok) { openSetup({}); return { ok: false, error: 'helper-missing', message: 'Der Shelly-Helfer läuft nicht. Die Anleitung zum Starten wurde geöffnet; danach den Befehl erneut senden.' }; }
+            if (!f.ok) { if (!quiet) openSetup({}); return { ok: false, error: 'helper-missing', message: 'Der Shelly-Helfer läuft nicht. Die Anleitung zum Starten wurde geöffnet; danach den Befehl erneut senden.' }; }
         }
         const info = H.info || {};
         if ((info.features || []).indexOf('exec') < 0) return { ok: false, error: 'helper-old', message: 'Der laufende Shelly-Helfer (Version ' + (info.version || '?') + ') kann noch keine Befehle senden. Bitte das neue Helfer-Paket herunterladen, entpacken und den Helfer neu starten (das alte schwarze Fenster vorher schließen).' };
@@ -607,6 +611,13 @@
             '.shl-fc{display:inline-flex;gap:7px;align-items:center;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.04);color:#ddd;border-radius:999px;padding:5px 12px;font:12.5px var(--mono);cursor:pointer;margin:0}.shl-fc:hover{border-color:rgba(255,255,255,.34);color:#fff}.shl-fc[aria-pressed="true"]{background:rgba(74,144,226,.22);border-color:var(--acc);color:#fff}.shl-fc .n{opacity:.75;font-size:11.5px}.shl-fc.zero{opacity:.45}',
             '.shl-fnote{margin-left:auto;font-size:11.5px;opacity:.55;cursor:help}',
             '.shl-nhb{display:flex;align-items:center;gap:6px;width:100%;background:transparent;border:0;color:#bdbdbd;font:600 10.5px var(--mono);letter-spacing:.1em;text-transform:uppercase;margin:12px 0 6px;padding:2px 8px;cursor:pointer;text-align:left}.shl-nhb:hover{color:#fff}.shl-nhb:first-child{margin-top:4px}.shl-nhb .arr{width:12px;opacity:.7}',
+            '.shl-badge.upd{background:rgba(61,220,132,.18);color:#b9f5d2}.shl-btn.upd{border-color:rgba(61,220,132,.55);color:#b9f5d2}',
+            '.shl-fwj{display:flex;gap:8px;align-items:center;margin:10px 0 4px;padding:8px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);font-size:13px}.shl-fwj.ok{border-color:rgba(61,220,132,.5);background:rgba(61,220,132,.08)}.shl-fwj.fail{border-color:rgba(255,107,107,.55);background:rgba(255,80,80,.08)}.shl-fwj.run,.shl-fwj.boot,.shl-fwj.send,.shl-fwj.verify{border-color:rgba(74,144,226,.55);background:rgba(74,144,226,.08)}',
+            '.shl-fwwin{width:min(1120px,96vw);height:min(86vh,780px);min-width:640px;min-height:420px;resize:both;display:flex;flex-direction:column}.shl-fwnote{margin:12px 18px 0;padding:9px 12px;border-radius:10px;font-size:12.5px;line-height:1.5;background:rgba(74,144,226,.08);border:1px solid rgba(74,144,226,.35)}',
+            '.shl-fwtool{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 18px}.shl-fwlist{flex:1;min-height:0;overflow:auto;margin:0 18px;border:1px solid rgba(255,255,255,.1);border-radius:12px;background:rgba(0,0,0,.25)}',
+            '.shl-fwt{border-collapse:collapse;width:100%;font-size:13px}.shl-fwt th{position:sticky;top:0;background:#140a0a;text-align:left;font:600 11px var(--mono);letter-spacing:.06em;text-transform:uppercase;opacity:.85;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.14)}.shl-fwt td{padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.06);vertical-align:top}.shl-fwt td.c,.shl-fwt th.c{width:34px}.shl-fwt td small{opacity:.6;font-size:11.5px}.shl-fwt td.m{opacity:.8;font-size:12px}.shl-fwt td.v{font-family:var(--mono);font-size:12px;white-space:nowrap}.shl-fwt td.a{color:#b9f5d2}.shl-fwt td.st{font-size:12.5px}',
+            '.shl-fwt tr.upd td.a{font-weight:700}.shl-fwt tr.j-ok td{background:rgba(61,220,132,.07)}.shl-fwt tr.j-fail td{background:rgba(255,80,80,.08)}.shl-fwt tr.j-run td,.shl-fwt tr.j-boot td,.shl-fwt tr.j-send td,.shl-fwt tr.j-verify td{background:rgba(74,144,226,.08)}.shl-fwt tr.j-stopped td{opacity:.65}',
+            '.shl-fwfoot{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 18px;border-top:1px solid rgba(255,255,255,.1);margin-top:12px}',
             '.shl-nv.sub{padding-left:28px}.shl-nv.zero{opacity:.45}.shl-ls.stale{background:transparent;border:1px dashed rgba(255,255,255,.22);color:#999;font-weight:400}',
             '.shl-menu{position:fixed;z-index:2147483300;min-width:290px;max-width:330px;background:#150a0a;border:1px solid rgba(255,60,60,.4);border-radius:12px;box-shadow:0 18px 60px rgba(0,0,0,.85);padding:6px;font-family:"Segoe UI",system-ui,Arial,sans-serif;color:#eee}',
             '.shl-menu button{display:flex;flex-direction:column;gap:2px;width:100%;text-align:left;background:transparent;border:1px solid transparent;color:#eee;border-radius:8px;padding:9px 11px;cursor:pointer;margin:0}.shl-menu button:hover:not(:disabled),.shl-menu button:focus-visible{background:rgba(90,0,0,.55);border-color:rgba(255,60,60,.45);outline:none}.shl-menu button:disabled{opacity:.4;cursor:not-allowed}.shl-menu b{font:700 13px Consolas,"Courier New",monospace}.shl-menu small{opacity:.7;font-size:12px}.shl-menu .note{padding:6px 11px 4px;font-size:11.5px;opacity:.6;line-height:1.4}',
@@ -681,7 +692,7 @@
         ['', '📋', 'Alle Geräte', ''], ['online', '●', 'Erreichbar', 'ok'], ['offline', '○', 'Nicht erreichbar', 'bad'], ['neu', '★', 'Neu gefunden', 'warn'],
         ['passwort', '🔒', 'Passwort nötig', 'lock'], ['unbound', '📍', 'Ohne Grundriss', ''], ['ausgeblendet', '🙈', 'Ausgeblendet', '']
     ];
-    const UI = { vendor: '', kind: '', status: '', role: '', gen: '', place: '', state: '', conn: '', flag: '', ptr: false, q: '', sel: null, tab: 'info', showOpt: false, win: null, detSig: '' };
+    const UI = { vendor: '', kind: '', status: '', role: '', gen: '', ipm: '', place: '', state: '', conn: '', flag: '', ptr: false, q: '', sel: null, tab: 'info', showOpt: false, win: null, detSig: '' };
     function devicesList(inv) { return Object.keys(inv.devices).map(k => inv.devices[k]); }
     const kindKey = d => KIND[d.kind] ? d.kind : 'sonstiges';
     const needsPw = d => !!(d.auth && d.auth.enabled && d.auth.ok === false);
@@ -728,9 +739,79 @@
     ];
     const CONN_OPTS = [['live', '🟢', 'Live verbunden', 'Dieses Gerät ist gerade live verbunden'], ['notlive', '⚪', 'Nicht live', 'Keine Live-Verbindung (Gen1, anderer Hersteller, nicht erreichbar, nicht abgefragt …)'], ['updating', '⬆', 'Update läuft', 'Firmware-Update oder Neustart wurde gemeldet']];
     const FLAG_OPTS = [['always', '📌', 'Immer live gehalten'], ['update', '⬆', 'Update verfügbar'], ['note', '📝', 'Mit Notiz'], ['custom', '✏️', 'Mit eigenem Namen']];
-    const GROUPS = ['vendor', 'role', 'kind', 'gen', 'place', 'status', 'state', 'conn', 'flag'];
+    const GROUPS = ['vendor', 'role', 'kind', 'gen', 'ipm', 'place', 'status', 'state', 'conn', 'flag'];
     const GEN_LBL = g => g === '0' ? 'Generation unbekannt' : 'Gen' + g;
     const lblOf = (list, key) => (list.find(o => o[0] === key) || [])[2] || key;
+    // ======================================================================
+    // Netzwerk-Einstellung (feste IP / DHCP) und Firmware-Stand (3.2)
+    // ======================================================================
+    const IPM = [['static', '📌', 'Feste IP'], ['dhcp', '🔁', 'DHCP'], ['unknown', '❔', 'Unbekannt']];
+    const IFACE = { wifi: 'WLAN', eth: 'LAN (Ethernet)' };
+    const hostOnly = v => str(v).trim().replace(/:\d+$/, '');
+    const liveDev = id => { const L = LV(); return L && typeof L.deviceState === 'function' ? L.deviceState(id) : null; };
+    /** Netzwerk-Einstellung eines Geräts: live vom Gerät (Gen2+, smarthome.live.js) oder vom letzten Suchlauf (Helfer ab 1.2). null = unbekannt. */
+    function netOfDev(d) {
+        if (vendorOf(d) !== 'shelly') return null;
+        const ls = liveDev(d.id), live = ls && ls.state === 'open' && isObj(ls.net) ? ls.net : null, n = live || (isObj(d.net) ? d.net : null);
+        if (!n || (n.mode !== 'static' && n.mode !== 'dhcp')) return null;
+        const cur = str(n.current) || hostOnly(d.ip);
+        return { mode: n.mode, ip: str(n.ip), mask: str(n.mask), gw: str(n.gw), dns: str(n.dns), iface: n.iface === 'eth' ? 'eth' : 'wifi', current: cur, src: live ? 'live' : 'scan', at: live ? ls.at : n.at,
+            conflict: n.mode === 'static' && !!n.ip && !!cur && n.ip !== cur };
+    }
+    /** Firmware-Stand: installierte Version und – falls bekannt – das verfügbare Update (live vom Gerät, sonst Suche bzw. letzte Prüfung). */
+    function fwOfDev(d) {
+        const ls = liveDev(d.id), open = !!(ls && ls.state === 'open'), info = open && isObj(ls.info) ? ls.info : null, lf = open && isObj(ls.fw) ? ls.fw : null;
+        let avail = '', beta = '', src = '', at = null;
+        const stored = isObj(d.fw) && d.fw.chk && (Date.now() - Date.parse(d.fw.chk) < 6 * 3600 * 1000);           // eine ausdrückliche Prüfung gilt 6 Stunden vor der Meldung des Geräts
+        if (lf && !(stored && !lf.stable && d.fw.avail)) { avail = lf.stable; beta = lf.beta; src = 'live'; at = ls.at; }
+        else if (isObj(d.fw)) { avail = str(d.fw.avail); beta = str(d.fw.beta); src = 'scan'; at = d.fw.chk || d.fw.at; }
+        else { const m = (d.notes || []).map(n => /Firmware-Update verf[^:]*:\s*(.*)$/i.exec(n)).find(Boolean); if (m) { avail = str(m[1]) || '?'; src = 'scan'; at = d.lastSeen; } }
+        return { ver: (info && info.ver) || str(d.ver), avail: avail, beta: beta, src: src, at: at, known: !!src };
+    }
+    const hasUpdate = d => vendorOf(d) === 'shelly' && !!fwOfDev(d).avail;
+    const shortVer = v => { v = str(v); const i = v.indexOf('/'); return i > 0 && v.length > 18 ? v.slice(i + 1) : v; };
+    /** Zeilen für die Karte „Technik“ */
+    function netRows(d) {
+        if (vendorOf(d) !== 'shelly') return [];
+        const n = netOfDev(d);
+        if (!n) return [['IP-Adressvergabe', 'unbekannt – wird mit der nächsten Suche (Helfer ab 1.2) bzw. über die Live-Verbindung gelesen']];
+        const rows = [['IP-Adressvergabe', n.mode === 'static' ? 'Feste IP (am Gerät eingestellt)' : 'DHCP (automatisch vom Router)']];
+        if (n.mode === 'static') rows.push(['Feste IP-Adresse', n.ip || '–'], ['Netzmaske', n.mask || '–'], ['Gateway', n.gw || '–'], ['DNS-Server', n.dns || '–']);
+        rows.push(['Schnittstelle', IFACE[n.iface]], ['Stand', n.src === 'live' ? 'live vom Gerät' : 'letzte Suche (' + ago(n.at) + ')']);
+        return rows;
+    }
+    /** Lernt aus Live-Verbindungen: Version, Netzwerk-Einstellung und Update-Stand werden im Inventar nachgeführt (nur bei Änderung, in EINEM Schreibvorgang). */
+    let learnT = 0, learnLast = 0;
+    function learnLive() {
+        if (learnT || !LV()) return;
+        learnT = setTimeout(() => { learnT = 0; learnLast = Date.now(); try { doLearn(); } catch (e) { console.warn('[Shelly] lernen', e); } }, Math.max(0, 4000 - (Date.now() - learnLast)));
+    }
+    const sameNet = (a, b) => isObj(a) && isObj(b) && ['mode', 'ip', 'mask', 'gw', 'dns', 'iface', 'current'].every(k => str(a[k]) === str(b[k]));
+    function doLearn() {
+        const inv = loadInv(), ch = [], now = new Date().toISOString();
+        Object.keys(inv.devices).forEach(id => {
+            const d = inv.devices[id]; if (vendorOf(d) !== 'shelly' || d.manual) return;
+            const ls = liveDev(id); if (!ls || ls.state !== 'open') return;
+            const one = { id: id };
+            if (ls.info && ls.info.ver && ls.info.ver !== d.ver) one.ver = ls.info.ver;
+            if (ls.net && !sameNet(ls.net, d.net)) one.net = Object.assign({}, ls.net);
+            if (ls.fw) {
+                const cur = isObj(d.fw) ? d.fw : null, fresh = cur && cur.chk && (Date.now() - Date.parse(cur.chk) < 6 * 3600 * 1000);
+                if (!cur || str(cur.avail) !== str(ls.fw.stable) || str(cur.beta) !== str(ls.fw.beta)) { if (!(fresh && !ls.fw.stable && cur.avail)) one.fw = { avail: ls.fw.stable, beta: ls.fw.beta }; }
+            }
+            if (Object.keys(one).length > 1) ch.push(one);
+        });
+        if (!ch.length) return;
+        mutate(inv2 => {
+            ch.forEach(one => {
+                const d = inv2.devices[one.id]; if (!d) return;
+                if (one.ver) { pushChange(d, now, 'Firmware: ' + (d.ver || '?') + ' → ' + one.ver); d.ver = one.ver; }
+                if (one.net) d.net = Object.assign({}, one.net, { at: now });
+                if (one.fw) { d.fw = { avail: one.fw.avail, beta: one.fw.beta, at: now }; if (!one.fw.avail && Array.isArray(d.notes)) d.notes = d.notes.filter(n => !/Firmware-Update verf/i.test(n)); }
+            });
+        });
+    }
+
 
     /** Zustand je Kanal als Text (Export, Suche) */
     function chanStateText(c) {
@@ -787,9 +868,10 @@
         bs.forEach(b => { if (b.floorId) places.add('f:' + b.floorId); if (b.roomId) places.add('r:' + b.roomId); });
         const inv = ctx.inv.devices;
         if (d.alwaysLive === true || (d.replaces && inv[d.replaces] && inv[d.replaces].alwaysLive === true)) flags.add('always');
-        if ((d.notes || []).some(n => /Firmware-Update verf/i.test(n))) flags.add('update');
+        if (hasUpdate(d)) flags.add('update');
         if (d.note) flags.add('note'); if (d.custom) flags.add('custom');
-        return { vendor: vendorOf(d), kind: kindKey(d), role: deviceRoles(d), gen: String(Number(d.gen) || 0), places: places, state: si.tags, conn: conn, flags: flags, si: si, bs: bs, hay: undefined };
+        const net = netOfDev(d);
+        return { vendor: vendorOf(d), kind: kindKey(d), role: deviceRoles(d), gen: String(Number(d.gen) || 0), ipm: net ? net.mode : 'unknown', net: net, fw: fwOfDev(d), places: places, state: si.tags, conn: conn, flags: flags, si: si, bs: bs, hay: undefined };
     }
     function buildCtx(inv) {
         inv = inv || loadInv();
@@ -816,6 +898,8 @@
         a.bs.forEach(b => p.push(b.floor, b.room, b.label));
         (d.notes || []).forEach(n => p.push(n)); (d.changes || []).slice(-10).forEach(c => p.push(c.text));
         if (a.flags.has('always')) p.push('immer live gehalten');
+        if (a.net) p.push(a.net.mode === 'static' ? 'feste ip fest statisch festeip' : 'dhcp automatisch', a.net.ip, a.net.mask, a.net.gw, a.net.dns, IFACE[a.net.iface], a.net.conflict ? 'adresse weicht ab' : '');
+        if (a.fw && a.fw.avail) p.push('update verfügbar firmware update', a.fw.avail);
         return variants(p.filter(Boolean).join(' \n ')).join(' \n ');
     }
     function tokenIn(hay, t) {
@@ -838,6 +922,7 @@
             case 'role': return Object.keys(a.role).filter(k => a.role[k]);
             case 'kind': return [a.kind];
             case 'gen': return [a.gen];
+            case 'ipm': return [a.ipm];
             case 'place': return Array.from(a.places);
             case 'status': return STATUS.map(s => s[0]).filter(k => statusMatch(d, k, ctx.bound));
             case 'state': return Array.from(a.state);
@@ -846,7 +931,7 @@
             default: return [];
         }
     }
-    const curF = () => ({ vendor: UI.vendor, role: UI.role, kind: UI.kind, gen: UI.gen, place: UI.place, status: UI.status, state: UI.state, conn: UI.conn, flag: UI.flag });
+    const curF = () => ({ vendor: UI.vendor, role: UI.role, kind: UI.kind, gen: UI.gen, ipm: UI.ipm, place: UI.place, status: UI.status, state: UI.state, conn: UI.conn, flag: UI.flag });
     function passes(d, ctx, skip, f) {
         const a = ctx.A.get(d.id);
         for (let i = 0; i < GROUPS.length; i++) {
@@ -874,12 +959,12 @@
     function filterLabels(ctx) {
         const f = [];
         if (UI.vendor) f.push(vendorInfo(UI.vendor).name); if (UI.role) f.push(UI.role === 'aktor' ? 'Aktoren' : 'Sensoren'); if (UI.kind) f.push(KIND[UI.kind] ? KIND[UI.kind].label : UI.kind);
-        if (UI.gen) f.push(GEN_LBL(UI.gen)); if (UI.place) f.push(placeLabel(ctx, UI.place)); if (UI.status) f.push((STATUS.find(s => s[0] === UI.status) || [])[2]);
+        if (UI.gen) f.push(GEN_LBL(UI.gen)); if (UI.ipm) f.push(lblOf(IPM, UI.ipm)); if (UI.place) f.push(placeLabel(ctx, UI.place)); if (UI.status) f.push((STATUS.find(s => s[0] === UI.status) || [])[2]);
         if (UI.state) f.push(lblOf(STATE_OPTS, UI.state)); if (UI.conn) f.push(lblOf(CONN_OPTS, UI.conn)); if (UI.flag) f.push(lblOf(FLAG_OPTS, UI.flag));
         if (UI.q.trim()) f.push('„' + UI.q.trim() + '“');
         return f;
     }
-    const resetFilters = () => { UI.vendor = ''; UI.kind = ''; UI.status = ''; UI.role = ''; UI.gen = ''; UI.place = ''; UI.state = ''; UI.conn = ''; UI.flag = ''; UI.q = ''; };
+    const resetFilters = () => { UI.vendor = ''; UI.kind = ''; UI.status = ''; UI.role = ''; UI.gen = ''; UI.ipm = ''; UI.place = ''; UI.state = ''; UI.conn = ''; UI.flag = ''; UI.q = ''; };
 
     /** Ältere Aufrufe mit einem einzigen Filterwort (alle, neu, offline, passwort, ausgeblendet oder eine Art) werden übersetzt. */
     function applyLegacyFilter(f) {
@@ -939,12 +1024,13 @@
             h('span', { class: 'shl-chip', title: inv.lastScanAt ? fmtDT(inv.lastScanAt) : 'Noch keine Suche' }, '⟳ Letzte Suche: ' + ago(inv.lastScanAt))].filter(Boolean)); }
         // Werkzeugleiste (das Suchfeld bleibt stehen – es darf beim Neuaufbau nie den Fokus verlieren)
         const tl = box.querySelector('#shl-tl'), tr = box.querySelector('#shl-tr');
-        const tlSig = [running(), manage, !!CM(), !!global.SmartHomeImport, UI.vendor].join('|');
+        const nUp = devicesList(inv).filter(x => fwEligible(x) && hasUpdate(x)).length, tlSig = [running(), manage, !!CM(), !!global.SmartHomeImport, UI.vendor, nUp, FW.running].join('|');
         if (tl.__sig !== tlSig) { tl.__sig = tlSig; keepFocus(tl, () => tl.replaceChildren(running()
                 ? h('button', { class: 'shl-btn', type: 'button', 'data-fk': 'cancel', text: '■ Suche abbrechen', onclick: cancelScan })
                 : h('button', { class: 'shl-btn pri', type: 'button', id: 'shl-scan', 'data-fk': 'scan', text: '🔍 Geräte suchen', disabled: !manage, title: manage ? 'Sucht Shelly-Geräte im Heimnetz (über den Shelly-Helfer) und gleicht sie mit dem Inventar ab' : 'Für diesen Benutzer nicht freigegeben', onclick: () => runScan() }),
             h('button', { class: 'shl-btn', type: 'button', id: 'shl-add', 'data-fk': 'add', text: '＋ Gerät hinzufügen', disabled: !manage, title: 'Gerät eines anderen Herstellers (Tasmota, WLED, Hue …) von Hand anlegen', onclick: () => openAddDevice() }),
             h('button', { class: 'shl-btn', type: 'button', id: 'shl-lib', 'data-fk': 'lib', text: '📚 Befehlsbibliothek', disabled: !CM(), onclick: () => CM() && CM().openLibrary({ vendor: UI.vendor || undefined }) }),
+            h('button', { class: 'shl-btn' + (nUp ? ' upd' : ''), type: 'button', id: 'shl-fw', 'data-fk': 'fw', text: '⬆ Firmware' + (nUp ? ' (' + nUp + ')' : ''), title: nUp ? nUp + ' Gerät(e) mit verfügbarem Update – Fenster zum Prüfen und Aktualisieren öffnen' : 'Firmware prüfen und Geräte aktualisieren', onclick: () => openFirmware() }),
             h('button', { class: 'shl-btn', type: 'button', id: 'shl-imp', 'data-fk': 'imp', text: '📊 Excel-Import', disabled: !manage || !global.SmartHomeImport, title: global.SmartHomeImport ? 'Befehle, Hersteller, Regeln und Geräte aus einer Excel-Tabelle übernehmen' : 'Modul smarthome.import.js ist nicht eingebunden', onclick: () => global.SmartHomeImport && global.SmartHomeImport.open() }),
             h('button', { class: 'shl-btn', type: 'button', id: 'shl-exp', 'data-fk': 'exp', text: '\uD83D\uDCE4 Export', 'aria-haspopup': 'menu', title: 'Alle Informationen zu den Smart-Geräten als Excel-Tabelle (eine Tabelle, eine Zeile je Gerät)', onclick: ev => openExportMenu(ev.currentTarget) }))); }
         if (tr.__sig !== String(UI.showOpt)) { tr.__sig = String(UI.showOpt); keepFocus(tr, () => tr.replaceChildren(h('button', { class: 'shl-btn ghost', type: 'button', 'data-fk': 'opt', 'aria-expanded': UI.showOpt ? 'true' : 'false', 'aria-controls': 'shl-opt', text: '⚙ Einstellungen', onclick: () => { UI.showOpt = !UI.showOpt; renderChrome(); } }))); }
@@ -1056,6 +1142,8 @@
         if (head('kind', 'Art')) { item('k:', '▦', 'Alle Arten', mk.total, !UI.kind, set('kind', '')); KINDS.forEach(k => { const n = mk.get(k[0]) || 0; if (seen('k:' + k[0], n, UI.kind === k[0])) item('k:' + k[0], k[1], k[2], n, UI.kind === k[0], set('kind', k[0])); }); }
         const gens = ['1', '2', '3', '4', '0'].filter(g => seen('g:' + g, mg.get(g) || 0, UI.gen === g));
         if (gens.length > 1 || UI.gen) if (head('gen', 'Generation')) { item('g:', '▦', 'Alle', mg.total, !UI.gen, set('gen', '')); gens.forEach(g => item('g:' + g, g === '0' ? '❔' : '🔢', GEN_LBL(g), mg.get(g) || 0, UI.gen === g, set('gen', g))); }
+        const mi = facet(ctx, 'ipm');
+        if (mi.get('static') || mi.get('dhcp') || UI.ipm) if (head('ipm', 'IP-Adresse')) { item('i:', '▦', 'Alle', mi.total, !UI.ipm, set('ipm', '')); IPM.forEach(o => { const n = mi.get(o[0]) || 0; if (seen('i:' + o[0], n, UI.ipm === o[0])) item('i:' + o[0], o[1], o[2], n, UI.ipm === o[0], set('ipm', o[0])); }); }
         if (ctx.bi.floors.size) if (head('place', 'Ort (Grundriss)')) {
             item('p:', '🏠', 'Alle Orte', mp.total, !UI.place, set('place', ''));
             Array.from(ctx.bi.floors.entries()).sort((a, b) => str(a[1]).localeCompare(str(b[1]), 'de')).forEach(([fid, fname]) => {
@@ -1116,7 +1204,7 @@
     /** Übersichtsmodus (smarthome.live.js ab 1.4): solange dieses Fenster offen ist, alle Geräte live abfragen */
     function applyOverview() {
         const L = LV(); if (!L || typeof L.setOverview !== 'function') return;
-        L.setOverview(!!(UI.win && UI.win.ov.isConnected && PREFS.overview && canManage()));
+        L.setOverview(!!(((UI.win && UI.win.ov.isConnected && PREFS.overview) || (FW.win && FW.win.ov.isConnected)) && canManage()));
     }
     function deviceRow(d, inv, bound, multi) {
         const k = kindOf(d), vi = vendorInfo(vendorOf(d)), off = d.reachable === false;
@@ -1129,6 +1217,7 @@
             h('span', { class: 'tx' },
                 h('span', { class: 'l1' }, h('b', { text: displayName(d) }),
                     d.isNew ? h('span', { class: 'shl-badge new', text: 'NEU' }) : null,
+                    hasUpdate(d) ? h('span', { class: 'shl-badge upd', title: 'Firmware-Update verfügbar: ' + shortVer(fwOfDev(d).avail), text: '⬆ Update' }) : null,
                     off ? h('span', { class: 'shl-badge off', text: 'nicht erreichbar' }) : null,
                     needsPw(d) ? h('span', { class: 'shl-badge lock', text: '🔒 Passwort' }) : null,
                     d.manual ? h('span', { class: 'shl-badge man', text: 'manuell' }) : null,
@@ -1237,6 +1326,7 @@
                 const lc = win.box.querySelector('.shl-live'); if (lc && lc.__update) lc.__update();
                 renderChrome(); liveSoft();
             }
+            learnLive();
             if (SIDE && SIDE.isConnected) renderSidebar();
         }, 300);
     }
@@ -1301,6 +1391,8 @@
         const now = () => new Date().toISOString();
         const patch = fn => mutate(inv2 => { const x = inv2.devices[d.id]; if (!x) return false; fn(x); });
         pane.append(liveCard(d, manage));
+        if (vendorOf(d) === 'shelly' && !d.manual) pane.append(fwCard(d, manage));
+        { const nt = netOfDev(d); if (nt && nt.conflict) pane.append(h('div', { class: 'shl-callout' }, h('b', { text: 'Feste IP weicht ab' }), 'Am Gerät ist die feste Adresse ' + nt.ip + ' eingestellt, es ist aber unter ' + nt.current + ' erreichbar. Das passiert z. B. bei einer falsch eingetragenen Adresse oder wenn der Router eine andere vergibt. Bitte am Gerät (Einstellungen → WLAN) prüfen.')); }
         if (d.replacedBy && inv.devices[d.replacedBy]) pane.append(h('div', { class: 'shl-callout info' }, h('b', { text: 'Ersetzt' }), 'Dieses Gerät wurde durch „' + displayName(inv.devices[d.replacedBy]) + '“ ersetzt.', h('div', { class: 'acts' }, h('button', { class: 'shl-btn sm', type: 'button', text: 'Zum neuen Gerät', onclick: () => { UI.sel = d.replacedBy; UI.status = ''; emit(true); } }))));
         if (hints.length) {
             const old = d.reachable === false;
@@ -1336,7 +1428,7 @@
                 h('div', { class: 'shl-g2' }, h('div', { class: 'shl-fg' }, h('label', { class: 'shl-lbl', for: 'shl-d-vs', text: 'Hersteller' }), vs), h('div', { class: 'shl-fg' }, h('label', { class: 'shl-lbl', for: 'shl-d-ks', text: 'Art' }), ks)),
                 h('div', { class: 'shl-g2' }, h('div', { class: 'shl-fg' }, h('label', { class: 'shl-lbl', for: 'shl-d-ip', text: 'IP-Adresse / Rechnername' }), ip), h('div', { class: 'shl-fg' }, h('label', { class: 'shl-lbl', for: 'shl-d-md', text: 'Modell / Typ' }), md))));
         } else {
-            const kvs = [['Name am Gerät', d.name || '–'], ['Modell', (d.modelName ? d.modelName + ' (' + (d.model || '?') + ')' : (d.model || '–')) + (d.gen ? ' · Gen' + d.gen : '')], ['IP-Adresse', d.ip || '–'], ['MAC-Adresse', d.mac || '–'], ['Rechnername', d.hostname || '–'], ['Firmware', d.ver || '–'], ['Zuerst gesehen', fmtDT(d.firstSeen)], ['Zuletzt gesehen', fmtDT(d.lastSeen)], ['Gefunden über', d.via === 'mdns' ? 'Namensdienst (mDNS)' : (d.via === 'sweep' ? 'Adress-Suche' : (d.via || '–'))]];
+            const kvs = [['Name am Gerät', d.name || '–'], ['Modell', (d.modelName ? d.modelName + ' (' + (d.model || '?') + ')' : (d.model || '–')) + (d.gen ? ' · Gen' + d.gen : '')], ['IP-Adresse', d.ip || '–'], ...netRows(d), ['MAC-Adresse', d.mac || '–'], ['Rechnername', d.hostname || '–'], ['Firmware', d.ver || '–'], ['Zuerst gesehen', fmtDT(d.firstSeen)], ['Zuletzt gesehen', fmtDT(d.lastSeen)], ['Gefunden über', d.via === 'mdns' ? 'Namensdienst (mDNS)' : (d.via === 'sweep' ? 'Adress-Suche' : (d.via || '–'))]];
             pane.append(h('div', { class: 'shl-card' }, h('h4', { text: 'Technik' }), h('dl', { class: 'shl-kv' }, ...[].concat(...kvs.map(r => [h('dt', { text: r[0] }), h('dd', { text: r[1] })])))));
         }
         (d.notes || []).forEach(n => pane.append(h('div', { class: 'shl-callout info', text: n })));
@@ -1419,6 +1511,266 @@
         [nm, ip, md, nt].forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save(); } })); setTimeout(() => nm.focus(), 30);
     }
 
+        // ======================================================================
+    // Firmware-Update: einzeln (Karte im Gerät) und für viele Geräte (Fenster „Firmware-Updates“)
+    //   Der Aufruf läuft über die Live-Verbindung (Gen2+, ohne Helfer) oder über den Shelly-Helfer (Gen1 und Gen2+ ohne Live-Verbindung).
+    //   Angefordert wird immer die STABILE Firmware vom Shelly-Update-Server (Gen2+: Shelly.Update {stage:"stable"}, Gen1: /ota?update=true) – nie Beta, nie eine Datei.
+    // ======================================================================
+    const minText = ms => ms >= 60000 ? Math.round(ms / 60000) + ' Min.' : Math.round(ms / 1000) + ' Sek.';
+    const FWC = { pollMs: 3000, maxMs: 480000, backMs: 180000, verifyMs: 20000, checkRetries: 1, retryMs: 2000, gen1WaitMs: 2500 };
+    const FW = { jobs: new Map(), running: false, stop: false, halt: null, rest: [], win: null, opts: { conc: 2, pauseFirst: true }, sel: new Set(), q: '', filter: 'all', checking: null, sig: '' };
+    const canExec = () => { const U = global.KioskUsers; return canManage() && (!U || typeof U.can !== 'function' || U.can('smarthome', 'exec')); };
+    const isGen2 = d => Number(d.gen) >= 2;
+    const fwEligible = d => vendorOf(d) === 'shelly' && !d.hidden && !d.manual && d.reachable !== false;
+    const liveOpen = d => { const ls = liveDev(d.id); return !!(ls && ls.state === 'open'); };
+    const errText = r => (r && (r.message || r.hint)) || (r && r.status ? 'Antwort ' + r.status : 'keine Antwort');
+    /** Einzelne Anfrage über den Shelly-Helfer an ein Gerät */
+    function devExec(d, req) {
+        const r = { proto: 'http', method: req.method || 'GET', url: 'http://' + hostOnly(d.ip) + req.path, headers: {}, timeoutMs: req.timeoutMs || 10000, password: OPTS.password, user: 'admin' };
+        if (req.body !== undefined) { r.body = req.body; r.bodyType = 'json'; }
+        if (config.devicePort) r.devicePort = config.devicePort;                                  // nur für automatische Tests
+        return execRequest(r, req.quiet);
+    }
+    /** Fragt beim Gerät nach einem Update (löst die Prüfung beim Shelly-Server aus). → { ok, avail, beta, empty, message } */
+    async function fwCheck(d) {
+        const L = LV();
+        if (isGen2(d)) {
+            let res = null;
+            for (let i = 0; i <= FWC.checkRetries; i++) {
+                try {
+                    if (liveOpen(d) && L && typeof L.call === 'function') res = await L.call(d.id, 'Shelly.CheckForUpdate', {});
+                    else { const r = await devExec(d, { path: '/rpc/Shelly.CheckForUpdate', timeoutMs: 20000 }); if (!r.ok || r.status >= 300) return { ok: false, message: errText(r) }; res = r.json || {}; }
+                } catch (e) { return { ok: false, message: (e && e.message) || 'Fehler' }; }
+                if (res && (res.stable || res.beta)) break;
+                if (i < FWC.checkRetries) await sleep(FWC.retryMs);                                // leere Antwort: die Prüfung beim Shelly-Server kann gescheitert sein → noch einmal
+            }
+            const st = res && res.stable ? str(res.stable.version) : '', bt = res && res.beta ? str(res.beta.version) : '';
+            return { ok: true, avail: st, beta: bt, empty: !st && !bt };
+        }
+        const a = await devExec(d, { path: '/ota/check', timeoutMs: 15000 }); if (!a.ok || a.status >= 300) return { ok: false, message: errText(a) };
+        await sleep(FWC.gen1WaitMs);
+        const b = await devExec(d, { path: '/ota', timeoutMs: 10000 }); if (!b.ok || !b.json) return { ok: false, message: errText(b) };
+        return { ok: true, avail: b.json.has_update ? str(b.json.new_version) : '', beta: '', empty: false };
+    }
+    /** Speichert Prüfergebnisse im Inventar (mehrere Geräte in EINEM Schreibvorgang). results: [{ id, avail, beta }] */
+    function fwStore(results) {
+        const now = new Date().toISOString();
+        mutate(inv => { results.forEach(r => { const d = inv.devices[r.id]; if (!d) return; d.fw = { avail: r.avail || '', beta: r.beta || '', at: now, chk: now }; if (!r.avail && Array.isArray(d.notes)) d.notes = d.notes.filter(n => !/Firmware-Update verf/i.test(n)); }); });
+    }
+    async function fwStart(d) {
+        const L = LV();
+        if (isGen2(d)) {
+            if (liveOpen(d) && L && typeof L.call === 'function') { try { await L.call(d.id, 'Shelly.Update', { stage: 'stable' }); return { ok: true }; } catch (e) { return { ok: false, message: (e && e.message) || 'Fehler' }; } }
+            const r = await devExec(d, { method: 'POST', path: '/rpc/Shelly.Update', body: JSON.stringify({ stage: 'stable' }), timeoutMs: 20000 });
+            return r.ok && r.status < 300 ? { ok: true } : { ok: false, message: errText(r) };
+        }
+        const r = await devExec(d, { path: '/ota?update=true', timeoutMs: 20000 });
+        return r.ok && r.status < 300 ? { ok: true } : { ok: false, message: errText(r) };
+    }
+    let fwT = 0;
+    function fwEmit() { if (fwT) return; fwT = setTimeout(() => { fwT = 0; doc.querySelectorAll('.shl-fwcard').forEach(el => { if (el.__update) el.__update(); }); fwRows(); }, 120); }
+    function fwSet(id, o) { FW.jobs.set(id, Object.assign(FW.jobs.get(id) || {}, o)); fwEmit(); }
+    /** Beobachtet ein gestartetes Update bis die neue Version gemeldet wird (Live-Verbindung, sonst über den Helfer). */
+    async function fwWatch(d, J) {
+        const L = LV(), t0 = Date.now(); let sawDown = false, downAt = 0;
+        for (;;) {
+            if (Date.now() - t0 > FWC.maxMs) return { ok: false, message: 'Nach ' + minText(FWC.maxMs) + ' wurde noch keine neue Version gemeldet. Bitte später am Gerät prüfen.' };
+            await sleep(FWC.pollMs);
+            if (J.viaLive && L && typeof L.deviceState === 'function') {                                // die Live-Verbindung bestand beim Start: sie meldet Fortschritt und Neustart
+                const ls = L.deviceState(d.id);
+                if (ls && ls.otaErr && ls.otaErr > J.t0) return { ok: false, message: 'Das Gerät meldet: Update fehlgeschlagen.' };
+                if (ls && ls.ota) fwSet(d.id, ls.ota === 'restarting' ? { state: 'boot', text: 'Neustart …', pct: 100 } : { state: 'run', text: 'Update läuft' + (typeof ls.otaPct === 'number' ? ' (' + Math.round(ls.otaPct) + ' %)' : ''), pct: ls.otaPct });
+                if (!ls || ls.state !== 'open') {
+                    if (!sawDown) { sawDown = true; downAt = Date.now(); }
+                    if (!ls || !ls.ota) fwSet(d.id, { state: 'boot', text: 'Gerät startet neu …' });
+                    if (Date.now() - downAt > FWC.backMs) return { ok: false, message: 'Das Gerät meldet sich nach dem Update nicht zurück (nach ' + minText(FWC.backMs) + '). Bitte am Gerät prüfen.' };
+                    continue;
+                }
+                const ver = ls.info && ls.info.ver;
+                if (ver && ver !== J.ver0) return { ok: true, ver: ver };
+                if (ver && sawDown && Date.now() - downAt > FWC.verifyMs) return { ok: false, message: 'Das Gerät ist neu gestartet, meldet aber weiter die alte Version (' + shortVer(ver) + ').' };
+                continue;
+            }
+            const r = await devExec(d, { path: isGen2(d) ? '/rpc/Shelly.GetDeviceInfo' : '/shelly', timeoutMs: 4000, quiet: true });     // ohne Live-Verbindung: über den Helfer nachfragen (ohne bei jeder Abfrage die Einrichtungs-Anleitung zu öffnen)
+            if (r && r.error === 'busy') continue;                                                      // der Helfer ist kurz ausgelastet: keine Aussage über das Gerät
+            if (r && (r.error === 'helper-missing' || r.error === 'helper-lost')) return { ok: false, message: 'Der Shelly-Helfer ist nicht mehr erreichbar. Das Update läuft am Gerät weiter – bitte später prüfen (Helfer wieder starten, dann „Nach Update suchen“).' };
+            if (r.ok && r.status < 300 && r.json) {
+                const ver = str(isGen2(d) ? r.json.ver : r.json.fw);
+                if (ver && ver !== J.ver0) return { ok: true, ver: ver };
+                if (sawDown) { fwSet(d.id, { state: 'verify', text: 'Gerät wieder da – Version wird geprüft …' }); if (Date.now() - downAt > FWC.verifyMs) return { ok: false, message: 'Das Gerät ist wieder erreichbar, meldet aber weiter die alte Version.' }; }
+                else fwSet(d.id, { state: 'run', text: 'Update läuft …' });
+            } else {
+                if (!sawDown) { sawDown = true; downAt = Date.now(); }
+                fwSet(d.id, { state: 'boot', text: 'Gerät startet neu …' });
+                if (Date.now() - downAt > FWC.backMs) return { ok: false, message: 'Das Gerät meldet sich nach dem Update nicht zurück (nach ' + minText(FWC.backMs) + '). Bitte am Gerät prüfen.' };
+            }
+        }
+    }
+    /** Ein Gerät aktualisieren: senden → beobachten → Inventar nachführen → auf weiteres Update prüfen. */
+    async function fwOne(id) {
+        const d = loadInv().devices[id]; if (!d) return false;
+        const f = fwOfDev(d); fwSet(id, { state: 'send', text: 'Befehl wird gesendet …', ver0: f.ver, target: f.avail, t0: Date.now(), pct: null, more: '', ver1: '', viaLive: isGen2(d) && liveOpen(d) });
+        const s = await fwStart(d);
+        if (!s.ok) { fwSet(id, { state: 'fail', text: 'Nicht gestartet: ' + s.message }); return false; }
+        fwSet(id, { state: 'run', text: 'Update gestartet – wartet auf das Gerät …' });
+        const w = await fwWatch(d, FW.jobs.get(id));
+        if (!w.ok) { fwSet(id, { state: 'fail', text: w.message }); return false; }
+        const now = new Date().toISOString();
+        mutate(inv => { const x = inv.devices[id]; if (!x) return false; pushChange(x, now, 'Firmware: ' + (f.ver || '?') + ' → ' + w.ver + ' (Update über die Geräteverwaltung)'); x.ver = w.ver; x.fw = { avail: '', beta: '', at: now, chk: now }; if (Array.isArray(x.notes)) x.notes = x.notes.filter(n => !/Firmware-Update verf/i.test(n)); });
+        fwSet(id, { state: 'ok', text: 'Fertig: ' + shortVer(w.ver), ver1: w.ver });
+        try { const c = await fwCheck(Object.assign({}, d, { ver: w.ver })); if (c.ok) { fwStore([{ id: id, avail: c.avail, beta: c.beta }]); if (c.avail) fwSet(id, { more: c.avail, text: 'Fertig: ' + shortVer(w.ver) + ' – ein weiteres Update steht bereit (' + shortVer(c.avail) + ')' }); } } catch (e) { /* ignore */ }
+        return true;
+    }
+    function fwReachableAfter(id) { const d = loadInv().devices[id]; return !d || !isGen2(d) || liveOpen(d); }       // Gen1: Erfolg heißt schon „über den Helfer erreichbar“
+    /** Mehrere Geräte nacheinander (höchstens conc gleichzeitig). pauseFirst: erst das erste Gerät, prüfen, ob es danach noch erreichbar ist, dann der Rest. */
+    async function fwRunBatch(ids, o) {
+        o = Object.assign({ conc: FW.opts.conc, pauseFirst: false }, o || {});
+        if (FW.running) { toast('Es läuft bereits ein Update-Lauf.'); return false; }
+        if (!canExec()) { toast('Dafür fehlt das Recht „Befehle an Geräte senden“.'); return false; }
+        FW.running = true; FW.stop = false; FW.halt = null; FW.rest = [];
+        FW.jobs.clear();                                                                         // „letzter Lauf“: Ergebnisse früherer Läufe verschwinden
+        ids.forEach(id => FW.jobs.set(id, { state: 'wait', text: 'wartet', pct: null })); fwEmit();
+        const queue = ids.slice();
+        try {
+            if (o.pauseFirst && queue.length > 1) {
+                const first = queue.shift(), ok = await fwOne(first);
+                if (!ok || !fwReachableAfter(first)) {
+                    const jf = FW.jobs.get(first), back = jf && /nicht zurück/.test(jf.text || '');
+                    FW.halt = { id: first, msg: ok ? 'Das erste Gerät ist nach dem Update nicht mehr wie gewohnt erreichbar. Bitte prüfen, bevor weitere folgen.' : 'Das erste Update ist fehlgeschlagen – die übrigen Geräte wurden nicht gestartet.' + (back ? ' Hinweis: Shelly nennt für Firmware 1.8 und neuer eine verschärfte https-Pflicht. Prüfen Sie, ob das Gerät noch über seine Weboberfläche (http://<IP-Adresse>) erreichbar ist, bevor Sie fortfahren.' : '') };
+                    queue.forEach(id => fwSet(id, { state: 'stopped', text: 'angehalten (Sicherheitsstopp)' })); FW.rest = queue.slice(); return false;
+                }
+            }
+            const worker = async () => { while (queue.length && !FW.stop) { await fwOne(queue.shift()); } };
+            await Promise.all(Array.from({ length: Math.max(1, Math.min(4, Number(o.conc) || 1, queue.length || 1)) }, worker));
+            if (FW.stop) queue.forEach(id => fwSet(id, { state: 'stopped', text: 'nicht gestartet (gestoppt)' }));
+        } finally { FW.running = false; fwEmit(); }
+        return true;
+    }
+    const fwResume = () => { const ids = FW.rest.slice(); FW.halt = null; FW.rest = []; if (ids.length) fwRunBatch(ids, { pauseFirst: false }); else fwEmit(); };
+    const JOBICON = { wait: '⏳', send: '📤', run: '⬆', boot: '🔄', verify: '🔎', ok: '✅', fail: '❌', stopped: '⏸' };
+    const isBusy = j => !!j && (j.state === 'wait' || j.state === 'send' || j.state === 'run' || j.state === 'boot' || j.state === 'verify');
+    /** Rückfrage vor dem Start (eigenes Fenster, damit der Text lesbar bleibt) → Promise<boolean> */
+    function fwConfirm(title, intro, items, okText) {
+        return new Promise(resolve => {
+            let done = false; const fin = v => { if (done) return; done = true; resolve(v); };
+            const d = overlay('shl-setup', title, { icon: '⬆', sub: 'Bitte kurz lesen' });
+            d.st.onClose = () => fin(false);
+            const ok = h('button', { class: 'shl-btn pri', type: 'button', id: 'shl-fw-ok', text: okText || '⬆ Update starten', onclick: () => { fin(true); d.close(); } });
+            d.box.append(h('div', { class: 'shl-form' }, h('p', { style: 'margin:0 0 8px;font-size:14px;line-height:1.5', text: intro }), h('ul', { style: 'margin:0 0 6px;padding-left:20px;font-size:13px;line-height:1.55;opacity:.9' }, ...items.map(t => h('li', { text: t })))),
+                h('div', { class: 'shl-foot', style: 'justify-content:flex-end' }, h('button', { class: 'shl-btn ghost', type: 'button', text: 'Abbrechen', onclick: () => { fin(false); d.close(); } }), ok));
+            setTimeout(() => { try { ok.focus(); } catch (e) { /* ignore */ } }, 30);
+        });
+    }
+    const FW_RULES = ['Das Gerät lädt die Firmware selbst vom Shelly-Server (Internet am Gerät nötig) und startet danach neu. Das dauert meist 1 bis 3 Minuten.', 'Währenddessen lässt es sich nicht schalten (Licht, Steckdosen, Rollläden).', 'Die Stromversorgung darf währenddessen nicht getrennt werden.', 'Es wird die stabile Firmware installiert, keine Beta.'];
+    async function fwUpdateOne(d) {
+        const f = fwOfDev(d);
+        if (!f.avail) { toast('Für dieses Gerät ist kein Update bekannt. Erst „Nach Update suchen“.'); return; }
+        const ok = await fwConfirm('Firmware aktualisieren', '„' + displayName(d) + '“ (' + (d.modelName || d.model || '?') + ') von ' + shortVer(f.ver) + ' auf ' + shortVer(f.avail) + ' aktualisieren?', FW_RULES.concat(isGen2(d) && liveOpen(d) ? [] : ['Der Befehl wird über den Shelly-Helfer gesendet (er muss laufen).']));
+        if (ok) fwRunBatch([d.id], { conc: 1, pauseFirst: false });
+    }
+    /** Karte „Firmware“ im Gerät (Reiter Übersicht) */
+    function fwCard(d, manage) {
+        const card = h('div', { class: 'shl-card shl-fwcard' }), head = h('h4', null, '⬆ Firmware'), body = h('div'); card.append(head, body);
+        let checking = false;
+        function update() {
+            const cur = loadInv().devices[d.id] || d, f = fwOfDev(cur), J = FW.jobs.get(d.id), busy = isBusy(J) || FW.running && !!J && J.state === 'wait', can = canExec();
+            body.replaceChildren();
+            body.append(h('dl', { class: 'shl-kv' }, h('dt', { text: 'Installiert' }), h('dd', { text: f.ver ? shortVer(f.ver) : '–' }),
+                h('dt', { text: 'Verfügbar' }), h('dd', null, f.avail ? h('b', { style: 'color:#3ddc84', text: shortVer(f.avail) }) : (f.known ? 'kein Update bekannt' : 'noch nicht geprüft')),
+                h('dt', { text: 'Stand' }), h('dd', { text: f.src === 'live' ? 'live vom Gerät' : (f.src === 'scan' ? 'letzte Suche bzw. Prüfung (' + ago(f.at) + ')' : '–') })));
+            if (J && J.state !== 'wait') {
+                body.append(h('div', { class: 'shl-fwj ' + J.state, role: 'status' }, h('span', { 'aria-hidden': 'true', text: JOBICON[J.state] || '' }), h('span', { text: J.text || '' })));
+                if (typeof J.pct === 'number' && (J.state === 'run' || J.state === 'boot')) body.append(h('div', { class: 'shl-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(J.pct)) }, h('i', { style: 'width:' + Math.max(3, J.pct) + '%' })));
+            }
+            const bCheck = h('button', { class: 'shl-btn sm', type: 'button', 'data-fk': 'fw:check', disabled: !manage || !can || checking || busy || cur.reachable === false, text: checking ? '… prüfe' : '🔍 Nach Update suchen', title: !can ? 'Dafür fehlt das Recht „Befehle an Geräte senden“.' : 'Fragt das Gerät nach einem Update (das Gerät prüft beim Shelly-Server)',
+                onclick: async () => { checking = true; update(); const r = await fwCheck(cur); checking = false; if (r.ok) { fwStore([{ id: d.id, avail: r.avail, beta: r.beta }]); toast(r.avail ? 'Update verfügbar: ' + shortVer(r.avail) : (r.empty ? 'Kein Update gemeldet – die Firmware ist vermutlich aktuell. (Antwortet das Gerät nur leer, kann auch die Prüfung beim Shelly-Server gescheitert sein: im Zweifel noch einmal prüfen.)' : 'Die Firmware ist aktuell.')); } else { toast('Prüfung nicht möglich: ' + r.message); update(); } } });
+            const why = !can ? 'Dafür fehlt das Recht „Befehle an Geräte senden“.' : (!f.avail ? 'Erst nach einem Update suchen – es ist keines bekannt.' : (cur.reachable === false ? 'Das Gerät ist nicht erreichbar.' : (busy ? 'Es läuft schon ein Update.' : '')));
+            const bUp = h('button', { class: 'shl-btn sm ok', type: 'button', 'data-fk': 'fw:update', disabled: !!why, title: why || 'Installiert die stabile Firmware ' + shortVer(f.avail), text: '⬆ Jetzt aktualisieren', onclick: () => fwUpdateOne(cur) });
+            body.append(h('div', { class: 'shl-acts', style: 'margin-top:10px' }, bCheck, bUp));
+            if (J && J.more) body.append(h('div', { class: 'shl-note', text: 'Ältere Geräte brauchen manchmal Zwischenschritte – es steht bereits die nächste Version bereit.' }));
+        }
+        update(); card.__update = update; return card;
+    }
+    // ---------- Sammel-Fenster
+    const nameSort = (a, b) => displayName(a).localeCompare(displayName(b), 'de');
+    function fwDevices() { return devicesList(loadInv()).filter(fwEligible).sort((a, b) => (hasUpdate(b) ? 1 : 0) - (hasUpdate(a) ? 1 : 0) || nameSort(a, b)); }
+    function fwVisible() { const q = FW.q.trim().toLowerCase(); return fwDevices().filter(d => (FW.filter === 'all' || (FW.filter === 'upd' ? hasUpdate(d) : !hasUpdate(d))) && (!q || (displayName(d) + ' ' + str(d.ip) + ' ' + str(d.modelName || d.model) + ' ' + str(d.ver)).toLowerCase().indexOf(q) >= 0)); }
+    function fwCell(d, k) {
+        const f = fwOfDev(d), J = FW.jobs.get(d.id);
+        if (k === 'ver') return shortVer(f.ver) || '–';
+        if (k === 'avail') return f.avail ? shortVer(f.avail) : (f.known ? '–' : 'nicht geprüft');
+        return J ? (JOBICON[J.state] || '') + ' ' + (J.text || '') : (f.avail ? 'bereit' : '');
+    }
+    /** Zeilen der Tabelle: neu aufbauen nur, wenn sich die Liste ändert – sonst nur Zellen und Häkchen nachführen (kein Flackern, Klicks gehen nicht verloren). */
+    function fwRows(force) {
+        const w = FW.win; if (!w || !w.ov.isConnected) return;
+        const list = w.box.querySelector('#shl-fwtb'); if (!list) return;
+        const devs = fwVisible(), sig = devs.map(d => d.id).join('|') + '#' + FW.filter + '#' + FW.q;
+        if (force || sig !== FW.sig || !list.childNodes.length) {
+            FW.sig = sig; list.replaceChildren();
+            if (!devs.length) list.append(h('tr', null, h('td', { colspan: '6', class: 'shl-empty', text: FW.q || FW.filter !== 'all' ? 'Keine Geräte für diese Auswahl.' : 'Keine Shelly-Geräte im Inventar.' })));
+            devs.forEach(d => {
+                const f = fwOfDev(d), cb = h('input', { type: 'checkbox', 'aria-label': 'Gerät auswählen: ' + displayName(d), 'data-id': d.id });
+                cb.addEventListener('change', () => { if (cb.checked) FW.sel.add(d.id); else FW.sel.delete(d.id); fwFoot(); });
+                list.append(h('tr', { 'data-id': d.id }, h('td', { class: 'c' }, cb), h('td', null, h('b', { text: displayName(d) }), h('small', { text: ' ' + hostOnly(d.ip) + (isGen2(d) ? '' : ' · Gen1') })), h('td', { class: 'm', text: (d.modelName || d.model || '–') + (d.gen ? ' · Gen' + d.gen : '') }), h('td', { class: 'v', 'data-k': 'ver', text: fwCell(d, 'ver') }), h('td', { class: 'v a', 'data-k': 'avail', text: fwCell(d, 'avail') }), h('td', { class: 'st', 'data-k': 'st', text: fwCell(d, 'st') })));
+            });
+        }
+        list.querySelectorAll('tr[data-id]').forEach(tr => {
+            const d = loadInv().devices[tr.getAttribute('data-id')]; if (!d) return; const J = FW.jobs.get(d.id), f = fwOfDev(d), cb = tr.querySelector('input');
+            ['ver', 'avail', 'st'].forEach(k => { const c = tr.querySelector('[data-k="' + k + '"]'), t = fwCell(d, k); if (c && c.textContent !== t) c.textContent = t; });
+            tr.className = J ? 'j-' + J.state : (f.avail ? 'upd' : '');
+            if (cb) { cb.disabled = !f.avail || isBusy(J) || FW.running; cb.checked = FW.sel.has(d.id) && !!f.avail; if (!f.avail) FW.sel.delete(d.id); }
+        });
+        fwFoot();
+    }
+    function fwFoot() {
+        const w = FW.win; if (!w || !w.ov.isConnected) return; const devs = fwDevices(), nUp = devs.filter(hasUpdate).length, nSel = devs.filter(d => FW.sel.has(d.id) && hasUpdate(d)).length;
+        const jobs = Array.from(FW.jobs.values()), done = jobs.filter(j => j.state === 'ok' || j.state === 'fail' || j.state === 'stopped').length, ok = jobs.filter(j => j.state === 'ok').length, bad = jobs.filter(j => j.state === 'fail').length;
+        const sum = w.box.querySelector('#shl-fwsum'), go = w.box.querySelector('#shl-fwgo'), stop = w.box.querySelector('#shl-fwstop'), ban = w.box.querySelector('#shl-fwban'), chk = w.box.querySelector('#shl-fwchk');
+        if (sum) sum.textContent = devs.length + ' Geräte · ' + nUp + ' mit Update · ' + nSel + ' ausgewählt' + (FW.running ? ' · läuft: ' + done + ' von ' + jobs.length + ' fertig' : (jobs.length ? ' · letzter Lauf: ' + ok + ' erfolgreich' + (bad ? ', ' + bad + ' fehlgeschlagen' : '') : ''));
+        if (go) { go.disabled = !nSel || FW.running || !canExec(); go.textContent = '⬆ ' + nSel + ' Gerät' + (nSel === 1 ? '' : 'e') + ' aktualisieren'; go.title = !canExec() ? 'Dafür fehlt das Recht „Befehle an Geräte senden“.' : (!nSel ? 'Erst Geräte mit Update auswählen.' : ''); }
+        if (stop) stop.hidden = !FW.running;
+        if (chk) { chk.disabled = FW.running || !!FW.checking || !canExec(); chk.title = canExec() ? 'Fragt jedes Gerät nach einem Update' : 'Dafür fehlt das Recht „Befehle an Geräte senden“.'; chk.textContent = FW.checking ? '… prüfe ' + FW.checking + ' von ' + FW.checkTotal : '🔍 Alle prüfen'; }
+        if (ban) { ban.replaceChildren(); ban.hidden = !FW.halt; if (FW.halt) ban.append(h('div', { class: 'shl-callout bad', role: 'alert' }, h('b', { text: 'Sicherheitsstopp' }), FW.halt.msg, h('div', { class: 'acts' }, FW.rest.length ? h('button', { class: 'shl-btn sm', type: 'button', text: 'Trotzdem fortfahren (' + FW.rest.length + ' Geräte)', onclick: fwResume }) : null, h('button', { class: 'shl-btn sm ghost', type: 'button', text: 'Verstanden', onclick: () => { FW.halt = null; FW.rest = []; fwFoot(); } })))); }
+    }
+    /** Alle Geräte nach Updates fragen (höchstens 4 gleichzeitig) und die Ergebnisse in EINEM Schritt speichern. */
+    async function fwCheckAll() {
+        if (FW.checking || FW.running) return; const devs = fwDevices(); if (!devs.length) return;
+        FW.checking = 0; FW.checkTotal = devs.length; fwFoot(); const out = [], bad = []; let i = 0;
+        const worker = async () => { while (i < devs.length) { const d = devs[i++], r = await fwCheck(d).catch(e => ({ ok: false, message: String(e && e.message || e) })); if (r.ok) out.push({ id: d.id, avail: r.avail, beta: r.beta }); else bad.push(displayName(d)); FW.checking = out.length + bad.length; fwFoot(); } };
+        await Promise.all([worker(), worker(), worker(), worker()]);
+        FW.checking = null; if (out.length) fwStore(out);
+        const n = out.filter(r => r.avail).length; toast('Geprüft: ' + out.length + ' Geräte, ' + n + ' mit Update' + (bad.length ? ' · nicht geprüft: ' + bad.slice(0, 3).join(', ') + (bad.length > 3 ? ' …' : '') : '') + '.');
+        fwEmit();
+    }
+    async function fwStartSelected() {
+        const devs = fwDevices().filter(d => FW.sel.has(d.id) && hasUpdate(d)); if (!devs.length) return;
+        const names = devs.slice(0, 6).map(d => displayName(d) + ' (' + shortVer(fwOfDev(d).ver) + ' → ' + shortVer(fwOfDev(d).avail) + ')');
+        const items = FW_RULES.slice(); if (FW.opts.pauseFirst && devs.length > 1) items.push('Sicherheitsstopp: Es wird zuerst ein Gerät aktualisiert. Nur wenn es danach wie gewohnt erreichbar ist, folgen die übrigen.'); items.push('Es laufen höchstens ' + FW.opts.conc + ' Updates gleichzeitig. Sind viele Geräte betroffen, kann es einige Minuten dauern.');
+        const ok = await fwConfirm(devs.length + (devs.length === 1 ? ' Gerät' : ' Geräte') + ' aktualisieren', names.join('; ') + (devs.length > 6 ? ' … und ' + (devs.length - 6) + ' weitere' : '') + '.', items, '⬆ ' + devs.length + ' aktualisieren');
+        if (ok) fwRunBatch(devs.map(d => d.id), { conc: FW.opts.conc, pauseFirst: FW.opts.pauseFirst });
+    }
+    function openFirmware() {
+        if (FW.win && FW.win.ov.isConnected) { try { FW.win.box.focus(); } catch (e) { /* ignore */ } fwRows(true); return; }
+        const d = overlay('shl-fwwin', 'Firmware-Updates', { icon: '⬆', sub: 'Stand prüfen und viele Geräte nacheinander aktualisieren' }); FW.win = d; FW.sig = '';
+        const q = h('input', { class: 'shl-in', type: 'search', id: 'shl-fwq', placeholder: 'Geräte suchen …', 'aria-label': 'Geräte suchen', value: FW.q, autocomplete: 'off', style: 'max-width:240px' }); let qt = 0; q.addEventListener('input', () => { clearTimeout(qt); qt = setTimeout(() => { FW.q = q.value; fwRows(); }, 150); });
+        const chip = (k, label) => h('button', { class: 'shl-fc', type: 'button', 'data-f': k, 'aria-pressed': FW.filter === k ? 'true' : 'false', text: label, onclick: ev => { FW.filter = k; d.box.querySelectorAll('.shl-fc[data-f]').forEach(b => b.setAttribute('aria-pressed', b.getAttribute('data-f') === k ? 'true' : 'false')); fwRows(); } });
+        const conc = h('select', { class: 'shl-in', id: 'shl-fwconc', 'aria-label': 'Gleichzeitige Updates', style: 'width:auto' }, ...[1, 2, 3, 4].map(n => h('option', { value: String(n), text: n + (n === 2 ? ' (empfohlen)' : '') }))); conc.value = String(FW.opts.conc); conc.addEventListener('change', () => { FW.opts.conc = Number(conc.value) || 2; });
+        const pf = h('input', { type: 'checkbox', id: 'shl-fwpf' }); pf.checked = !!FW.opts.pauseFirst; pf.addEventListener('change', () => { FW.opts.pauseFirst = pf.checked; });
+        const selAll = h('button', { class: 'shl-btn sm', type: 'button', id: 'shl-fwall', text: '☑ Alle mit Update wählen', onclick: () => { fwDevices().filter(hasUpdate).forEach(x => FW.sel.add(x.id)); fwRows(); } });
+        const selNone = h('button', { class: 'shl-btn sm ghost', type: 'button', text: 'Auswahl aufheben', onclick: () => { FW.sel.clear(); fwRows(); } });
+        d.box.append(
+            h('div', { class: 'shl-fwnote' }, h('b', { text: 'So läuft es ab: ' }), 'Gen2 und neuer: Befehl über die Live-Verbindung (ohne Helfer) · Gen1: über den Shelly-Helfer. Die Geräte laden die stabile Firmware selbst, starten neu und melden danach die neue Version. Strom nicht trennen. Laut Shelly lieber wenige Geräte gleichzeitig (schwaches WLAN).'),
+            h('div', { class: 'shl-fwtool' }, h('button', { class: 'shl-btn', type: 'button', id: 'shl-fwchk', text: '🔍 Alle prüfen', title: 'Fragt jedes Gerät nach einem Update', onclick: fwCheckAll }), selAll, selNone, h('span', { class: 'shl-fsep', 'aria-hidden': 'true' }), chip('all', 'Alle'), chip('upd', 'Mit Update'), chip('cur', 'Aktuell'), q),
+            h('div', { id: 'shl-fwban', hidden: true, style: 'padding:0 18px' }),
+            h('div', { class: 'shl-fwlist' }, h('table', { class: 'shl-fwt' }, h('thead', null, h('tr', null, h('th', { class: 'c', text: '' }), h('th', { text: 'Gerät' }), h('th', { text: 'Modell' }), h('th', { text: 'Installiert' }), h('th', { text: 'Verfügbar' }), h('th', { text: 'Status' }))), h('tbody', { id: 'shl-fwtb' }))),
+            h('div', { class: 'shl-fwfoot' }, h('span', { id: 'shl-fwsum', role: 'status', style: 'flex:1;min-width:200px' }), h('label', { style: 'display:flex;gap:6px;align-items:center;font-size:12.5px' }, 'Gleichzeitig', conc), h('label', { style: 'display:flex;gap:6px;align-items:center;font-size:12.5px;cursor:pointer' }, pf, 'Nach dem ersten Gerät prüfen'),
+                h('button', { class: 'shl-btn ghost', type: 'button', id: 'shl-fwstop', hidden: true, text: '■ Stoppen', title: 'Startet keine weiteren Geräte. Bereits gestartete Updates laufen am Gerät zu Ende.', onclick: () => { FW.stop = true; toast('Es werden keine weiteren Geräte gestartet. Bereits gestartete Updates laufen am Gerät zu Ende.'); } }),
+                h('button', { class: 'shl-btn pri', type: 'button', id: 'shl-fwgo', text: '⬆ Aktualisieren', onclick: fwStartSelected })));
+        d.st.onClose = () => { FW.win = null; applyOverview(); };
+        applyOverview(); fwRows(true);
+        setTimeout(() => { try { q.focus(); } catch (e) { /* ignore */ } }, 50);
+    }
     // ======================================================================
     // Excel-Export: alle Informationen zu den Smart-Geräten in EINER Tabelle (ohne externe Bibliothek)
     // ======================================================================
@@ -1513,10 +1865,20 @@
             { h: 'Erreichbar', w: 12, get: r => r.d.manual ? '' : okNo(r.d.reachable !== false, true) },
             { h: 'Live verbunden', w: 14, get: r => r.a.si.live ? { v: 'ja', s: 'good' } : (vendorOf(r.d) !== 'shelly' || Number(r.d.gen) === 1 ? 'nicht möglich' : 'nein') },
             { h: 'IP-Adresse', w: 16, get: r => r.d.ip || '' },
+            { h: 'IP-Adressvergabe', w: 17, get: r => r.a.net ? (r.a.net.mode === 'static' ? { v: 'Feste IP', s: 'good' } : 'DHCP') : (vendorOf(r.d) === 'shelly' ? 'unbekannt' : '') },
+            { h: 'Feste IP-Adresse (am Gerät)', w: 22, get: r => r.a.net && r.a.net.mode === 'static' ? r.a.net.ip : '' },
+            { h: 'Netzmaske', w: 15, get: r => r.a.net && r.a.net.mode === 'static' ? r.a.net.mask : '' },
+            { h: 'Gateway', w: 15, get: r => r.a.net && r.a.net.mode === 'static' ? r.a.net.gw : '' },
+            { h: 'DNS-Server', w: 15, get: r => r.a.net && r.a.net.mode === 'static' ? r.a.net.dns : '' },
+            { h: 'Netzwerk-Schnittstelle', w: 18, get: r => r.a.net ? IFACE[r.a.net.iface] : '' },
+            { h: 'Feste IP weicht ab', w: 16, get: r => r.a.net && r.a.net.mode === 'static' ? (r.a.net.conflict ? { v: 'ja', s: 'warn' } : 'nein') : '' },
+            { h: 'Netzwerkangaben Quelle', w: 22, get: r => r.a.net ? (r.a.net.src === 'live' ? { v: 'live', s: 'good' } : 'letzte Suche') : '' },
             { h: 'Generation', w: 12, t: 'n', get: r => Number(r.d.gen) || null },
             { h: 'Modell', w: 26, get: r => r.d.modelName || r.d.model || '' },
             { h: 'Modellnummer', w: 20, get: r => r.d.model || '' },
-            { h: 'Firmware', w: 12, get: r => r.d.ver || '' },
+            { h: 'Firmware', w: 12, get: r => r.a.fw.ver || r.d.ver || '' },
+            { h: 'Update verfügbar', w: 18, get: r => vendorOf(r.d) !== 'shelly' ? '' : (r.a.fw.avail ? { v: r.a.fw.avail, s: 'warn' } : (r.a.fw.known ? 'nein' : 'unbekannt')) },
+            { h: 'Firmware-Prüfung', w: 17, t: 'd', get: r => dateOf(r.a.fw.at) },
             { h: 'MAC-Adresse', w: 16, get: r => r.d.mac || '' },
             { h: 'Rechnername', w: 22, get: r => r.d.hostname || '' },
             { h: 'Leistung (W)', w: 13, t: 'n1', get: r => pwr(r.a) },
@@ -1682,6 +2044,10 @@
             if (!HELP.rel && Array.isArray(Hh.releases)) {
                 HELP.rel = true;
                 if (!Hh.releases.some(r => r.id === '2026.12.27.4')) Hh.releases.unshift({ id: '2026.12.27.4', title: 'Smart-Geräte einsammeln', date: '27.12.2026', items: [['new', 'Editor', '**Shelly-Geräte suchen**: Netzwerk-Suche über den Shelly-Helfer, Inventar mit Abgleich bei jeder Suche, Verwaltungsfenster mit Filter, Suche, Notizen und Ersatz-Hinweisen.']] });
+                if (!Hh.releases.some(r => r.id === '2026.12.29.1')) Hh.releases.unshift({ id: '2026.12.29.1', title: 'Smart-Geräte 3.2', date: '29.12.2026', items: [
+                    ['new', 'Editor', '**Feste IP oder DHCP** je Gerät: in der Karte Technik, als Filter „IP-Adresse“, in der Suche und im Excel-Export (live vom Gerät oder vom Suchlauf).'],
+                    ['new', 'Editor', '**Firmware-Update**: Karte „Firmware“ im Gerät (Nach Update suchen · Jetzt aktualisieren) und Fenster **⬆ Firmware** für viele Geräte, mit Sicherheitsstopp nach dem ersten Gerät.'],
+                    ['new', 'Editor', 'Excel-Export mit „Update verfügbar“, Firmware-Prüfung und den Netzwerkangaben.']] });
                 if (!Hh.releases.some(r => r.id === '2026.12.28.6')) Hh.releases.unshift({ id: '2026.12.28.6', title: 'Smart-Geräte 3.1', date: '28.12.2026', items: [
                     ['new', 'Editor', '**Alle Geräte live**, solange das Fenster „Smart-Geräte“ offen ist – für eine echte Übersicht (abschaltbar unter ⚙ Einstellungen).'],
                     ['new', 'Editor', '**Suche über alle Angaben**: Name, IP, MAC, Generation („Gen2“), Modell, Firmware, Kanäle, Zustand („an“, „offen“), Raum, Notiz, Verlauf.'],
@@ -1712,12 +2078,12 @@
         try { integrateHelp(); } catch (e) { /* ignore */ }
     }
     global.addEventListener('storage', ev => { if (ev.key === LS_KEY || ev.key === null || (ev.key && ev.key.indexOf('project_') === 0)) emit(true); });
-    doc.addEventListener('kioskusers:change', () => { applyOverview(); emit(true); });                        // An-/Abmeldung oder geänderte Rechte: Knöpfe sofort neu bewerten
+    doc.addEventListener('kioskusers:change', () => { applyOverview(); emit(true); fwEmit(); });                        // An-/Abmeldung oder geänderte Rechte: Knöpfe sofort neu bewerten
     const deviceById = id => loadInv().devices[id] || null;
     global.SmartHomeShelly = {
         version: VERSION, config: config, inventory: loadInv, devices: () => devicesList(loadInv()), device: deviceById, displayNameById: id => { const d = deviceById(id); return d ? displayName(d) : ''; },
         updateDevice: (id, fn) => mutate(inv => { const d = inv.devices[id]; if (!d) return false; fn(d); }), addManual: addManual, merge: merge, scan: runScan, cancel: cancelScan,
-        open: openWindow, state: () => RUN, helper: H, replacementHints: replacementHints, displayName: displayName, counts: () => counts(loadInv()), openSetup: openSetup, openAddDevice: openAddDevice, exportExcel: exportExcel, buildExport: buildExport, filter: { reset: resetFilters, labels: () => filterLabels(buildCtx()), count: () => applyFilter(buildCtx()).length, state: stateInfo }, applyOverview: applyOverview, updateBinding: updateBinding, removeDevice: id => mutate(inv => { if (!inv.devices[id]) return false; delete inv.devices[id]; }), deviceRoles: deviceRoles, functionText: functionText, on: fn => { if (typeof fn === 'function' && LISTEN.indexOf(fn) < 0) LISTEN.push(fn); }, off: fn => { const i = LISTEN.indexOf(fn); if (i >= 0) LISTEN.splice(i, 1); },
+        open: openWindow, state: () => RUN, helper: H, replacementHints: replacementHints, displayName: displayName, counts: () => counts(loadInv()), openSetup: openSetup, openAddDevice: openAddDevice, exportExcel: exportExcel, buildExport: buildExport, fw: { check: fwCheck, hasUpdate: hasUpdate, ofDev: fwOfDev, net: netOfDev, open: openFirmware, run: fwRunBatch, resume: fwResume, state: FW, cfg: FWC, learn: doLearn }, filter: { reset: resetFilters, labels: () => filterLabels(buildCtx()), count: () => applyFilter(buildCtx()).length, state: stateInfo }, applyOverview: applyOverview, updateBinding: updateBinding, removeDevice: id => mutate(inv => { if (!inv.devices[id]) return false; delete inv.devices[id]; }), deviceRoles: deviceRoles, functionText: functionText, on: fn => { if (typeof fn === 'function' && LISTEN.indexOf(fn) < 0) LISTEN.push(fn); }, off: fn => { const i = LISTEN.indexOf(fn); if (i >= 0) LISTEN.splice(i, 1); },
         execRequest: execRequest, helperInfo: helperInfo, scanPassword: () => OPTS.password,
         containers: containers, bindings: bindings, bind: bind, unbind: unbind, adoptReplacement: adoptReplacement,
         _kinds: KINDS, _ui: UI, _import: importFile
