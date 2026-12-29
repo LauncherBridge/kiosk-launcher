@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.2)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.4)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.ui.js:
  *     <script src="smarthome.3d.js"></script>
@@ -43,6 +43,15 @@
  * (centerView/centerViewOnFloor); ohne diese Methoden im Editor bleibt es beim nachträglichen Verkleinern (rfit).
  * Übergabe Ansicht → Editor: Beim Klick auf "Editor öffnen" übernimmt der Editor 2D/3D, Drehung, Kippung (Drehen/Kippen) sowie Zoom und Lage der Ansicht
  * (Zoom als Vielfaches der jeweiligen Einpassung; derselbe Weltpunkt in der Mitte der nutzbaren Fläche).
+ * NEU in 3.4 – Möbel und Objekte als zusammengesetzte Körper (kein Quader / keine Säule mehr)
+ *   Sofa und Sessel (Unterbau, Armlehnen, Lehne, Sitz- und Rückenkissen) · Ecksofa (L-Form: Seite A und B, Sitztiefe je Seite, Ecke links/rechts) · Stühle mit Lehne ·
+ *   Tische mit vier Beinen (Zarge, Platte) · Rundtisch · Treppe mit Stufen und Geländer · Lautsprecher (Gehäuse mit runden Membranen) und Smart Speaker (rund) ·
+ *   Kronleuchter (Arme, Kerzen, Kristalle) · Steh-/Tisch-/Pendel-/Deckenleuchten · Schränke mit Türen/Schubladen/Griffen · Betten · Regal mit Büchern · Bad.
+ *   Neuer Bereich „Design“ neben „Möbel“: Bilderrahmen (mit Bild-Upload, perspektivisch korrekt), Spiegel, Wanduhr, Zimmerpflanze, Bodenvase.
+ *   Maße-Fenster (Knopf 📐 im Kontextmenü, vorher „↕ Höhe“): Breite, Länge, Höhe und Unterkante in einem Fenster; beim Ecksofa die Maße je Seite; beim Bilderrahmen das Bild.
+ *   Tablet-freundlich: Detailstufen nach Bildschirmgröße (voll/einfach/Quader), Flächenbudget (CFG.faceBudget), während der Kippung höchstens „einfach“, Modelle
+ *   werden zwischengespeichert. Einstellungen: Smarthome3D.config -> detail (0 aus · 1 einfach · 2 voll), lodHigh, lodMid, faceBudget.
+ *
  * API: Smarthome3D.editor / Smarthome3D.view -> isOn() set(bool) toggle() amount() angles() setAngles(yaw,pitch) resetAngles()
  *      rotate90() rotation() setRotation(grad)
  *      Live (Smart Device): SmartHomeLiveState.set("<Markise-ID>", { markise: 0..100 })
@@ -57,7 +66,8 @@
         pitch: 52, yaw: 30, perspective: 3.0, ms: 700,
         wallCm: 240, doorCm: 200, sillCm: 85, windowCm: 105,
         frontWallOpacity: 0.3, texMax: 2.2, fit: 0.82, elevCm: 10, glowNearCm: 60, touchWorld: 4, legacyWallWorld: 60,
-        wallTypes: ['lampe_wand', 'steckdose', 'lichtschalter', 'thermostat', 'tuerklingel', 'kamera', 'bewegungsmelder', 'klimaanlage', 'heizkoerper', 'wallbox', 'dunstabzug', 'markise'],
+        lodHigh: 20, lodMid: 9, faceBudget: 2600, detail: 2,
+        wallTypes: ['bilderrahmen', 'spiegel', 'wanduhr', 'lampe_wand', 'steckdose', 'lichtschalter', 'thermostat', 'tuerklingel', 'kamera', 'bewegungsmelder', 'klimaanlage', 'heizkoerper', 'wallbox', 'dunstabzug', 'markise'],
         outsideTypes: ['markise'],
         ceilFixed: ['lampe_decke', 'lampe_pendel', 'lampe_kronleuchter', 'lampe_spot'],
         ceilFree: ['lampe_led', 'lampe_roehre', 'lampe_schiene'],
@@ -370,9 +380,10 @@
         steckdose: [30, 8], lichtschalter: [105, 8], thermostat: [105, 10], wallbox: [120, 35], kamera: [210, 12], bewegungsmelder: [215, 12], rauchmelder: [235, 5], tuerklingel: [105, 8],
         lampe_decke: [232, 8], lampe_pendel: [165, 65], lampe_kronleuchter: [150, 80], lampe_spot: [237, 3], lampe_schiene: [225, 15], lampe_steh: [0, 155],
         lampe_tisch: [75, 35], lampe_schreibtisch: [75, 40], lampe_nachttisch: [50, 30], lampe_wand: [150, 20], lampe_led: [237, 3], lampe_roehre: [232, 8],
-        smartcontainer: [0, 20], smartbox: [0, 20], platzhalter: [0, 20], pflanze: [0, 80], markise: [200, 10], gartenmoebel: [0, 80], zaun: [0, 120]
+        smartcontainer: [0, 20], smartbox: [0, 20], platzhalter: [0, 20], pflanze: [0, 80], markise: [200, 10], gartenmoebel: [0, 80], zaun: [0, 120],
+        ecksofa: [0, 85], bilderrahmen: [130, 60], spiegel: [100, 90], wanduhr: [190, 30], zimmerpflanze: [0, 120], vase: [0, 45], smartspeaker: [0, 22]
     };
-    const CIRCLE = new Set(['rundtisch', 'barhocker', 'buerostuhl', 'kaffeemaschine', 'wasserkocher', 'saugroboter', 'luftreiniger', 'ventilator', 'boiler', 'lautsprecher',
+    const CIRCLE = new Set(['rundtisch', 'barhocker', 'buerostuhl', 'kaffeemaschine', 'wasserkocher', 'saugroboter', 'luftreiniger', 'ventilator', 'boiler', 'zimmerpflanze', 'vase', 'smartspeaker',
         'steckdose', 'lichtschalter', 'thermostat', 'kamera', 'bewegungsmelder', 'rauchmelder', 'tuerklingel', 'lampe_decke', 'lampe_pendel', 'lampe_kronleuchter', 'lampe_spot',
         'lampe_steh', 'lampe_tisch', 'lampe_schreibtisch', 'lampe_nachttisch', 'smartcontainer', 'platzhalter', 'pflanze']);
     function winDefaults(type, wCm) {
@@ -495,8 +506,11 @@
                 const pos = clamp(num(o.pos) || 0, 0, 100), dl = hpx, wl = wpx, rd = Math.max(dl * 0.12, 2 * u), ext = rd + (dl - rd) * pos / 100;
                 pts = [loc(-wl / 2, -dl / 2), loc(wl / 2, -dl / 2), loc(wl / 2, -dl / 2 + rd), loc(-wl / 2, -dl / 2 + rd)];
                 awn = { pos: pos, dl: dl, wl: wl, rd: rd, ext: ext, loc: loc };
+            } else if (o.type === 'ecksofa') {                                          // L-förmiger Grundriss
+                const Wc = (o.w || 24) * CM, Dc = (o.h || 24) * CM, Ld = lDims(Wc, Dc, o.el);
+                pts = lOutline(Wc, Dc, Ld.tA, Ld.tB, Ld.s).map(q => loc(q[0] / CM * u, q[1] / CM * u));
             } else if (circle) {
-                for (let i = 0; i < 14; i++) { const a = i / 14 * Math.PI * 2; pts.push(loc(Math.cos(a) * wpx / 2, Math.sin(a) * hpx / 2)); }
+                for (let i = 0; i < 22; i++) { const a = i / 22 * Math.PI * 2; pts.push(loc(Math.cos(a) * wpx / 2, Math.sin(a) * hpx / 2)); }
             } else {
                 [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(q => pts.push(loc(q[0] * wpx / 2, q[1] * hpx / 2)));
             }
@@ -507,7 +521,8 @@
             out.objects.push({
                 pts: pts, cx: c[0], cy: c[1], z: (zc !== null ? zc : def[0]) / CM * u, h: Math.max(0.6, (hc !== null ? hc : def[1]) / CM * u), color: o.color, icon: o.icon,
                 lit: !!o.lit, bright: o.bright, lamp: lamp, selected: !!o.selected, label: o.label, wpx: wpx, hpx: hpx, type: o.type,
-                awn: awn, mount: mount, hang: CFG.hangTypes.indexOf(o.type) >= 0, wg: wg
+                awn: awn, mount: mount, hang: CFG.hangTypes.indexOf(o.type) >= 0, wg: wg,
+                rr: rot, wCm: (o.w || 24) * CM, dCm: (o.h || 24) * CM, hCm: Math.max(0.6, (hc !== null ? hc : def[1])), el: o.el, id: o.id
             });
         });
         return out;
@@ -529,6 +544,732 @@
     const rgba = (c, a) => 'rgba(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' + Math.round(c[2]) + ',' + a + ')';
     const shade = (c, f) => [clamp(c[0] * f, 0, 255), clamp(c[1] * f, 0, 255), clamp(c[2] * f, 0, 255)];
     function tracePoly(ctx, pts) { ctx.beginPath(); pts.forEach((p, i) => { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }); ctx.closePath(); }
+
+    // ==================================================================
+    // 3.4: MODELLE – Möbel und Objekte als zusammengesetzte Körper (statt eines einzigen Quaders)
+    //   Ein Modell ist eine Liste einfacher Teile in cm (lokal: x = Breite, y = Tiefe, +y = Vorderseite, z = Höhe über der Unterkante).
+    //   Der Zeichner projiziert sie, ordnet sie (Teil für Teil, ohne Fehler bei Auflagen wie Kissen auf Sitz) und zeichnet sie als EIN Element
+    //   der Szene. Detailstufen: 0 = alter Quader · 1 = einfach · 2 = voll. Wie viele Teile gezeichnet werden, richtet sich nach der
+    //   Bildschirmgröße des Objekts und nach einem Flächenbudget (Tablet).
+    // ==================================================================
+    const MODELS = Object.create(null);
+    const MD = { cache: new Map(), cacheMax: 300, tex: new Map(), redrawT: 0, seed: 1 };
+    const EPSB = 0.02;
+    const pmin = Math.min, pmax = Math.max;
+    // ---- Bausteine --------------------------------------------------
+    const PB = (x0, x1, y0, y1, z0, z1, c, o) => { const p = { k: 'box', x0: pmin(x0, x1), x1: pmax(x0, x1), y0: pmin(y0, y1), y1: pmax(y0, y1), z0: pmin(z0, z1), z1: pmax(z0, z1), c: c }; return o ? Object.assign(p, o) : p; };
+    const PC = (cx, cy, rx, ry, z0, z1, c, o) => { const p = { k: 'cyl', cx: cx, cy: cy, rx: rx, ry: ry, z0: pmin(z0, z1), z1: pmax(z0, z1), c: c, seg: 16, rt: 1 }; return o ? Object.assign(p, o) : p; };
+    const PP = (pts, c, o) => { const p = { k: 'poly', pts: pts, c: c, two: false, a: 1 }; return o ? Object.assign(p, o) : p; };
+    const PL = (pts, w, c, o) => { const p = { k: 'line', pts: pts, w: w, c: c, a: 1 }; return o ? Object.assign(p, o) : p; };
+    const PG = (x, y, z, r, c, a) => ({ k: 'glow', p: [x, y, z], r: r, c: c, a: a === undefined ? 0.7 : a });
+    const PT = (q, key, o) => { const p = { k: 'tex', q: q, key: key }; return o ? Object.assign(p, o) : p; };
+    const PR = (pts2, z0, z1, c, o) => { const p = { k: 'prism', pts: pts2, z0: pmin(z0, z1), z1: pmax(z0, z1), c: c }; return o ? Object.assign(p, o) : p; };
+    // Kreis/Ellipse als Vieleck (für Lautsprecher, Uhr, Spiegel …). 'xz' = senkrecht, Fläche zeigt nach +y (Vorderseite), 'xy' = waagerecht, zeigt nach oben.
+    //   back = true: Fläche zeigt nach -y bzw. nach unten
+    function ringPts(cx, cy, cz, rx, rz, plane, n, back) {
+        const out = [];
+        for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a); out.push(plane === 'xz' ? [cx + ca * rx, cy, cz - sa * rz] : [cx + ca * rx, cy + sa * rz, cz]); }
+        return back ? out.reverse() : out;
+    }
+    function finishPart(p) {
+        switch (p.k) {
+            case 'box': break;
+            case 'cyl': { const r = pmax(p.rx, p.rx * p.rt), s = pmax(p.ry, p.ry * p.rt); p.x0 = p.cx - r; p.x1 = p.cx + r; p.y0 = p.cy - s; p.y1 = p.cy + s; break; }
+            case 'prism': { let a = 1e9, b = -1e9, c = 1e9, d = -1e9; p.pts.forEach(q => { a = pmin(a, q[0]); b = pmax(b, q[0]); c = pmin(c, q[1]); d = pmax(d, q[1]); }); p.x0 = a; p.x1 = b; p.y0 = c; p.y1 = d; break; }
+            case 'glow': p.x0 = p.x1 = p.p[0]; p.y0 = p.y1 = p.p[1]; p.z0 = p.z1 = p.p[2]; break;
+            default: {                                                                  // poly, line, tex: Hülle der Punkte
+                const q = p.k === 'tex' ? p.q : p.pts; let a = 1e9, b = -1e9, c = 1e9, d = -1e9, e = 1e9, f = -1e9;
+                q.forEach(v => { a = pmin(a, v[0]); b = pmax(b, v[0]); c = pmin(c, v[1]); d = pmax(d, v[1]); e = pmin(e, v[2]); f = pmax(f, v[2]); });
+                p.x0 = a; p.x1 = b; p.y0 = c; p.y1 = d; p.z0 = e; p.z1 = f;
+            }
+        }
+        if (p.k === 'cyl' || p.k === 'prism') { /* z0/z1 schon gesetzt */ }
+        return p;
+    }
+    // Sammler: add(part) gibt den Index zurück (für "host" bei aufgesetzten Flächen)
+    function collector() { const L = []; L.add = p => { L.push(finishPart(p)); return L.length - 1; }; return L; }
+
+    // ---- Zeichnen ------------------------------------------------------
+    const LIGHT_H = [-0.5, -0.6];
+    function faceF(nx, ny, nz) {                                                         // Helligkeit einer Fläche aus ihrer Normale (Welt, normiert)
+        const hl = Math.hypot(nx, ny), lit = hl > 1e-6 ? pmax(0, (nx / hl) * LIGHT_H[0] + (ny / hl) * LIGHT_H[1]) / 0.78 : 0, side = 0.58 + 0.38 * lit, az = Math.abs(nz);
+        return side * (1 - az) + (nz > 0 ? 1.12 : 0.5) * az;
+    }
+    // Reihenfolge der Teile: zuerst was hinten liegt. dx,dy = Richtung zur Kamera in lokalen Koordinaten.
+    function orderParts(parts, dx, dy) {
+        const n = parts.length, edges = [], indeg = new Int32Array(n);
+        const over = (a0, a1, b0, b1) => a1 - b0 > EPSB && b1 - a0 > EPSB;
+        for (let i = 0; i < n; i++) {
+            const A = parts[i]; if (A.host !== undefined) continue;
+            for (let j = i + 1; j < n; j++) {
+                const B = parts[j]; if (B.host !== undefined) continue;
+                const ox = over(A.x0, A.x1, B.x0, B.x1), oy = over(A.y0, A.y1, B.y0, B.y1);
+                let r = 0;
+                if (ox && oy) { if (A.z1 <= B.z0 + EPSB) r = -1; else if (B.z1 <= A.z0 + EPSB) r = 1; else r = 0; }
+                else {
+                    let rx = 0, ry = 0;
+                    if (!ox && dx !== 0) { const aLeft = A.x1 <= B.x0 + EPSB; rx = (aLeft === (dx > 0)) ? -1 : 1; }
+                    if (!oy && dy !== 0) { const aTop = A.y1 <= B.y0 + EPSB; ry = (aTop === (dy > 0)) ? -1 : 1; }
+                    r = rx && ry ? (rx === ry ? rx : 0) : (rx || ry);
+                }
+                if (r < 0) { (edges[i] || (edges[i] = [])).push(j); indeg[j]++; }
+                else if (r > 0) { (edges[j] || (edges[j] = [])).push(i); indeg[i]++; }
+            }
+        }
+        const near = i => { const p = parts[i]; return ((p.x0 + p.x1) / 2) * dx + ((p.y0 + p.y1) / 2) * dy + ((p.z0 + p.z1) / 2) * 0.01; };
+        const out = [], done = new Uint8Array(n), idx = [];
+        for (let i = 0; i < n; i++) if (parts[i].host === undefined) idx.push(i);
+        let left = idx.length;
+        while (left > 0) {
+            let pick = -1, best = Infinity;
+            for (let t = 0; t < idx.length; t++) { const i = idx[t]; if (done[i] || indeg[i] > 0) continue; const v = near(i); if (v < best) { best = v; pick = i; } }
+            if (pick < 0) { for (let t = 0; t < idx.length; t++) { const i = idx[t]; if (done[i]) continue; const v = near(i); if (v < best) { best = v; pick = i; } } }     // Zyklus: nach Nähe
+            done[pick] = 1; left--; out.push(pick);
+            (edges[pick] || []).forEach(j => { indeg[j]--; });
+        }
+        return out;
+    }
+
+    // Texturen (Bilder von Bilderrahmen): data-URL oder eigenes Bild; Laden meldet sich per Neuzeichnen
+    function requestRedraw() {
+        if (MD.redrawT) return;
+        MD.redrawT = setTimeout(() => { MD.redrawT = 0; ['editor', 'view'].forEach(h => { try { if (HOST[h].redraw && (HOST[h].on || rotActive(HOST[h]))) HOST[h].redraw(); } catch (e) { /* ignore */ } }); }, 40);
+    }
+    function getTex(key, src) {
+        let t = MD.tex.get(key);
+        if (t) return t;
+        t = { img: null, ready: false, failed: false, w: 0, h: 0 };
+        MD.tex.set(key, t);
+        if (MD.tex.size > 64) { const k0 = MD.tex.keys().next().value; if (k0 !== key) MD.tex.delete(k0); }
+        if (typeof src === 'function') { try { const c = src(); t.img = c; t.w = c.width; t.h = c.height; t.ready = true; } catch (e) { t.failed = true; } return t; }
+        const im = new Image();
+        im.onload = () => { t.img = im; t.w = im.naturalWidth; t.h = im.naturalHeight; t.ready = true; requestRedraw(); };
+        im.onerror = () => { t.failed = true; requestRedraw(); };
+        im.src = src;
+        return t;
+    }
+    // Affine Abbildung eines Bild-Dreiecks (S0,S1,S2 in Bildpunkten) auf ein Bildschirm-Dreieck (D0,D1,D2) – für die Felder des Netzes
+    function drawTri(ctx, img, S0, S1, S2, D0, D1, D2, grow) {
+        const e1x = S1[0] - S0[0], e1y = S1[1] - S0[1], e2x = S2[0] - S0[0], e2y = S2[1] - S0[1], det = e1x * e2y - e2x * e1y;
+        if (!det) return;
+        const f1x = D1[0] - D0[0], f1y = D1[1] - D0[1], f2x = D2[0] - D0[0], f2y = D2[1] - D0[1];
+        const a = (f1x * e2y - f2x * e1y) / det, c = (-f1x * e2x + f2x * e1x) / det, b = (f1y * e2y - f2y * e1y) / det, d = (-f1y * e2x + f2y * e1x) / det;
+        const gx = (D0[0] + D1[0] + D2[0]) / 3, gy = (D0[1] + D1[1] + D2[1]) / 3;
+        const ex = p => { const dx = p[0] - gx, dy = p[1] - gy, l = Math.hypot(dx, dy) || 1; return [p[0] + dx / l * grow, p[1] + dy / l * grow]; };     // minimal vergrößert: keine Nähte zwischen den Feldern
+        const q0 = ex(D0), q1 = ex(D1), q2 = ex(D2);
+        const x0 = pmin(S0[0], S1[0], S2[0]) - 1, y0 = pmin(S0[1], S1[1], S2[1]) - 1, x1 = pmax(S0[0], S1[0], S2[0]) + 1, y1 = pmax(S0[1], S1[1], S2[1]) + 1;
+        ctx.save();
+        ctx.beginPath(); ctx.moveTo(q0[0], q0[1]); ctx.lineTo(q1[0], q1[1]); ctx.lineTo(q2[0], q2[1]); ctx.closePath(); ctx.clip();
+        ctx.transform(a, b, c, d, D0[0] - a * S0[0] - c * S0[1], D0[1] - b * S0[0] - d * S0[1]);
+        const sx = pmax(0, x0), sy = pmax(0, y0), sw = pmin(img.width || img.naturalWidth, x1) - sx, sh = pmin(img.height || img.naturalHeight, y1) - sy;
+        if (sw > 0 && sh > 0) ctx.drawImage(img, sx, sy, sw, sh, sx, sy, sw, sh);
+        ctx.restore();
+    }
+    // Bild perspektivisch korrekt auf ein (ebenes) Viereck legen: Netz aus n×n Feldern, jede Ecke wird echt projiziert.
+    //   at(u,v) -> Bildschirmpunkt für u,v in 0..1 (u = links→rechts, v = oben→unten) · r = Ausschnitt im Bild {sx,sy,sw,sh}
+    function drawTexMesh(ctx, tex, at, r, n) {
+        const img = tex.img; if (!img) return;
+        const pts = [];
+        for (let j = 0; j <= n; j++) { const row = []; for (let i = 0; i <= n; i++) row.push(at(i / n, j / n)); pts.push(row); }
+        for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+            const x0 = r.sx + r.sw * i / n, x1 = r.sx + r.sw * (i + 1) / n, y0 = r.sy + r.sh * j / n, y1 = r.sy + r.sh * (j + 1) / n;
+            const A = pts[j][i], B = pts[j][i + 1], C = pts[j + 1][i + 1], D = pts[j + 1][i];
+            drawTri(ctx, img, [x0, y0], [x1, y0], [x0, y1], A, B, D, 0.6);
+            drawTri(ctx, img, [x1, y0], [x1, y1], [x0, y1], B, C, D, 0.6);
+        }
+    }
+    // Ausschnitt des Bildes je nach Einpassung: 'cover' füllt (schneidet zu), 'contain' zeigt alles (Rand), 'stretch' streckt
+    function fitRect(iw, ih, ar, mode) {                                                // ar = Breite/Höhe des Rahmenfensters
+        const ia = iw / ih;
+        if (mode === 'stretch' || Math.abs(ia - ar) < 0.01) return { sx: 0, sy: 0, sw: iw, sh: ih, qu: [0, 1], qv: [0, 1] };
+        if (mode === 'contain') { if (ia > ar) { const f = ar / ia; return { sx: 0, sy: 0, sw: iw, sh: ih, qu: [0, 1], qv: [(1 - f) / 2, (1 + f) / 2] }; } const f = ia / ar; return { sx: 0, sy: 0, sw: iw, sh: ih, qu: [(1 - f) / 2, (1 + f) / 2], qv: [0, 1] }; }
+        if (ia > ar) { const sw = ih * ar; return { sx: (iw - sw) / 2, sy: 0, sw: sw, sh: ih, qu: [0, 1], qv: [0, 1] }; }
+        const sh = iw / ar; return { sx: 0, sy: (ih - sh) / 2, sw: iw, sh: sh, qu: [0, 1], qv: [0, 1] };
+    }
+    // Platzhalter-Gemälde (wenn noch kein Bild hochgeladen ist): einfache Landschaft, je nach Objekt-Kennung andere Farben
+    function paintingCanvas(seed) {
+        const w = 256, h = 192, cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        const x = cv.getContext('2d'), pal = [['#f6d28b', '#e98d63', '#3f6f7a', '#25414c'], ['#bfe0f2', '#7fb6d6', '#4f8a6a', '#2e5b46'], ['#f2c1c9', '#c8789c', '#5b4b86', '#352a58'], ['#e8e2c4', '#b5c78b', '#6f9a6c', '#3e6648']][seed % 4];
+        const g = x.createLinearGradient(0, 0, 0, h * 0.62); g.addColorStop(0, pal[0]); g.addColorStop(1, pal[1]); x.fillStyle = g; x.fillRect(0, 0, w, h);
+        x.fillStyle = 'rgba(255,255,255,0.85)'; x.beginPath(); x.arc(w * (0.28 + (seed % 3) * 0.2), h * 0.28, 16, 0, Math.PI * 2); x.fill();
+        x.fillStyle = pal[2]; x.beginPath(); x.moveTo(0, h * 0.7); x.quadraticCurveTo(w * 0.25, h * 0.42, w * 0.5, h * 0.62); x.quadraticCurveTo(w * 0.75, h * 0.8, w, h * 0.55); x.lineTo(w, h); x.lineTo(0, h); x.closePath(); x.fill();
+        x.fillStyle = pal[3]; x.beginPath(); x.moveTo(0, h * 0.86); x.quadraticCurveTo(w * 0.4, h * 0.62, w * 0.7, h * 0.84); x.quadraticCurveTo(w * 0.88, h * 0.92, w, h * 0.78); x.lineTo(w, h); x.lineTo(0, h); x.closePath(); x.fill();
+        return cv;
+    }
+    const hashStr = s => { let h = 2166136261; for (let i = 0; i < s.length; i += Math.max(1, (s.length / 400) | 0)) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + '.' + s.length; };
+
+    // ---- Ein Modell zeichnen ------------------------------------------
+    //   g: { cx, cy, cr, sr, k, z0 } (Fußpunkt Mitte in Bildkoordinaten, Drehung, Skalierung cm→Bildpunkt, Unterkante in Bildpunkten)
+    function drawModel(ctx, cam, parts, g, lit, moving) {
+        const P = (x, y, z) => proj(cam, g.cx + (x * g.cr - y * g.sr) * g.k, g.cy + (x * g.sr + y * g.cr) * g.k, g.z0 + z * g.k);
+        // Richtung zur Kamera: waagerecht (sp,cp), in lokale Koordinaten zurückgedreht; V = Richtung zur Kamera im Raum (für schräge Flächen)
+        const hx = cam.sp, hy = cam.cp, dx = hx * g.cr + hy * g.sr, dy = -hx * g.sr + hy * g.cr;
+        const Vx = cam.sp * cam.st, Vy = cam.cp * cam.st, Vz = cam.ct;
+        const wn = (nx, ny) => [nx * g.cr - ny * g.sr, nx * g.sr + ny * g.cr];           // lokale → Welt-Normale (waagerecht)
+        const fill = (col, f, a) => { const q = shade(col, f); return 'rgba(' + (q[0] | 0) + ',' + (q[1] | 0) + ',' + (q[2] | 0) + ',' + (a === undefined ? 1 : a) + ')'; };
+        const order = orderParts(parts, dx, dy), kids = {};
+        parts.forEach((p, i) => { if (p.host !== undefined) (kids[p.host] || (kids[p.host] = [])).push(i); });
+        const edge = 'rgba(255,255,255,0.16)';
+
+        const drawBox = p => {
+            const c = [[p.x0, p.y0], [p.x1, p.y0], [p.x1, p.y1], [p.x0, p.y1]], lo = c.map(q => P(q[0], q[1], p.z0)), hi = c.map(q => P(q[0], q[1], p.z1));
+            const sides = [[0, 1, 0, -1], [1, 2, 1, 0], [2, 3, 0, 1], [3, 0, -1, 0]];            // Kante a→b, Normale (lokal)
+            const a = p.a === undefined ? 1 : p.a;
+            sides.forEach(s => {
+                const n = wn(s[2], s[3]);
+                if (n[0] * hx + n[1] * hy <= 0.02) return;
+                const f = (p.f || 1) * faceF(n[0], n[1], 0);
+                tracePoly(ctx, [lo[s[0]], lo[s[1]], hi[s[1]], hi[s[0]]]);
+                ctx.fillStyle = fill(p.c, f, a); ctx.fill(); if (!p.noEdge) { ctx.strokeStyle = edge; ctx.lineWidth = 0.7; ctx.stroke(); }
+            });
+            if (cam.st > 0 && !p.noTop) { tracePoly(ctx, hi); ctx.fillStyle = fill(p.c, (p.f || 1) * 1.12 * (p.ft || 1), a); ctx.fill(); if (!p.noEdge) { ctx.strokeStyle = edge; ctx.lineWidth = 0.7; ctx.stroke(); } }
+        };
+        const drawCyl = p => {
+            const n = moving ? pmin(p.seg, 10) : p.seg, rt = p.rt, lo = [], hi = [];
+            for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a); lo.push(P(p.cx + ca * p.rx, p.cy + sa * p.ry, p.z0)); hi.push(P(p.cx + ca * p.rx * rt, p.cy + sa * p.ry * rt, p.z1)); }
+            const a0 = p.a === undefined ? 1 : p.a;
+            for (let i = 0; i < n; i++) {
+                const am = (i + 0.5) / n * Math.PI * 2, nl = wn(Math.cos(am), Math.sin(am));
+                if (nl[0] * hx + nl[1] * hy <= -0.04) continue;
+                const j = (i + 1) % n, f = (p.f || 1) * faceF(nl[0], nl[1], 0), col = fill(p.c, f, a0);
+                tracePoly(ctx, [lo[i], lo[j], hi[j], hi[i]]); ctx.fillStyle = col; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 0.7; ctx.stroke();
+            }
+            if (cam.st > 0 && rt > 0.02) { tracePoly(ctx, hi); ctx.fillStyle = fill(p.c, (p.f || 1) * 1.12 * (p.ft || 1), a0); ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 0.6; ctx.stroke(); }
+        };
+        const drawPrism = p => {
+            const pts = p.pts, n = pts.length, lo = pts.map(q => P(q[0], q[1], p.z0)), hi = pts.map(q => P(q[0], q[1], p.z1)); let area = 0;
+            for (let i = 0; i < n; i++) { const a = pts[i], b = pts[(i + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; }
+            const sg = area > 0 ? 1 : -1;
+            for (let i = 0; i < n; i++) {
+                const a = pts[i], b = pts[(i + 1) % n], ex = b[0] - a[0], ey = b[1] - a[1], l = Math.hypot(ex, ey) || 1, nl = wn(sg > 0 ? ey / l : -ey / l, sg > 0 ? -ex / l : ex / l);
+                if (nl[0] * hx + nl[1] * hy <= 0.02) continue;
+                const j = (i + 1) % n;
+                tracePoly(ctx, [lo[i], lo[j], hi[j], hi[i]]); ctx.fillStyle = fill(p.c, (p.f || 1) * faceF(nl[0], nl[1], 0), 1); ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.7; ctx.stroke();
+            }
+            if (cam.st > 0) { tracePoly(ctx, hi); ctx.fillStyle = fill(p.c, (p.f || 1) * 1.12, 1); ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.7; ctx.stroke(); }
+        };
+        const drawPoly = p => {
+            const q = p.pts; if (q.length < 3) return;
+            const u = [q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]], v = [q[2][0] - q[0][0], q[2][1] - q[0][1], q[2][2] - q[0][2]];
+            let nx = u[1] * v[2] - u[2] * v[1], ny = u[2] * v[0] - u[0] * v[2], nz = u[0] * v[1] - u[1] * v[0]; const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+            const w = wn(nx, ny), dot = w[0] * Vx + w[1] * Vy + nz * Vz;
+            if (!p.two && dot <= 0.01) return;
+            const s = dot < 0 ? -1 : 1, f = (p.f || 1) * faceF(w[0] * s, w[1] * s, nz * s);
+            const pp = q.map(a => P(a[0], a[1], a[2]));
+            tracePoly(ctx, pp);
+            if (p.raw) ctx.fillStyle = 'rgba(' + p.c[0] + ',' + p.c[1] + ',' + p.c[2] + ',' + p.a + ')'; else ctx.fillStyle = fill(p.c, f, p.a);
+            ctx.fill();
+            if (p.stroke) { ctx.strokeStyle = p.stroke; ctx.lineWidth = p.sw || 0.8; ctx.stroke(); }
+        };
+        const drawLine = p => {
+            const pp = p.pts.map(a => P(a[0], a[1], a[2])), sc = pp[0][3] * g.k;
+            ctx.beginPath(); pp.forEach((a, i) => { if (i) ctx.lineTo(a[0], a[1]); else ctx.moveTo(a[0], a[1]); });
+            if (p.close) ctx.closePath();
+            ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = pmax(0.8, p.w * sc);
+            ctx.strokeStyle = 'rgba(' + (p.c[0] | 0) + ',' + (p.c[1] | 0) + ',' + (p.c[2] | 0) + ',' + p.a + ')'; ctx.stroke();
+        };
+        const drawGlow = p => {
+            const c0 = P(p.p[0], p.p[1], p.p[2]), r = pmax(3, p.r * g.k * c0[3]), gr = ctx.createRadialGradient(c0[0], c0[1], 0, c0[0], c0[1], r);
+            gr.addColorStop(0, 'rgba(' + p.c[0] + ',' + p.c[1] + ',' + p.c[2] + ',' + p.a + ')'); gr.addColorStop(0.5, 'rgba(' + p.c[0] + ',' + p.c[1] + ',' + p.c[2] + ',' + (p.a * 0.35) + ')'); gr.addColorStop(1, 'rgba(' + p.c[0] + ',' + p.c[1] + ',' + p.c[2] + ',0)');
+            ctx.fillStyle = gr; ctx.fillRect(c0[0] - r, c0[1] - r, r * 2, r * 2);
+        };
+        const drawTex = p => {
+            const q = p.q, u = [q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]], v = [q[3][0] - q[0][0], q[3][1] - q[0][1], q[3][2] - q[0][2]];
+            let nx = -(u[1] * v[2] - u[2] * v[1]), ny = -(u[2] * v[0] - u[0] * v[2]); const nz = -(u[0] * v[1] - u[1] * v[0]), l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l;     // u = rechts, v = unten: u×v zeigt vom Betrachter weg
+            const w = wn(nx, ny), dot = w[0] * Vx + w[1] * Vy + (nz / l) * Vz;
+            if (dot <= 0.01) return;                                                       // Rückseite: unsichtbar
+            const at0 = (uu, vv) => [q[0][0] + u[0] * uu + v[0] * vv, q[0][1] + u[1] * uu + v[1] * vv, q[0][2] + u[2] * uu + v[2] * vv];
+            const quadPts = [P.apply(null, q[0]), P.apply(null, q[1]), P.apply(null, q[2]), P.apply(null, q[3])];
+            const tex = p.tex && p.tex.ready ? p.tex : null;
+            if (!tex) { tracePoly(ctx, quadPts); ctx.fillStyle = 'rgba(230,226,216,0.9)'; ctx.fill(); return; }
+            const sz = pmax(Math.hypot(quadPts[1][0] - quadPts[0][0], quadPts[1][1] - quadPts[0][1]), Math.hypot(quadPts[3][0] - quadPts[0][0], quadPts[3][1] - quadPts[0][1]));
+            const n = moving ? 2 : (sz < 40 ? 1 : (sz < 120 ? 3 : (sz < 260 ? 5 : 7))), fr = p.fit || { sx: 0, sy: 0, sw: tex.w, sh: tex.h, qu: [0, 1], qv: [0, 1] };
+            const qu = fr.qu, qv = fr.qv, at = (uu, vv) => { const pt = at0(qu[0] + (qu[1] - qu[0]) * uu, qv[0] + (qv[1] - qv[0]) * vv); return P(pt[0], pt[1], pt[2]); };
+            ctx.save(); ctx.imageSmoothingEnabled = true; tracePoly(ctx, [at(0, 0), at(1, 0), at(1, 1), at(0, 1)]); ctx.clip();
+            drawTexMesh(ctx, tex, at, { sx: fr.sx, sy: fr.sy, sw: fr.sw, sh: fr.sh }, n);
+            ctx.restore();
+            const f = faceF(w[0], w[1], 0);                                                  // leichte Abdunklung nach Lichteinfall
+            if (f < 0.98) { tracePoly(ctx, [at(0, 0), at(1, 0), at(1, 1), at(0, 1)]); ctx.fillStyle = 'rgba(0,0,0,' + (0.22 * (0.98 - f)).toFixed(3) + ')'; ctx.fill(); }
+        };
+        const draw = p => { switch (p.k) { case 'box': return drawBox(p); case 'cyl': return drawCyl(p); case 'prism': return drawPrism(p); case 'poly': return drawPoly(p); case 'line': return drawLine(p); case 'glow': return lit ? drawGlow(p) : null; case 'tex': return drawTex(p); default: return null; } };
+        order.forEach(i => { draw(parts[i]); (kids[i] || []).forEach(j => draw(parts[j])); });
+    }
+    // Sichtbare Randlinie des Auswahlrahmens (Quader um das Objekt)
+    function drawSelBox(ctx, cam, g, W, D, H) {
+        const P = (x, y, z) => proj(cam, g.cx + (x * g.cr - y * g.sr) * g.k, g.cy + (x * g.sr + y * g.cr) * g.k, g.z0 + z * g.k);
+        const c = [[-W / 2, -D / 2], [W / 2, -D / 2], [W / 2, D / 2], [-W / 2, D / 2]], lo = c.map(q => P(q[0], q[1], 0)), hi = c.map(q => P(q[0], q[1], H));
+        ctx.strokeStyle = 'rgba(102,170,255,0.95)'; ctx.lineWidth = 1.8; ctx.lineJoin = 'round';
+        tracePoly(ctx, lo); ctx.stroke(); tracePoly(ctx, hi); ctx.stroke();
+        ctx.beginPath(); for (let i = 0; i < 4; i++) { ctx.moveTo(lo[i][0], lo[i][1]); ctx.lineTo(hi[i][0], hi[i][1]); } ctx.stroke();
+    }
+
+    // ---- Modelle je Objekt (zwischengespeichert), Detailstufen und Flächenbudget ----------------
+    const CUR = { moving: false };
+    function imgKeyOf(el) {                                                                     // Bild-Kennung: nicht aufzählbar, damit sie nie im Projekt landet
+        if (!el || !el.img) return '';
+        if (el.__t3dSrc !== el.img) { Object.defineProperty(el, '__t3dSrc', { value: el.img, writable: true, configurable: true, enumerable: false }); Object.defineProperty(el, '__t3dKey', { value: hashStr(el.img), writable: true, configurable: true, enumerable: false }); }
+        return el.__t3dKey;
+    }
+    function modelKey(o, lod) {
+        const e = o.el || {};
+        return [o.type, Math.round(o.wCm * 10), Math.round(o.dCm * 10), Math.round(o.hCm * 10), lod, o.color || '', o.lit ? 1 : 0, o.lamp ? 1 : 0, e.corner || '', e.legA || '', e.legB || '', imgKeyOf(e), e.imgFit || '', e.id || o.id || ''].join('|');
+    }
+    function modelParts(o, lod) {
+        const key = modelKey(o, lod);
+        if (MD.cache.has(key)) return MD.cache.get(key);
+        const fn = MODELS[o.type]; let p = null;
+        if (fn) {
+            try { p = fn({ W: o.wCm, D: o.dCm, H: o.hCm, col: rgbOf(o.color, o.lamp ? [255, 215, 106] : [150, 160, 175]), lit: !!o.lit, lamp: !!o.lamp, lod: lod, el: o.el || {}, id: (o.el && o.el.id) || o.id || o.type, type: o.type }); }
+            catch (e) { console.warn('[3D] Modell ' + o.type, e); p = null; }
+        }
+        if (MD.cache.size >= MD.cacheMax) MD.cache.delete(MD.cache.keys().next().value);
+        MD.cache.set(key, p);
+        return p;
+    }
+    // Detailstufe je Objekt nach Bildschirmgröße; während der Kippung/Drehung höchstens „einfach“; Gesamtbudget an Flächen (Tablet)
+    function assignLod(rooms, cam, host) {
+        const hst = HOST[host] || {}; CUR.moving = !!(hst.raf || hst.rotTween || hst.tween);
+        const list = [];
+        rooms.forEach(R => R.objects.forEach(o => {
+            if (!MODELS[o.type] || o.awn || CFG.detail === 0) { o._lod = 0; return; }
+            const tc = proj(cam, o.cx, o.cy, o.z + o.h / 2), sz = Math.max(o.wpx, o.hpx) * tc[3];
+            o._sz = sz; o._lod = sz >= CFG.lodHigh ? 2 : (sz >= CFG.lodMid ? 1 : 0);
+            if ((CFG.detail === 1 || CUR.moving) && o._lod > 1) o._lod = 1;
+            if (o._lod) list.push(o);
+        }));
+        let budget = CFG.faceBudget;
+        list.sort((a, b) => b._sz - a._sz).forEach(o => {
+            let lod = o._lod, cost = 0;
+            while (lod > 0) { const p = modelParts(o, lod); cost = p ? p.length * (lod >= 2 ? 3.2 : 2.6) : 0; if (cost <= budget || lod === 1) break; lod--; }
+            if (lod > 0) budget -= cost;
+            o._lod = lod;
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Modelle (Maße in cm; x = Breite, y = Tiefe mit +y = Vorderseite, z = Höhe). Jede Funktion bekommt c = { W, D, H, col, lit, lod, el, id, seed }
+    //   lod 2 = voll, lod 1 = einfach. Bauweise: Teile überschneiden sich nicht (Volumen berühren sich nur), dann ist die Zeichenreihenfolge immer richtig.
+    // ------------------------------------------------------------------
+    const M = (type, fn) => { MODELS[type] = fn; };
+    const METAL = [172, 176, 186], DARK = [46, 44, 48], BRASS = [198, 160, 90], CREAM = [238, 232, 216], PAPER = [244, 240, 232];
+    const pickN = (v, d) => { const n = num(v); return n !== null ? n : d; };
+    // Fläche mit gewünschter Normale (+y = Vorderseite, +z = oben): Reihenfolge der Punkte wird bei Bedarf umgedreht
+    function orient(pts, axis, sign) {
+        const a = pts[0], b = pts[1], c = pts[2], u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]][axis];
+        return (n * sign >= 0) ? pts : pts.slice().reverse();
+    }
+    const PF = (pts, col, o) => PP(orient(pts, 1, 1), col, o);          // Fläche, die nach vorn (+y) zeigt
+    const PU = (pts, col, o) => PP(orient(pts, 2, 1), col, o);          // Fläche, die nach oben (+z) zeigt
+    // Vorderseite (Normale +y): Viereck links unten (aus Sicht des Betrachters = +x) → rechts unten → rechts oben → links oben
+    const frontQuad = (x0, x1, z0, z1, y) => [[x1, y, z0], [x0, y, z0], [x0, y, z1], [x1, y, z1]];
+    // Fläche ohne Dicke auf der Vorderseite eines Teils (Fugen, Griffe, Scheiben)
+    const decalFront = (x0, x1, z0, z1, y, col, o) => PP(frontQuad(x0, x1, z0, z1, y), col, o);
+    // Viereck mit Normale nach außen (aus Punkten a,b,c,d und einem Innenpunkt)
+    function outQuad(a, b, c, d, inner, col, o) {
+        const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        const m = [(a[0] + b[0] + c[0] + d[0]) / 4 - inner[0], (a[1] + b[1] + c[1] + d[1]) / 4 - inner[1], (a[2] + b[2] + c[2] + d[2]) / 4 - inner[2]];
+        return PP((n[0] * m[0] + n[1] * m[1] + n[2] * m[2]) >= 0 ? [a, b, c, d] : [d, c, b, a], col, o);
+    }
+    // Scheibe/Ring in der Ebene xz (senkrecht) mit Tiefe: Mantel als Vierecke (nach außen sichtbar), Vorderseite zeigt nach +y
+    function xzDisc(P, cx, cz, rx, rz, y0, y1, n, col, front) {
+        const ring = i => { const a = i / n * Math.PI * 2; return [cx + Math.cos(a) * rx, cz - Math.sin(a) * rz]; };
+        for (let i = 0; i < n; i++) { const a = ring(i), b = ring((i + 1) % n); P.add(outQuad([a[0], y0, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]], [cx, (y0 + y1) / 2, cz], col)); }
+        if (front) P.add(PP(ringPts(cx, y1, cz, rx, rz, 'xz', n), front));
+    }
+    // Rechteck mit runden Ecken als Vieleck (für Wannen, Teppiche …)
+    function rrect(W, D, r, n) {
+        r = pmin(r, W / 2, D / 2); const out = [], cs = [[W / 2 - r, -D / 2 + r, -90], [W / 2 - r, D / 2 - r, 0], [-W / 2 + r, D / 2 - r, 90], [-W / 2 + r, -D / 2 + r, 180]];
+        cs.forEach(q => { for (let i = 0; i <= n; i++) { const a = (q[2] + i / n * 90) * DEG; out.push([q[0] + Math.cos(a) * r, q[1] + Math.sin(a) * r]); } });
+        return out;
+    }
+
+    // ---- Sofa, Sessel, Bank --------------------------------------------
+    function sofaLike(c, o) {
+        const W = c.W, D = c.D, H = c.H, P = collector(), base = c.col, frame = shade(base, 0.86), cush = shade(base, 1.1), cushB = shade(base, 1.03), leg = [58, 52, 48];
+        const aw = o.arms ? clamp(W * 0.085, 8, 17) : 0, bt = clamp(D * 0.26, 12, 22), legH = c.lod >= 2 ? 7 : 4, seatZ = clamp(H * 0.48, 30, 46), cz = 12;
+        const armTop = o.lowBack ? seatZ + 10 : clamp(H * 0.74, seatZ + 12, 66), hBack = o.lowBack ? seatZ + 26 : H;
+        if (c.lod >= 2) [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(q => { const x = q[0] * (W / 2 - 4.5), y = q[1] * (D / 2 - 4.5); P.add(PB(x - 2.4, x + 2.4, y - 2.4, y + 2.4, 0, legH, leg)); });
+        P.add(PB(-W / 2 + aw, W / 2 - aw, -D / 2 + bt, D / 2, legH, seatZ, frame));                                  // Unterbau (Sitzrahmen)
+        P.add(PB(-W / 2 + aw, W / 2 - aw, -D / 2, -D / 2 + bt, legH, hBack, shade(frame, 1.04)));                    // Lehne
+        if (aw) { P.add(PB(-W / 2, -W / 2 + aw, -D / 2, D / 2, legH, armTop, shade(frame, 1.06))); P.add(PB(W / 2 - aw, W / 2, -D / 2, D / 2, legH, armTop, shade(frame, 1.06))); }
+        const iw = W - 2 * aw, n = c.lod >= 2 ? (o.single ? 1 : pmax(1, Math.round(iw / 62))) : 1;
+        for (let i = 0; i < n; i++) {
+            const x0 = -W / 2 + aw + i * iw / n + 0.5, x1 = -W / 2 + aw + (i + 1) * iw / n - 0.5;
+            P.add(PB(x0, x1, -D / 2 + bt, D / 2 - 0.5, seatZ, seatZ + cz, cush));                                       // Sitzkissen
+            if (c.lod >= 2) P.add(PB(x0, x1, -D / 2 + bt, -D / 2 + bt + 11, seatZ + cz, hBack - 5, cushB));            // Rückenkissen
+        }
+        return P;
+    }
+    M('sofa', c => sofaLike(c, { arms: true }));
+    M('sessel', c => sofaLike(c, { arms: true, single: true }));
+    M('bank', c => sofaLike(c, { arms: false, lowBack: true }));
+
+    // ---- Ecksofa (L-Form). Maße: Seite A = Breite, Seite B = Länge (Tiefe), Sitztiefe je Seite (legA, legB), Ecke rechts/links ----
+    function lDims(W, D, el) {
+        const tA = clamp(pickN(el && el.legA, 95), 55, pmax(56, D - 35)), tB = clamp(pickN(el && el.legB, 95), 55, pmax(56, W - 35));
+        return { tA: tA, tB: tB, s: (el && el.corner === 'left') ? -1 : 1 };
+    }
+    // Grundriss des Ecksofas (cm, um die Mitte); s = -1 spiegelt
+    function lOutline(W, D, tA, tB, s) {
+        const p = [[-W / 2, -D / 2], [W / 2, -D / 2], [W / 2, D / 2], [W / 2 - tB, D / 2], [W / 2 - tB, -D / 2 + tA], [-W / 2, -D / 2 + tA]];
+        return s < 0 ? p.map(q => [-q[0], q[1]]).reverse() : p;
+    }
+    M('ecksofa', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), el = c.el || {}, L = lDims(W, D, el), s = L.s, tA = L.tA, tB = L.tB;
+        const base = c.col, frame = shade(base, 0.86), cush = shade(base, 1.1), cushB = shade(base, 1.03), leg = [58, 52, 48];
+        const aw = 14, bt = 20, legH = c.lod >= 2 ? 7 : 4, seatZ = 44, cz = 12, armTop = 64;
+        const X = (a, b) => s > 0 ? [a, b] : [-b, -a];
+        const bx = (a, b, y0, y1, z0, z1, col) => { const r = X(a, b); return PB(r[0], r[1], y0, y1, z0, z1, col); };
+        const X0 = -W / 2, X1 = W / 2, Y0 = -D / 2, Y1 = D / 2;
+        if (c.lod >= 2) [[X0 + 5, Y0 + 5], [X1 - 5, Y0 + 5], [X1 - 5, Y1 - 5], [X1 - tB + 5, Y1 - 5], [X1 - tB + 5, Y0 + tA - 5], [X0 + 5, Y0 + tA - 5]].forEach(q => { const r = X(q[0] - 2.4, q[0] + 2.4); P.add(PB(r[0], r[1], q[1] - 2.4, q[1] + 2.4, 0, legH, leg)); });
+        const inner = [[X0 + aw, Y0 + bt], [X1 - bt, Y0 + bt], [X1 - bt, Y1 - aw], [X1 - tB, Y1 - aw], [X1 - tB, Y0 + tA], [X0 + aw, Y0 + tA]].map(q => s > 0 ? q : [-q[0], q[1]]);
+        P.add(PR(inner, legH, seatZ, frame));                                                                           // Sitzrahmen (L)
+        P.add(bx(X0 + aw, X1, Y0, Y0 + bt, legH, H, shade(frame, 1.04)));                                              // Lehne A (lange Seite)
+        P.add(bx(X1 - bt, X1, Y0 + bt, Y1, legH, H, shade(frame, 1.04)));                                              // Lehne B (kurze Seite)
+        P.add(bx(X0, X0 + aw, Y0, Y0 + tA, legH, armTop, shade(frame, 1.06)));                                         // Armlehne Ende A
+        P.add(bx(X1 - tB, X1 - bt, Y1 - aw, Y1, legH, armTop, shade(frame, 1.06)));                                    // Armlehne Ende B
+        const cellsA = pmax(1, c.lod >= 2 ? Math.round((X1 - tB - (X0 + aw)) / 62) : 1), cellsB = pmax(1, c.lod >= 2 ? Math.round((Y1 - aw - (Y0 + tA)) / 62) : 1);
+        for (let i = 0; i < cellsA; i++) { const a = X0 + aw + i * (X1 - tB - X0 - aw) / cellsA + 0.5, b = X0 + aw + (i + 1) * (X1 - tB - X0 - aw) / cellsA - 0.5; P.add(bx(a, b, Y0 + bt, Y0 + tA, seatZ, seatZ + cz, cush)); }
+        P.add(bx(X1 - tB + 0.5, X1 - bt - 0.5, Y0 + bt, Y0 + tA, seatZ, seatZ + cz, cush));                           // Ecksitz
+        for (let j = 0; j < cellsB; j++) { const a = Y0 + tA + j * (Y1 - aw - Y0 - tA) / cellsB + 0.5, b = Y0 + tA + (j + 1) * (Y1 - aw - Y0 - tA) / cellsB - 0.5; P.add(bx(X1 - tB + 0.5, X1 - bt - 0.5, a, b, seatZ, seatZ + cz, cush)); }
+        if (c.lod >= 2) {                                                                                               // Rückenkissen entlang beider Lehnen
+            const lenA = (X1 - bt - 11) - (X0 + aw), nA = pmax(1, Math.round(lenA / 62));
+            for (let i = 0; i < nA; i++) P.add(bx(X0 + aw + i * lenA / nA + 0.5, X0 + aw + (i + 1) * lenA / nA - 0.5, Y0 + bt, Y0 + bt + 11, seatZ + cz, H - 5, cushB));
+            const lenB = (Y1 - aw) - (Y0 + bt), nB = pmax(1, Math.round(lenB / 62));
+            for (let j = 0; j < nB; j++) P.add(bx(X1 - bt - 11, X1 - bt, Y0 + bt + j * lenB / nB + 0.5, Y0 + bt + (j + 1) * lenB / nB - 0.5, seatZ + cz, H - 5, cushB));
+        }
+        return P;
+    });
+
+    // ---- Stühle ------------------------------------------------------------
+    M('stuhl', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), leg = shade(c.col, 0.78), seat = shade(c.col, 1.05);
+        const sz = clamp(H * 0.5, 38, 48), tt = 3.5, lg = clamp(W * 0.09, 2.4, 3.6), fx = W / 2 - lg / 2 - 0.8, fy = D / 2 - lg / 2 - 0.8;
+        [-1, 1].forEach(q => { P.add(PB(q * fx - lg / 2, q * fx + lg / 2, fy - lg / 2, fy + lg / 2, 0, sz - tt, leg)); P.add(PB(q * fx - lg / 2, q * fx + lg / 2, -fy - lg / 2, -fy + lg / 2, 0, sz - tt, leg)); });
+        P.add(PB(-W / 2, W / 2, -D / 2, D / 2, sz - tt, sz, seat));                                                      // Sitz
+        [-1, 1].forEach(q => P.add(PB(q * fx - lg / 2, q * fx + lg / 2, -fy - lg / 2, -fy + lg / 2, sz, H, leg)));       // Pfosten der Lehne
+        const bx0 = -fx + lg / 2, bx1 = fx - lg / 2, bz = sz + (H - sz) * 0.32;
+        P.add(PB(bx0, bx1, -fy - 0.9, -fy + 0.9, H - 7, H - 0.5, leg));                                                   // obere Leiste
+        if (c.lod >= 2) { P.add(PB(bx0, bx1, -fy - 0.7, -fy + 0.7, bz, bz + 5, leg)); const n = 3, w = (bx1 - bx0) / n; for (let i = 0; i < n; i++) P.add(PB(bx0 + (i + 0.5) * w - 1.1, bx0 + (i + 0.5) * w + 1.1, -fy - 0.7, -fy + 0.7, bz + 5, H - 7, shade(leg, 1.05))); }
+        else P.add(PB(bx0, bx1, -fy - 0.7, -fy + 0.7, bz, H - 7, shade(leg, 1.05)));
+        return P;
+    });
+    M('buerostuhl', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), blk = [52, 52, 58], seat = shade(c.col, 1.0), r = pmin(W, D) / 2;
+        const sz = clamp(H * 0.48, 40, 50);
+        for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2 + 0.3, x = Math.cos(a) * r * 0.9, y = Math.sin(a) * r * 0.9; P.add(PL([[0, 0, 6], [x, y, 6]], 3.2, blk)); if (c.lod >= 2) P.add(PC(x, y, 2.2, 2.2, 0, 5, [30, 30, 34], { seg: 8 })); }
+        P.add(PC(0, 0, 2.8, 2.8, 8, sz - 4, METAL, { seg: 10 }));
+        P.add(PC(0, 0, r * 0.88, r * 0.88, sz - 4, sz, seat, { seg: c.lod >= 2 ? 20 : 12, rt: 1.0 }));
+        const back = PB(-r * 0.7, r * 0.7, -r * 0.88, -r * 0.88 + 6, sz + 6, H, shade(c.col, 0.92)); P.add(back);
+        if (c.lod >= 2) { [-1, 1].forEach(q => P.add(PB(q * r * 0.82 - 1.6, q * r * 0.82 + 1.6, -r * 0.2, r * 0.4, sz + 18, sz + 21, blk))); }
+        return P;
+    });
+    M('barhocker', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), r = pmin(W, D) / 2, wood = shade(c.col, 0.82);
+        for (let i = 0; i < 4; i++) { const a = i / 4 * Math.PI * 2 + Math.PI / 4, x = Math.cos(a) * r * 0.62, y = Math.sin(a) * r * 0.62; P.add(PC(x, y, 1.2, 1.2, 0, H - 5, wood, { seg: 8 })); }
+        if (c.lod >= 2) P.add(PL(ringPts(0, 0, H * 0.3, r * 0.62, r * 0.62, 'xy', 18), 1.3, wood, { close: true }));
+        P.add(PC(0, 0, r, r, H - 5, H, shade(c.col, 1.05), { seg: c.lod >= 2 ? 22 : 12 }));
+        return P;
+    });
+
+    // ---- Tische (vier Beine) -----------------------------------------
+    function tableRect(c, o) {
+        const W = c.W, D = c.D, H = c.H, P = collector(), top = shade(c.col, 1.05), legC = shade(c.col, 0.8), apr = shade(c.col, 0.9);
+        const tt = o.tt || 3.5, lg = o.lg || clamp(pmin(W, D) * 0.09, 3.6, 7), inn = o.inset !== undefined ? o.inset : 2.5, fx = W / 2 - inn - lg / 2, fy = D / 2 - inn - lg / 2;
+        [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(q => P.add(PB(q[0] * fx - lg / 2, q[0] * fx + lg / 2, q[1] * fy - lg / 2, q[1] * fy + lg / 2, 0, H - tt, legC)));
+        if (c.lod >= 2 && !o.noApron) {
+            const ah = o.apron || 7;
+            P.add(PB(-fx + lg / 2, fx - lg / 2, -fy - 0.9, -fy + 0.9, H - tt - ah, H - tt, apr)); P.add(PB(-fx + lg / 2, fx - lg / 2, fy - 0.9, fy + 0.9, H - tt - ah, H - tt, apr));
+            P.add(PB(-fx - 0.9, -fx + 0.9, -fy + lg / 2, fy - lg / 2, H - tt - ah, H - tt, apr)); P.add(PB(fx - 0.9, fx + 0.9, -fy + lg / 2, fy - lg / 2, H - tt - ah, H - tt, apr));
+            if (o.shelf) P.add(PB(-fx + lg / 2, fx - lg / 2, -fy + lg / 2, fy - lg / 2, H * 0.28, H * 0.28 + 2.2, top));
+        }
+        P.add(PB(-W / 2, W / 2, -D / 2, D / 2, H - tt, H, top));
+        return P;
+    }
+    M('tisch', c => tableRect(c, {}));
+    M('esstisch', c => tableRect(c, { tt: 4, lg: clamp(pmin(c.W, c.D) * 0.1, 5, 8), inset: 4 }));
+    M('couchtisch', c => tableRect(c, { tt: 3, lg: 3.6, shelf: true, apron: 5 }));
+    M('rundtisch', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), top = shade(c.col, 1.05), legC = shade(c.col, 0.8), rx = W / 2, ry = D / 2, tt = 3.5;
+        for (let i = 0; i < 4; i++) { const a = i / 4 * Math.PI * 2 + Math.PI / 4, x = Math.cos(a) * rx * 0.62, y = Math.sin(a) * ry * 0.62; P.add(PB(x - 2.4, x + 2.4, y - 2.4, y + 2.4, 0, H - tt, legC)); }
+        P.add(PC(0, 0, rx, ry, H - tt, H, top, { seg: c.lod >= 2 ? 26 : 14 }));
+        return P;
+    });
+    M('schreibtisch', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), top = shade(c.col, 1.05), legC = shade(c.col, 0.8), body = shade(c.col, 0.92), tt = 3.5, ped = clamp(W * 0.28, 34, 48);
+        [[-1, -1], [-1, 1]].forEach(q => P.add(PB(-W / 2 + 3 + 0, -W / 2 + 7, q[1] * (D / 2 - 5) - 2, q[1] * (D / 2 - 5) + 2, 0, H - tt, legC)));
+        const pb = P.add(PB(W / 2 - 3 - ped, W / 2 - 3, -D / 2 + 3, D / 2 - 3, 0, H - tt, body));                          // Schubladenblock
+        if (c.lod >= 2) { const y = D / 2 - 3 + 0.05, n = 3, dh = (H - tt - 4) / n; for (let i = 0; i < n; i++) { const z0 = 2 + i * dh; P.add(decalFront(W / 2 - 3 - ped + 1.5, W / 2 - 4.5, z0 + 0.8, z0 + dh - 0.8, y, shade(body, 1.08), { host: pb, stroke: 'rgba(0,0,0,0.35)' })); P.add(decalFront(W / 2 - 3 - ped / 2 - 5, W / 2 - 3 - ped / 2 + 5, z0 + dh * 0.5 - 0.6, z0 + dh * 0.5 + 0.6, y + 0.05, METAL, { host: pb })); } }
+        P.add(PB(-W / 2, W / 2, -D / 2, D / 2, H - tt, H, top));
+        return P;
+    });
+    M('lowboard', c => cabinet(c, { doors: pmax(2, Math.round(c.W / 55)), legs: true, plinth: 11, topT: 2.5 }));
+
+    // ---- Treppe: Stufen steigen zur Rückseite (oben in der Zeichnung) -------------
+    M('treppe', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), n = clamp(Math.round(H / 18), 3, 24), rise = H / n, run = D / n, col = c.col;
+        for (let i = 0; i < n; i++) { const y1 = D / 2 - i * run; P.add(PB(-W / 2, W / 2, y1 - run, y1, 0, (i + 1) * rise, shade(col, i % 2 ? 0.96 : 1.0), { ft: i % 2 ? 0.97 : 1.04 })); }
+        if (c.lod >= 2) {                                                                                                   // Geländer an der linken Seite
+            const xx = -W / 2 + 1.8, hh = 88;
+            for (let i = 1; i < n; i += pmax(1, Math.round(n / 5))) { const y = D / 2 - (i + 0.5) * run; P.add(PB(xx - 1.2, xx + 1.2, y - 1.2, y + 1.2, (i + 1) * rise, (i + 1) * rise + hh, [70, 62, 56], { last: true })); }
+            P.add(PL([[xx, D / 2 - 0.5 * run, rise + hh], [xx, -D / 2 + 0.5 * run, n * rise + hh]], 2.6, [96, 84, 72], { last: true }));
+        }
+        return P;
+    });
+
+    // ---- Schränke (Korpus, Sockel/Füße, Platte, Türen/Schubladen mit Griffen) -----------
+    function cabinet(c, o) {
+        const W = c.W, D = c.D, H = c.H, P = collector(), base = c.col, body = shade(base, 0.95), topC = o.topCol ? o.topCol : shade(base, 1.1), frontC = shade(base, 1.04);
+        const plinth = o.plinth !== undefined ? o.plinth : 5, topT = o.topT || 2.2;
+        if (o.legs) { if (c.lod >= 1) [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(q => { const x = q[0] * (W / 2 - 4), y = q[1] * (D / 2 - 4); P.add(PB(x - 1.8, x + 1.8, y - 1.8, y + 1.8, 0, plinth, [54, 48, 44])); }); }
+        else P.add(PB(-W / 2 + 1, W / 2 - 1, -D / 2 + 1, D / 2 - 3.5, 0, plinth, shade(base, 0.55)));
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, plinth, H - topT, body));
+        P.add(PB(-W / 2 - 0.4, W / 2 + 0.4, -D / 2 - 0.2, D / 2 + 0.9, H - topT, H, topC));
+        if (c.lod >= 2) {
+            const y = D / 2 + 0.05, z0 = plinth + 1.5, z1 = H - topT - 1.5, seam = 'rgba(0,0,0,0.45)';
+            if (o.drawers) { const n = o.drawers, dh = (z1 - z0) / n; for (let i = 0; i < n; i++) { const a = z0 + i * dh; P.add(decalFront(-W / 2 + 1.2, W / 2 - 1.2, a + 0.5, a + dh - 0.5, y, frontC, { host: bd, stroke: seam })); P.add(decalFront(-pmin(7, W * 0.12), pmin(7, W * 0.12), a + dh / 2 - 0.5, a + dh / 2 + 0.5, y + 0.06, METAL, { host: bd })); } }
+            else if (o.doors) {
+                const n = o.doors, dw = (W - 2.4) / n;
+                for (let i = 0; i < n; i++) {
+                    const x0 = -W / 2 + 1.2 + i * dw + 0.25, x1 = x0 + dw - 0.5;
+                    if (o.glass) { P.add(decalFront(x0 + 2, x1 - 2, z0 + 2, z1 - 2, y, [168, 200, 224], { host: bd, raw: true, a: 0.38, stroke: 'rgba(255,255,255,0.5)' })); }
+                    else P.add(decalFront(x0, x1, z0, z1, y, frontC, { host: bd, stroke: seam }));
+                    const hx = i % 2 ? x0 + 3 : x1 - 3, hh = o.tall ? 14 : 8, hz = o.tall ? (z0 + z1) / 2 : z1 - hh - 2;
+                    P.add(decalFront(hx - 0.5, hx + 0.5, hz - (o.tall ? hh / 2 : 0), hz + (o.tall ? hh / 2 : hh), y + 0.06, METAL, { host: bd }));
+                }
+            }
+        }
+        if (o.after) o.after(P, bd, c);
+        return P;
+    }
+    M('schrank', c => cabinet(c, { doors: pmax(2, Math.round(c.W / 48)), tall: true }));
+    M('kleiderschrank', c => cabinet(c, { doors: pmax(2, Math.round(c.W / 50)), tall: true, plinth: 4, topT: 4 }));
+    M('aktenschrank', c => cabinet(c, { drawers: 4, plinth: 3, topT: 1.2, topCol: shade(c.col, 1.02) }));
+    M('schuhschrank', c => cabinet(c, { doors: 2, tall: true, plinth: 6 }));
+    M('kommode', c => cabinet(c, { drawers: 3, legs: true, plinth: 9 }));
+    M('sideboard', c => cabinet(c, { doors: pmax(2, Math.round(c.W / 50)), legs: true, plinth: 9 }));
+    M('nachttisch', c => cabinet(c, { drawers: 1, legs: true, plinth: 8, topT: 2 }));
+    M('vitrine', c => cabinet(c, { doors: pmax(1, Math.round(c.W / 45)), glass: true, tall: true, plinth: 6 }));
+    M('kuechenmodul', c => cabinet(c, { doors: pmax(1, Math.round(c.W / 45)), plinth: 9, topT: 3.5, topCol: [86, 88, 94], tall: false }));
+    M('kuecheninsel', c => cabinet(c, { doors: pmax(2, Math.round(c.W / 50)), plinth: 9, topT: 4, topCol: [86, 88, 94] }));
+    M('spuele', c => cabinet(c, { doors: pmax(1, Math.round(c.W / 45)), plinth: 9, topT: 3.5, topCol: [86, 88, 94], after: (P, bd, cc) => {
+        const W = cc.W, D = cc.D, H = cc.H, z = H + 0.06;
+        P.add(PU([[-W * 0.32, -D * 0.3, z], [W * 0.32, -D * 0.3, z], [W * 0.32, D * 0.3, z], [-W * 0.32, D * 0.3, z]], [168, 174, 184], { host: bd, stroke: 'rgba(255,255,255,0.5)' }));
+        if (cc.lod >= 2) { P.add(PU([[-W * 0.28, -D * 0.25, z + 0.04], [W * 0.28, -D * 0.25, z + 0.04], [W * 0.28, D * 0.25, z + 0.04], [-W * 0.28, D * 0.25, z + 0.04]], [120, 126, 138], { host: bd })); P.add(PL([[0, -D * 0.38, H], [0, -D * 0.38, H + 16], [0, -D * 0.2, H + 16]], 1.6, METAL)); }
+    } }));
+    M('regal', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), wood = shade(c.col, 0.92), th = 2.2, n = clamp(Math.round(H / 38), 2, 6);
+        P.add(PB(-W / 2, -W / 2 + th, -D / 2, D / 2, 0, H, wood)); P.add(PB(W / 2 - th, W / 2, -D / 2, D / 2, 0, H, wood));
+        P.add(PB(-W / 2 + th, W / 2 - th, -D / 2, -D / 2 + 1.2, 0, H, shade(wood, 0.8)));
+        for (let i = 0; i <= n; i++) { const z = i * (H - th) / n; P.add(PB(-W / 2 + th, W / 2 - th, -D / 2 + 1.2, D / 2, z, z + th, shade(c.col, 1.06))); }
+        if (c.lod >= 2) {
+            const cols = [[176, 74, 62], [70, 104, 150], [204, 170, 80], [86, 130, 96], [140, 88, 130], [210, 200, 186]];
+            for (let i = 1; i < n; i += 2) { const z0 = i * (H - th) / n + th; let x = -W / 2 + th + 2; for (let b = 0; b < 8 && x < W / 2 - th - 8; b++) { const bw = 2 + ((b * 7 + i * 3) % 4), bh = (H - th) / n - th - 6 - ((b + i) % 3) * 3; P.add(PB(x, x + bw, -D / 2 + 3, D / 2 - 4, z0, z0 + pmax(8, bh), cols[(b + i) % cols.length])); x += bw + 0.6; } }
+        }
+        return P;
+    });
+
+    // ---- Betten ----------------------------------------------------------------
+    function bedLike(c, o) {
+        const W = c.W, D = c.D, H = c.H, P = collector(), frameC = shade(c.col, 0.7), matC = [236, 236, 240], blan = shade(c.col, 1.0), pil = [248, 248, 252];
+        const legH = 9, fz = 24, mz = fz + 18;
+        if (c.lod >= 2) [[-1, 1], [1, 1], [-1, -1], [1, -1]].forEach(q => { const x = q[0] * (W / 2 - 4), y = q[1] * (D / 2 - 4); P.add(PB(x - 2.5, x + 2.5, y - 2.5, y + 2.5, 0, legH, [60, 52, 46])); });
+        P.add(PB(-W / 2, W / 2, -D / 2 + 6, D / 2, legH, fz, frameC));
+        P.add(PB(-W / 2, W / 2, -D / 2, -D / 2 + 6, 0, clamp(H * 1.7, 70, 110), shade(frameC, 1.1)));                      // Kopfteil
+        P.add(PB(-W / 2 + 2, W / 2 - 2, -D / 2 + 6, D / 2 - 2, fz, mz, matC));                                           // Matratze
+        const pn = o.pillows || 1, pw = (W - 8) / pn;
+        for (let i = 0; i < pn; i++) P.add(PB(-W / 2 + 4 + i * pw + 1, -W / 2 + 4 + (i + 1) * pw - 1, -D / 2 + 8, -D / 2 + 8 + 30, mz, mz + 9, pil));
+        if (c.lod >= 2 || true) P.add(PB(-W / 2 + 1.5, W / 2 - 1.5, -D / 2 + 42, D / 2 - 1, mz, mz + 3, blan));         // Decke
+        return P;
+    }
+    M('bett', c => bedLike(c, { pillows: c.W > 120 ? 2 : 1 }));
+    M('einzelbett', c => bedLike(c, { pillows: 1 }));
+    M('kinderbett', c => bedLike(c, { pillows: 1 }));
+    M('teppich', c => {
+        const W = c.W, D = c.D, P = collector(), b = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, 1.6, shade(c.col, 0.92)));
+        if (c.lod >= 2) { const m = pmin(W, D) * 0.08, z = 1.65; P.add(PU([[-W / 2 + m, D / 2 - m, z], [W / 2 - m, D / 2 - m, z], [W / 2 - m, -D / 2 + m, z], [-W / 2 + m, -D / 2 + m, z]], shade(c.col, 1.12), { host: b })); }
+        return P;
+    });
+    // ---- Bad ------------------------------------------------------------
+    M('badewanne', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = [244, 246, 250], out = rrect(W, D, pmin(14, D * 0.3), 4), inn = rrect(W - 8, D - 8, pmin(10, D * 0.25), 4);
+        const body = P.add(PR(out, 0, H, col));
+        P.add(PU(inn.map(q => [q[0], q[1], H + 0.05]), [138, 190, 214], { host: body }));
+        if (c.lod >= 2) { P.add(PC(0, -D / 2 + 3, 1.8, 1.8, H, H + 6, METAL, { seg: 8, host: body })); }
+        return P;
+    });
+    M('toilette', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = [244, 246, 250];
+        P.add(PB(-W / 2 + 2, W / 2 - 2, -D / 2, -D / 2 + 16, 0, H + 18, col));                                           // Spülkasten
+        P.add(PC(0, D / 2 - D * 0.36, W * 0.46, D * 0.36, 0, H, col, { seg: c.lod >= 2 ? 20 : 12 }));
+        return P;
+    });
+    M('waschbecken', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = [244, 246, 250], body = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, H, col));
+        P.add(PU(rrect(W - 10, D - 10, 8, 4).map(q => [q[0], q[1], H + 0.05]), [196, 206, 218], { host: body }));
+        return P;
+    });
+    M('dusche', c => {
+        const W = c.W, D = c.D, P = collector(), tray = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, 6, [236, 238, 242]));
+        if (c.lod >= 2) { const hh = 190, f = [168, 200, 224]; P.add(PP([[-W / 2, D / 2, 0], [-W / 2, D / 2, hh], [W / 2, D / 2, hh], [W / 2, D / 2, 0]].reverse(), f, { raw: true, a: 0.18, two: true, stroke: 'rgba(255,255,255,0.4)', last: true })); P.add(PL([[W / 2 - 6, -D / 2 + 4, 120], [W / 2 - 6, -D / 2 + 4, 190], [W / 2 - 22, -D / 2 + 4, 190]], 1.6, METAL)); }
+        return P;
+    });
+
+    // ---- Lautsprecher: Gehäuse mit runden Tieftöner/Hochtöner auf der Vorderseite --------
+    function driver(P, host, cx, cz, r, y, c1, c2) {
+        P.add(PP(ringPts(cx, y, cz, r, r, 'xz', 18), c1, { host: host }));
+        P.add(PP(ringPts(cx, y + 0.06, cz, r * 0.78, r * 0.78, 'xz', 18), c2, { host: host }));
+        P.add(PP(ringPts(cx, y + 0.12, cz, r * 0.3, r * 0.3, 'xz', 12), shade(c1, 0.8), { host: host }));
+    }
+    M('lautsprecher', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), cab = shade(c.col, 0.6), y = D / 2 + 0.05, foot = c.lod >= 2 ? 3 : 0;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, foot, H, cab));
+        if (foot) [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(q => { const x = q[0] * (W / 2 - 3), yy = q[1] * (D / 2 - 3); P.add(PB(x - 1.6, x + 1.6, yy - 1.6, yy + 1.6, 0, foot, DARK)); });
+        const rw = pmin(W * 0.36, H * 0.22), rt = pmin(W * 0.15, H * 0.08);
+        driver(P, bd, 0, foot + (H - foot) * 0.36, rw, y, [34, 34, 38], [82, 84, 92]);
+        driver(P, bd, 0, foot + (H - foot) * 0.8, rt, y, [34, 34, 38], [150, 156, 168]);
+        if (c.lod >= 2) P.add(PP(ringPts(W * 0.34, y, foot + (H - foot) * 0.95, 0.9, 0.9, 'xz', 8), c.lit ? [90, 235, 150] : [70, 74, 80], { host: bd }));      // Betriebsanzeige
+        return P;
+    });
+    M('smartspeaker', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), r = pmin(W, D) / 2, fab = shade(c.col, 0.7);
+        const bd = P.add(PC(0, 0, r, r, 0, H * 0.9, fab, { seg: c.lod >= 2 ? 24 : 14, rt: 0.96 }));
+        P.add(PC(0, 0, r * 0.96, r * 0.96, H * 0.9, H, shade(c.col, 1.12), { seg: c.lod >= 2 ? 24 : 14, rt: 0.9 }));
+        P.add(PP(ringPts(0, 0, H + 0.05, r * 0.8, r * 0.8, 'xy', 24), c.lit ? [70, 210, 235] : [60, 64, 72], { host: bd }));
+        if (c.lod >= 2) P.add(PP(ringPts(0, 0, H + 0.1, r * 0.55, r * 0.55, 'xy', 20), shade(c.col, 1.0), { host: bd }));
+        return P;
+    });
+
+    // ---- Lampen ----------------------------------------------------------
+    const flameCol = lit => lit ? [255, 226, 122] : [236, 230, 214];
+    M('lampe_kronleuchter', c => {
+        const R = pmin(c.W, c.D) / 2 * 0.92, H = c.H, P = collector(), lit = c.lit, dk = [128, 100, 58], n = R >= 40 ? 8 : 6;
+        P.add(PC(0, 0, 5.5, 5.5, H - 3, H, dk, { seg: 14 }));
+        P.add(PC(0, 0, 0.9, 0.9, H * 0.58, H - 3, BRASS, { seg: 8 }));
+        P.add(PC(0, 0, 2.6, 2.6, H * 0.43, H * 0.58, BRASS, { seg: 12 }));
+        P.add(PC(0, 0, 6, 6, H * 0.40, H * 0.43, BRASS, { seg: 16 }));
+        P.add(PC(0, 0, 1.2, 1.2, H * 0.16, H * 0.40, BRASS, { seg: 10, rt: 3.6 }));
+        for (let i = 0; i < n; i++) {
+            const a = i / n * Math.PI * 2 + 0.2, ca = Math.cos(a), sa = Math.sin(a), pt = (r, z) => [ca * r, sa * r, z];
+            P.add(PL([pt(6, H * 0.40), pt(R * 0.5, H * 0.26), pt(R * 0.9, H * 0.28), pt(R, H * 0.38)], 1.5, BRASS));
+            P.add(PC(ca * R, sa * R, 1.8, 1.8, H * 0.38, H * 0.42, BRASS, { seg: 10, rt: 1.5 }));
+            P.add(PC(ca * R, sa * R, 1.1, 1.1, H * 0.42, H * 0.57, CREAM, { seg: 8 }));
+            P.add(PC(ca * R, sa * R, 0.9, 0.9, H * 0.57, H * 0.63, flameCol(lit), { seg: 8, rt: 0.2 }));
+            if (lit) P.add(PG(ca * R, sa * R, H * 0.6, 12, [255, 214, 100], 0.55));
+        }
+        if (c.lod >= 2) {
+            P.add(PL(ringPts(0, 0, H * 0.20, R * 0.6, R * 0.6, 'xy', 22), 1.0, BRASS, { close: true }));
+            for (let i = 0; i < 14; i++) { const a = i / 14 * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a), r0 = R * 0.6; P.add(PP([[ca * r0, sa * r0, H * 0.2], [ca * (r0 + 1.4), sa * (r0 + 1.4), H * 0.2 - 4], [ca * r0, sa * r0, H * 0.2 - 9], [ca * (r0 - 1.4), sa * (r0 - 1.4), H * 0.2 - 4]], [226, 238, 255], { two: true, a: 0.85 })); }
+        }
+        return P;
+    });
+    M('lampe_pendel', c => {
+        const R = pmin(c.W, c.D) / 2, H = c.H, P = collector(), lit = c.lit;
+        P.add(PC(0, 0, 1.2, 1.2, H * 0.62, H, DARK, { seg: 8 }));
+        P.add(PC(0, 0, R, R, 0, H * 0.6, lit ? [255, 226, 122] : shade(c.col, 0.9), { seg: c.lod >= 2 ? 22 : 12, rt: 0.2 }));
+        if (lit) P.add(PG(0, 0, 0, R * 1.5, [255, 214, 100], 0.5));
+        return P;
+    });
+    M('lampe_decke', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), lit = c.lit, b = P.add(PC(0, 0, W / 2, D / 2, 0, H, shade(c.col, 0.8), { seg: c.lod >= 2 ? 26 : 14 }));
+        P.add(PP(ringPts(0, 0, H + 0.05, W * 0.4, D * 0.4, 'xy', 24), lit ? [255, 232, 150] : [240, 236, 224], { host: b }));
+        if (lit) P.add(PG(0, 0, H, W * 0.9, [255, 214, 100], 0.4));
+        return P;
+    });
+    function shadeLamp(c, o) {
+        const W = c.W, D = c.D, H = c.H, P = collector(), lit = c.lit, r = pmin(W, D) / 2, sh = o.sh || H * 0.3;
+        P.add(PC(0, 0, r * o.base, r * o.base, 0, 2.2, DARK, { seg: 14 }));
+        P.add(PC(0, 0, 0.9, 0.9, 2.2, H - sh, METAL, { seg: 8 }));
+        P.add(PC(0, 0, r, r, H - sh, H, lit ? [255, 226, 122] : shade(c.col, 0.92), { seg: c.lod >= 2 ? 20 : 12, rt: o.rt }));
+        if (lit) P.add(PG(0, 0, H - sh * 0.5, r * 2.2, [255, 214, 100], 0.55));
+        return P;
+    }
+    M('lampe_steh', c => shadeLamp(c, { base: 0.62, rt: 0.68, sh: 30 }));
+    M('lampe_tisch', c => shadeLamp(c, { base: 0.42, rt: 0.72, sh: c.H * 0.5 }));
+    M('lampe_nachttisch', c => shadeLamp(c, { base: 0.42, rt: 0.72, sh: c.H * 0.5 }));
+    M('lampe_schreibtisch', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), lit = c.lit, r = pmin(W, D) / 2;
+        P.add(PC(0, 0, r * 0.5, r * 0.5, 0, 2.4, DARK, { seg: 12 }));
+        P.add(PL([[0, 0, 2.4], [-r * 0.4, 0, H * 0.55], [r * 0.5, 0, H * 0.8]], 1.4, METAL));
+        P.add(PC(r * 0.5, 0, r * 0.42, r * 0.42, H * 0.72, H * 0.86, lit ? [255, 226, 122] : shade(c.col, 0.9), { seg: 14, rt: 1.5 }));
+        if (lit) P.add(PG(r * 0.5, 0, H * 0.75, r * 2.4, [255, 214, 100], 0.5));
+        return P;
+    });
+
+    // ---- Design: Bilderrahmen, Spiegel, Wanduhr, Pflanze, Vase ---------------------
+    function seedOf(el, id) { const s = String((el && el.id) || id || '0'); let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return Math.abs(h); }
+    M('bilderrahmen', c => {
+        const W = c.W, H = c.H, D = pmax(2.5, c.D), P = collector(), el = c.el || {}, bd = clamp(pmin(W, H) * 0.055, 1.6, 4.5), mat = clamp(pmin(W, H) * 0.06, 1.4, 7);
+        const fc = shade(c.col, 1.0), y = D / 2;
+        P.add(PB(-W / 2, W / 2, -D / 2, D / 2, H - bd, H, fc)); P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, bd, fc));
+        P.add(PB(-W / 2, -W / 2 + bd, -D / 2, D / 2, bd, H - bd, shade(fc, 0.94))); P.add(PB(W / 2 - bd, W / 2, -D / 2, D / 2, bd, H - bd, shade(fc, 0.94)));
+        const back = P.add(PB(-W / 2 + bd, W / 2 - bd, -D / 2, D / 2 - 0.9, bd, H - bd, [58, 50, 44]));
+        P.add(decalFront(-W / 2 + bd, W / 2 - bd, bd, H - bd, y - 0.8, PAPER, { host: back }));
+        const ix0 = -W / 2 + bd + mat, ix1 = W / 2 - bd - mat, iz0 = bd + mat, iz1 = H - bd - mat;
+        if (ix1 - ix0 > 1 && iz1 - iz0 > 1) {
+            const key = el.img ? 'u:' + imgKeyOf(el) : 'p:' + (seedOf(el, c.id) % 4);
+            const tex = el.img ? getTex(key, el.img) : getTex(key, () => paintingCanvas(seedOf(el, c.id)));
+            P.add(PT([[ix1, y - 0.6, iz1], [ix0, y - 0.6, iz1], [ix0, y - 0.6, iz0], [ix1, y - 0.6, iz0]], key, { host: back, tex: tex, ar: (ix1 - ix0) / (iz1 - iz0), mode: el.imgFit || 'cover' }));
+            if (c.lod >= 2) P.add(PP([[ix1, y - 0.5, iz1], [ix0 + (ix1 - ix0) * 0.55, y - 0.5, iz1], [ix1, y - 0.5, iz0 + (iz1 - iz0) * 0.45]].reverse(), [255, 255, 255], { host: back, raw: true, a: 0.09 }));      // Glanz
+        }
+        return P;
+    });
+    M('spiegel', c => {
+        const W = c.W, H = c.H, D = pmax(2.5, c.D), P = collector(), bd = clamp(pmin(W, H) * 0.045, 1.4, 4), fc = shade(c.col, 1.0), y = D / 2;
+        P.add(PB(-W / 2, W / 2, -D / 2, D / 2, H - bd, H, fc)); P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, bd, fc));
+        P.add(PB(-W / 2, -W / 2 + bd, -D / 2, D / 2, bd, H - bd, shade(fc, 0.94))); P.add(PB(W / 2 - bd, W / 2, -D / 2, D / 2, bd, H - bd, shade(fc, 0.94)));
+        const back = P.add(PB(-W / 2 + bd, W / 2 - bd, -D / 2, D / 2 - 0.8, bd, H - bd, [70, 74, 82]));
+        const x0 = -W / 2 + bd, x1 = W / 2 - bd, z0 = bd, z1 = H - bd, sy = y - 0.5;
+        P.add(decalFront(x0, x1, z0, z1, sy, [190, 212, 228], { host: back, raw: true, a: 0.96 }));
+        if (c.lod >= 2) {
+            const w = x1 - x0, h = z1 - z0, g = sy + 0.05;
+            P.add(PF([[x1 - w * 0.08, g, z1], [x1 - w * 0.34, g, z1], [x1 - w * 0.9, g, z0], [x1 - w * 0.64, g, z0]], [255, 255, 255], { host: back, raw: true, a: 0.3 }));
+            P.add(PF([[x1 - w * 0.4, g, z1], [x1 - w * 0.5, g, z1], [x1 - w * 1.0, g, z0 + h * 0.06], [x1 - w * 1.0, g, z0]], [255, 255, 255], { host: back, raw: true, a: 0.15 }));
+        }
+        return P;
+    });
+    M('wanduhr', c => {
+        const W = c.W, D = pmax(3, c.D), P = collector(), r = W / 2, y0 = -D / 2, y1 = D / 2, n = c.lod >= 2 ? 28 : 16;
+        xzDisc(P, 0, r, r, r, y0, y1, n, shade(c.col, 0.9), shade(c.col, 1.0));
+        const face = P.add(PP(ringPts(0, y1 + 0.06, r, r * 0.86, r * 0.86, 'xz', n), PAPER)), g = y1 + 0.12;
+        // Betrachter sieht +x links: Richtung "rechts im Bild" ist -x. Winkel th gemessen im Uhrzeigersinn von 12 Uhr.
+        const pt = (th, rad, side) => [-Math.sin(th) * rad - Math.cos(th) * (side || 0), g, r + Math.cos(th) * rad - Math.sin(th) * (side || 0)];
+        if (c.lod >= 2) {
+            for (let i = 0; i < 12; i++) { const th = i / 12 * Math.PI * 2, w = i % 3 ? 0.45 : 0.8, r0 = r * (i % 3 ? 0.72 : 0.66), r1 = r * 0.8; P.add(PF([pt(th, r0, -w), pt(th, r0, w), pt(th, r1, w), pt(th, r1, -w)], DARK, { host: face })); }
+            const hand = (th, len, w) => P.add(PF([pt(th, -r * 0.08, -w), pt(th, -r * 0.08, w), pt(th, len, w * 0.35), pt(th, len, -w * 0.35)], DARK, { host: face }));
+            hand(Math.PI * 2 * (10 + 10 / 60) / 12, r * 0.46, 0.9); hand(Math.PI * 2 * 10 / 60, r * 0.68, 0.6);
+            P.add(PF(ringPts(0, g + 0.02, r, 0.9, 0.9, 'xz', 10), [196, 70, 60], { host: face }));
+        }
+        return P;
+    });
+    // Pflanze (Zimmerpflanze, Gartenpflanze): Topf, Erde, Stängel und Blätter als Vierecke
+    function plantModel(c) {
+        const W = c.W, D = c.D, H = c.H, P = collector(), r = pmin(W, D) / 2, seed = seedOf(c.el, c.id), pot = H * 0.26;
+        P.add(PC(0, 0, r * 0.62, r * 0.62, 0, pot, [186, 100, 66], { seg: c.lod >= 2 ? 18 : 10, rt: 1.25 }));
+        P.add(PC(0, 0, r * 0.74, r * 0.74, pot, pot + 1.6, [160, 86, 56], { seg: c.lod >= 2 ? 18 : 10 }));
+        P.add(PC(0, 0, r * 0.7, r * 0.7, pot + 1.6, pot + 2.2, [70, 52, 40], { seg: 12 }));
+        const stem = [[0, 0, pot + 2], [0, 0, H * 0.58]]; P.add(PL(stem, 1.4, [90, 118, 70]));
+        const nl = c.lod >= 2 ? 13 : 7, greens = [[84, 150, 84], [104, 168, 92], [68, 130, 78], [122, 178, 98]];
+        for (let i = 0; i < nl; i++) {
+            const t = i / nl, a = (seed % 7) + i * 2.399 + t * 0.6, ca = Math.cos(a), sa = Math.sin(a), tier = t, zb = pot + 2 + (H * 0.5) * (0.35 + tier * 0.65), len = r * (1.0 - tier * 0.45) * 1.15 + 4, up = 4 + tier * (H * 0.22), wd = 3 + (1 - tier) * 4;
+            const p = (rr, z, o) => [ca * rr + (-sa) * (o || 0), sa * rr + ca * (o || 0), z];
+            const b = p(1.5, zb), tip = p(len, zb + up), m1 = p(len * 0.5, zb + up * 0.45 + 2, wd), m2 = p(len * 0.5, zb + up * 0.45 + 2, -wd);
+            P.add(PP([b, m1, tip, m2], greens[i % greens.length], { two: true }));
+        }
+        return P;
+    }
+    M('zimmerpflanze', plantModel); M('pflanze', plantModel);
+    M('vase', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), r = pmin(W, D) / 2, col = shade(c.col, 1.0), sg = c.lod >= 2 ? 20 : 12;
+        P.add(PC(0, 0, r * 0.5, r * 0.5, 0, H * 0.3, col, { seg: sg, rt: 1.7 }));
+        P.add(PC(0, 0, r * 0.85, r * 0.85, H * 0.3, H * 0.62, col, { seg: sg, rt: 0.55 }));
+        P.add(PC(0, 0, r * 0.47, r * 0.47, H * 0.62, H * 0.9, shade(col, 0.96), { seg: sg, rt: 1.1 }));
+        P.add(PC(0, 0, r * 0.52, r * 0.52, H * 0.9, H, shade(col, 1.08), { seg: sg }));
+        if (c.lod >= 2) for (let i = 0; i < 3; i++) { const a = i * 2.1, ca = Math.cos(a), sa = Math.sin(a); P.add(PL([[0, 0, H * 0.95], [ca * r * 0.7, sa * r * 0.7, H * 1.25 + i * 4], [ca * r * 1.2, sa * r * 1.2, H * 1.5 + i * 6]], 0.9, [110, 88, 62])); }
+        return P;
+    });
+
 
     // ------------------------------------------------------------------
     // 3D-Szene: Wände, Türen, Fenster, Objekte als Zeichenelemente, hinten -> vorn sortiert (Maler-Verfahren)
@@ -785,6 +1526,11 @@
             }
             addPick(hull(hp), o.cx, o.cy, z0, mid[2], 'obj');
 
+            const lodM = o._lod === undefined ? 2 : o._lod, mparts = (lodM > 0 && !aw && MODELS[o.type]) ? modelParts(o, lodM) : null;
+            if (mparts) {                                                                // 3.4: zusammengesetztes Modell statt eines Quaders
+                const gk = { cx: o.cx, cy: o.cy, cr: Math.cos(o.rr || 0), sr: Math.sin(o.rr || 0), k: u / CM, z0: z0 };
+                push('box', mid[2], ctx => { drawModel(ctx, cam, mparts, gk, o.lit, CUR.moving); if (o.selected) drawSelBox(ctx, cam, gk, o.wCm, o.dCm, o.hCm); }, z0, z1);
+            } else
             push('box', mid[2], ctx => {
                 faces.forEach(f => {
                     tracePoly(ctx, f.q);
@@ -820,6 +1566,7 @@
     // rooms: Ergebnis von buildRoom(); extra: { hover:[X,Y]|null }. Gibt die anklickbaren Elemente zurück.
     function drawScene(ctx, cam, rooms, S, extra, host) {
         const prims = [], labels = [], picks = [];
+        try { assignLod(rooms, cam, host); } catch (e) { console.warn('[3D] Detailstufen', e); }
         rooms.forEach(r => addRoomPrims(prims, labels, picks, r, cam, S));
         prims.sort((a, b) => b.dep - a.dep);
         ctx.save();
@@ -935,7 +1682,7 @@
                 kind: kind, type: o.type, x: +o.x, y: +o.y, w: o.width, h: o.height, rot: o.rotation, zCm: o.zCm, hCm: o.hCm,
                 color: o.color || (def && def.color), icon: def && def.icon, circle: def ? def.shape === 'circle' : undefined,
                 lit: kind === 'device' && lit(o), bright: kind === 'device' ? bri(o) : null, selected: !!(active && hit && hit.type === kind && hit.index === i),
-                label: o.customName || (def && def.label) || o.type, pos: o.type === 'markise' ? awningPos(o) : undefined
+                label: o.customName || (def && def.label) || o.type, pos: o.type === 'markise' ? awningPos(o) : undefined, el: o, id: o.id
             });
         });
         return out;
@@ -1219,6 +1966,28 @@
             }
         });
 
+        // 3.4: Ecksofa in 2D als L zeichnen und nur auf der L-Fläche anklickbar machen; flache Wandobjekte beim ＋/－ nur in Breite und Höhe ändern
+        wrap(RD, 'drawRoomObjects', o => function (noSel) {
+            const sofas = [];
+            try { (typeof this.getRoomObjectList === 'function' ? this.getRoomObjectList('furniture') : this.furniture || []).forEach(f => { if (f && f.type === 'ecksofa' && Number.isFinite(f.x)) sofas.push([f, f.x]); }); } catch (e) { /* ignore */ }
+            if (!sofas.length) return o.apply(this, arguments);
+            try { drawLEditor(this, noSel, FL.on); } catch (e) { console.warn('[3D] Ecksofa', e); }
+            sofas.forEach(s => { s[0].x = NaN; });                                           // das Original zeichnet sie nicht (Rechteck), wir haben sie schon als L gezeichnet
+            try { return o.apply(this, arguments); } finally { sofas.forEach(s => { s[0].x = s[1]; }); }
+        });
+        wrap(RD, 'getRoomObjectAt', o => function (wx, wy) {
+            const hid = [], slack = 7 * (typeof this._hitScale === 'function' ? this._hitScale() : 1);
+            try { (this.getRoomObjectList('furniture') || []).forEach(f => { if (f && f.type === 'ecksofa' && Number.isFinite(f.x) && !inLShape(f, wx, wy, slack)) { hid.push([f, f.x]); f.x = NaN; } }); } catch (e) { /* ignore */ }
+            try { return o.apply(this, arguments); } finally { hid.forEach(h => { h[0].x = h[1]; }); }
+        });
+        wrap(RD, 'scaleRoomObject', o => function (obj, f) {
+            if (!obj || FLAT_TYPES.indexOf(obj.type) < 0) return o.apply(this, arguments);
+            const od = (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(obj.type) : null, w = clamp((num(obj.width) !== null ? obj.width : ((od && od.w) || 24)) * f, 2.4, 600), d = OBJ3D[obj.type] || [0, 40];
+            obj.width = r1(w);
+            if (obj.type === 'wanduhr') obj.hCm = r1(clamp(w * CM, 6, 400)); else obj.hCm = r1(clamp((num(obj.hCm) !== null ? obj.hCm : d[1]) * f, 5, 400));
+            this.render();
+        });
+
         // Wandobjekte
         wrap(RD, 'updateWalls', o => function () { const r = o.apply(this, arguments); try { syncWallObjects(this); } catch (e) { console.warn('[3D] Wandobjekte', e); } return r; });
         wrap(RD, 'placeRoomObjectAt', o => function (wx, wy) {
@@ -1361,29 +2130,59 @@
     const DOOR_NAMES = { zimmertuer: 'Zimmertür', haustuer: 'Haustür', terrassentuer: 'Terrassentür', falttuer: 'Falttür', schiebetuer: 'Schiebetür', garagentor: 'Garagentor', gartentor: 'Gartentor', durchgang: 'Offener Durchgang' };
     const WIN_NAMES = { fenster: 'Fenster', fenster_doppelt: 'Doppelfenster', fenster_kipp: 'Kippfenster', fenster_schiebe: 'Schiebefenster', fenster_rund: 'Rundes Fenster' };
 
-    // Deckenlampen (frei im Raum) haben eine feste Höhe: keine Eingabe möglich (RD = Editor, für die Wandlage)
+    // Deckenlampen (frei im Raum) haben eine feste Höhe: keine Höheneingabe (RD = Editor, für die Wandlage)
     function ceilingFixed(el, RD) {
         if (!el || !isCeilType(el.type)) return false;
         const nw = nearestWallWorld(Number(el.x), Number(el.y), el.width || 24, el.height || 24, el.rotation || 0, RD && RD.walls);
         return mountKind(el.type, nw) === 'ceiling';
     }
+    // ------------------------------------------------------------------
+    // Maße-Fenster (3.4): Breite, Länge (Tiefe), Höhe und Unterkante – in einem Fenster, ohne zusätzliches Menü.
+    //   Türen/Fenster: wie bisher nur Höhen. Objekte: Breite und Länge getrennt (cm), dazu Besonderheiten je Typ
+    //   (Ecksofa: Maße je Seite und Ecke · Bilderrahmen: Bild hochladen · Wanduhr: Durchmesser).
+    // ------------------------------------------------------------------
+    const r1 = v => Math.round(v * 10) / 10;
+    const FLAT_TYPES = ['bilderrahmen', 'spiegel', 'wanduhr'];                          // flache Wandobjekte: ＋/－ ändert nur Breite und Höhe, nie die Tiefe
+    const EDIT_LABELS = {
+        bilderrahmen: { width: 'Breite (entlang der Wand)', height: 'Tiefe (Rahmen)', hCm: 'Höhe (Bild)', zCm: 'Montagehöhe (Unterkante)' },
+        spiegel: { width: 'Breite (entlang der Wand)', height: 'Tiefe (Rahmen)', hCm: 'Höhe', zCm: 'Montagehöhe (Unterkante)' },
+        wanduhr: { width: 'Durchmesser', height: 'Tiefe', zCm: 'Montagehöhe (Unterkante)' },
+        ecksofa: { width: 'Seite A – Länge', height: 'Seite B – Länge', hCm: 'Höhe (Rückenlehne)' },
+        treppe: { width: 'Breite (Stufenbreite)', height: 'Länge (Lauflänge)', hCm: 'Höhe (Geschoss)' },
+        zimmerpflanze: { width: 'Breite', height: 'Tiefe', hCm: 'Höhe' }
+    };
+    const numField = (id, label, getv, setv, resetv, def, min, max, extra) => Object.assign({ type: 'num', id: id, label: label, get: getv, set: setv, reset: resetv, def: def, min: min, max: max }, extra || null);
     function heightSpec(kind, el, RD) {
         if (!el) return null;
+        const plain = (k, label, def, min, max) => numField(k, label, e => { const v = num(e[k]); return v !== null ? v : def; }, (e, v) => { e[k] = r1(v); }, e => { delete e[k]; }, def, min, max);
         if (kind === 'door') {
             if (el.type === 'dachluke') return null;
-            return { title: 'Höhe – ' + (el.customName || DOOR_NAMES[el.type] || 'Tür'), fields: [{ k: 'hCm', label: 'Türhöhe', def: CFG.doorCm, min: 60, max: 400 }], top: false };
+            return { title: 'Höhe – ' + (el.customName || DOOR_NAMES[el.type] || 'Tür'), fields: [plain('hCm', 'Türhöhe', CFG.doorCm, 60, 400)], top: false, glyph: '↕' };
         }
         if (kind === 'window') {
             if (el.type === 'dachfenster') return null;
             const d = winDefaults(el.type || 'fenster', (el.width || 80) * CM);
             return { title: 'Höhe – ' + (el.customName || WIN_NAMES[el.type || 'fenster'] || 'Fenster'),
-                fields: [{ k: 'zCm', label: 'Brüstungshöhe (Unterkante)', def: d.z, min: 0, max: 400 }, { k: 'hCm', label: el.type === 'fenster_rund' ? 'Höhe (Durchmesser)' : 'Fensterhöhe', def: d.h, min: 10, max: 400 }], top: true };
+                fields: [plain('zCm', 'Brüstungshöhe (Unterkante)', d.z, 0, 400), plain('hCm', el.type === 'fenster_rund' ? 'Höhe (Durchmesser)' : 'Fensterhöhe', d.h, 10, 400)], top: true, glyph: '↕' };
         }
-        if (ceilingFixed(el, RD)) return null;
-        const def = OBJ3D[el.type] || [0, 40];
-        const od = (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(el.type) : null;
-        return { title: 'Höhe – ' + (el.customName || (od && od.label) || String(el.type || 'Objekt').replace(/_/g, ' ')),
-            fields: [{ k: 'hCm', label: 'Höhe', def: def[1], min: 1, max: 400 }, { k: 'zCm', label: 'Unterkante / Montagehöhe', def: def[0], min: 0, max: 400 }], top: true };
+        const t = String(el.type || ''), def = OBJ3D[t] || [0, 40], od = (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(t) : null, L = EDIT_LABELS[t] || {};
+        const defW = (od && od.w) || 24, defH = (od && od.h) || 24, flat = FLAT_TYPES.indexOf(t) >= 0, fixedH = ceilingFixed(el, RD);
+        const fields = [];
+        const wf = numField('width', L.width || 'Breite', e => (num(e.width) !== null ? num(e.width) : defW) * CM, (e, v) => { e.width = r1(v / CM); if (t === 'wanduhr') e.hCm = r1(v); }, e => { e.width = defW; if (t === 'wanduhr') delete e.hCm; }, defW * CM, flat ? 6 : 8, 1500);
+        const hf2 = numField('height', L.height || 'Länge (Tiefe)', e => (num(e.height) !== null ? num(e.height) : defH) * CM, (e, v) => { e.height = r1(v / CM); }, e => { e.height = defH; }, defH * CM, flat ? 1.5 : 8, 1500);
+        fields.push(wf, hf2);
+        if (!fixedH) {
+            if (t !== 'wanduhr') fields.push(plain('hCm', L.hCm || 'Höhe', def[1], 1, 400));
+            fields.push(plain('zCm', L.zCm || (isWallType(t) ? 'Montagehöhe (Unterkante)' : 'Unterkante / Montagehöhe'), def[0], 0, 400));
+        }
+        if (t === 'ecksofa') {
+            const dd = { tA: 95, tB: 95 };
+            fields.push(numField('legA', 'Sitztiefe Seite A', e => pickN(e.legA, dd.tA), (e, v) => { e.legA = r1(v); }, e => { delete e.legA; }, dd.tA, 55, 200),
+                numField('legB', 'Sitztiefe Seite B', e => pickN(e.legB, dd.tB), (e, v) => { e.legB = r1(v); }, e => { delete e.legB; }, dd.tB, 55, 200));
+            fields.push({ type: 'select', id: 'corner', label: 'Lage der Ecke (bei Drehung 0°)', get: e => e.corner === 'left' ? 'left' : 'right', set: (e, v) => { e.corner = v; }, reset: e => { delete e.corner; }, options: [['right', 'Ecke oben rechts'], ['left', 'Ecke oben links']] });
+        }
+        if (t === 'bilderrahmen') fields.push({ type: 'image', id: 'img' });
+        return { title: 'Maße – ' + (el.customName || (od && od.label) || String(t || 'Objekt').replace(/_/g, ' ')), fields: fields, top: true, glyph: '📐', object: true, el: el };
     }
 
     let PANEL = null, panelTimer = 0, panelCtx = null;
@@ -1403,8 +2202,38 @@
         PANEL.id = 'h3d-panel';
         document.body.appendChild(PANEL);
         document.addEventListener('mousedown', e => { if (PANEL.style.display !== 'none' && !PANEL.contains(e.target)) closePanel(); }, true);
-        document.addEventListener('keydown', e => { if (PANEL.style.display !== 'none' && (e.key === 'Escape' || e.key === 'Enter')) closePanel(); });
+        document.addEventListener('keydown', e => { if (PANEL.style.display !== 'none' && (e.key === 'Escape' || (e.key === 'Enter' && !(e.target && e.target.tagName === 'SELECT')))) closePanel(); });
         return PANEL;
+    }
+    // ---- Bild für Bilderrahmen: verkleinern und als JPEG speichern (steht im Projekt, wandert also mit Export und Sicherung) ----
+    const IMG = { maxEdge: 560, maxChars: 95000, storageMax: 4600000 };
+    function storageUsed() { let n = 0; try { for (let i = 0; i < global.localStorage.length; i++) { const k = global.localStorage.key(i); n += k.length + (global.localStorage.getItem(k) || '').length; } } catch (e) { /* ignore */ } return n; }
+    function shrinkImage(file) {
+        return new Promise((resolve, reject) => {
+            if (!file || !/^image\//.test(file.type || '')) { reject(new Error('Das ist keine Bilddatei (JPG, PNG, GIF, WebP, SVG).')); return; }
+            if (file.size > 25 * 1024 * 1024) { reject(new Error('Die Datei ist größer als 25 MB. Bitte ein kleineres Bild wählen.')); return; }
+            const url = URL.createObjectURL(file), im = new Image();
+            im.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Das Bild konnte nicht gelesen werden.')); };
+            im.onload = () => {
+                URL.revokeObjectURL(url);
+                try {
+                    const iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height;
+                    if (!iw || !ih) throw new Error('Das Bild hat keine Größe.');
+                    let edge = IMG.maxEdge, q = 0.84, out = '', cw = 0, ch = 0;
+                    for (let step = 0; step < 8; step++) {
+                        const f = Math.min(1, edge / Math.max(iw, ih)); cw = Math.max(1, Math.round(iw * f)); ch = Math.max(1, Math.round(ih * f));
+                        const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+                        const x = cv.getContext('2d'); x.fillStyle = '#ffffff'; x.fillRect(0, 0, cw, ch); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, cw, ch);
+                        out = cv.toDataURL('image/jpeg', q);
+                        if (out.length <= IMG.maxChars) break;
+                        if (q > 0.58) q -= 0.08; else edge = Math.round(edge * 0.82);
+                    }
+                    if (out.length > IMG.maxChars * 1.6) throw new Error('Das Bild lässt sich nicht klein genug speichern.');
+                    resolve({ url: out, w: cw, h: ch, kb: Math.round(out.length * 0.75 / 1024) });
+                } catch (e) { reject(e); }
+            };
+            im.src = url;
+        });
     }
     function openHeightPanel(RD, kind, el, anchor) {
         const spec = heightSpec(kind, el, RD);
@@ -1413,42 +2242,114 @@
         const P = ensurePanel();
         panelCtx = { RD: RD, el: el };
         P.replaceChildren();
+        P.classList.toggle('h3d-wide', !!spec.object);
         const mk = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
         P.appendChild(mk('div', 't', spec.title));
-        const inputs = {};
-        const info = mk('div', 'info');
-        const cur = f => { const v = num(el[f.k]); return v !== null ? v : f.def; };
+        const inputs = {}, info = mk('div', 'info'), grid = mk('div', 'g2');
+        P.appendChild(grid);
+        const fieldById = id => spec.fields.find(f => f.id === id);
+        const cur = f => f.get(el);
+        const redraw = () => { try { RD.render(); } catch (e) { /* ignore */ } clearTimeout(panelTimer); panelTimer = setTimeout(flushSave, 350); };
         const refreshInfo = () => {
-            const z = spec.top ? cur(spec.fields.find(f => f.k === 'zCm')) : 0, h = cur(spec.fields.find(f => f.k === 'hCm'));
-            const top = z + h;
+            const zf = fieldById('zCm'), hf = fieldById('hCm'), top = (zf ? cur(zf) : 0) + (hf ? cur(hf) : (spec.object && el.type === 'wanduhr' ? cur(fieldById('width')) : 0));
+            let txt = '';
+            if (spec.object) { const w = fieldById('width'), l = fieldById('height'); txt = (el.type === 'wanduhr' ? 'Ø ' + Math.round(cur(w)) + ' cm' : Math.round(cur(w)) + ' × ' + Math.round(cur(l)) + ' cm Grundfläche') + ' · '; }
             info.className = 'info' + (top > CFG.wallCm ? ' warn' : '');
-            info.textContent = 'Oberkante: ' + Math.round(top) + ' cm · Wandhöhe ' + CFG.wallCm + ' cm' + (top > CFG.wallCm ? ' – ragt über die Wand' : '') + '. Eingabe in cm.';
+            info.textContent = txt + (fieldById('hCm') || fieldById('zCm') || el.type === 'wanduhr' ? 'Oberkante ' + Math.round(top) + ' cm · Wandhöhe ' + CFG.wallCm + ' cm' + (top > CFG.wallCm ? ' – ragt über die Wand' : '') + '. ' : '') + 'Eingabe in cm.';
         };
+        let ratio = null;                                                                  // Seitenverhältnis halten (Breite : Länge)
+        let lock = null;
+        if (spec.object && fieldById('width') && fieldById('height') && FLAT_TYPES.indexOf(el.type) < 0) {
+            const row = mk('label', 'lock'); lock = document.createElement('input'); lock.type = 'checkbox'; lock.id = 'h3d-lock';
+            lock.addEventListener('change', () => { ratio = lock.checked ? (cur(fieldById('height')) / (cur(fieldById('width')) || 1)) : null; });
+            row.appendChild(lock); row.appendChild(document.createTextNode(' Seitenverhältnis (Breite : Länge) beibehalten'));
+            P.appendChild(row);
+        }
         spec.fields.forEach(f => {
-            P.appendChild(mk('label', '', f.label + ' (cm)'));
+            if (f.type === 'image') return;
+            const box = mk('div', f.type === 'select' ? 'full' : ''); grid.appendChild(box);
+            box.appendChild(mk('label', '', f.label + (f.type === 'num' ? ' (cm)' : '')));
+            if (f.type === 'select') {
+                const sel = document.createElement('select'); sel.setAttribute('data-k', f.id);
+                f.options.forEach(o => { const op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; sel.appendChild(op); });
+                sel.value = f.get(el);
+                sel.addEventListener('change', () => { f.set(el, sel.value); redraw(); });
+                inputs[f.id] = sel; box.appendChild(sel); return;
+            }
             const inp = document.createElement('input');
-            inp.type = 'number'; inp.step = '1'; inp.min = String(f.min); inp.max = String(f.max); inp.value = String(Math.round(cur(f) * 10) / 10);
-            inp.setAttribute('data-k', f.k);
+            inp.type = 'number'; inp.step = '1'; inp.min = String(f.min); inp.max = String(f.max); inp.value = String(r1(cur(f)));
+            inp.setAttribute('data-k', f.id);
             inp.addEventListener('input', () => {
                 const v = parseFloat(inp.value);
                 if (!Number.isFinite(v)) return;
-                el[f.k] = Math.round(clamp(v, f.min, f.max) * 10) / 10;
-                refreshInfo();
-                try { RD.render(); } catch (e) { /* ignore */ }
-                clearTimeout(panelTimer); panelTimer = setTimeout(flushSave, 350);
+                const nv = clamp(v, f.min, f.max); f.set(el, nv);
+                if (ratio && (f.id === 'width' || f.id === 'height')) {                       // gekoppelte Seite nachführen
+                    const o = fieldById(f.id === 'width' ? 'height' : 'width'), ov = f.id === 'width' ? clamp(nv * ratio, o.min, o.max) : clamp(nv / ratio, o.min, o.max);
+                    o.set(el, ov); if (inputs[o.id]) inputs[o.id].value = String(r1(cur(o)));
+                }
+                if (f.id === 'width' && el.type === 'wanduhr' && inputs.hCm) inputs.hCm.value = String(r1(nv));
+                refreshInfo(); redraw();
             });
-            inp.addEventListener('change', () => { const v = parseFloat(inp.value); inp.value = String(Number.isFinite(v) ? clamp(v, f.min, f.max) : cur(f)); });
-            inputs[f.k] = inp;
-            P.appendChild(inp);
+            inp.addEventListener('change', () => { const v = parseFloat(inp.value); inp.value = String(Number.isFinite(v) ? clamp(v, f.min, f.max) : r1(cur(f))); });
+            inputs[f.id] = inp; box.appendChild(inp);
         });
+        const imgField = spec.fields.find(f => f.type === 'image');
+        let imgStatus = null, imgThumb = null, imgBtnRm = null;
+        if (imgField) {
+            const wrap = mk('div', 'imgbox'); P.appendChild(wrap);
+            wrap.appendChild(mk('label', '', 'Bild im Rahmen'));
+            const row = mk('div', 'imgrow'); wrap.appendChild(row);
+            imgThumb = document.createElement('img'); imgThumb.className = 'thumb'; imgThumb.alt = 'Vorschau';
+            const can = (() => { const U = global.KioskUsers; return !U || typeof U.can !== 'function' || U.can('smarthome', 'editor'); })();
+            const file = document.createElement('input'); file.type = 'file'; file.accept = 'image/*'; file.style.display = 'none'; file.id = 'h3d-file';
+            const pick = mk('button', '', 'Bild wählen …'); pick.type = 'button'; pick.id = 'h3d-pick'; pick.disabled = !can; pick.title = can ? 'Ein Foto oder Bild hochladen (wird verkleinert und im Projekt gespeichert)' : 'Dafür ist das Recht „Editor öffnen“ nötig.';
+            imgBtnRm = mk('button', '', 'Entfernen'); imgBtnRm.type = 'button'; imgBtnRm.id = 'h3d-rmimg';
+            row.appendChild(imgThumb); const col = mk('div', 'imgcol'); row.appendChild(col); col.appendChild(pick); col.appendChild(imgBtnRm); col.appendChild(file);
+            imgStatus = mk('div', 'imgst'); wrap.appendChild(imgStatus);
+            const fitRow = mk('div', 'imgfit'); wrap.appendChild(fitRow);
+            const fitSel = document.createElement('select'); fitSel.id = 'h3d-fit';
+            [['cover', 'Bild füllt den Rahmen (zuschneiden)'], ['contain', 'Ganzes Bild zeigen (mit Rand)'], ['stretch', 'Bild strecken']].forEach(o => { const op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; fitSel.appendChild(op); });
+            fitSel.value = el.imgFit || 'cover'; fitSel.addEventListener('change', () => { el.imgFit = fitSel.value; redraw(); });
+            fitRow.appendChild(fitSel);
+            const adapt = document.createElement('input'); adapt.type = 'checkbox'; adapt.id = 'h3d-adapt'; adapt.checked = true;
+            const al = mk('label', 'lock'); al.appendChild(adapt); al.appendChild(document.createTextNode(' Rahmenhöhe beim Hochladen dem Bildformat anpassen')); wrap.appendChild(al);
+            const showImg = () => {
+                const has = !!el.img;
+                imgThumb.style.display = has ? 'block' : 'none'; if (has) imgThumb.src = el.img;
+                imgBtnRm.style.display = has ? '' : 'none';
+                imgStatus.textContent = has ? ('Bild: ' + (el.imgW || '?') + '×' + (el.imgH || '?') + ' Pixel · ' + Math.round(el.img.length * 0.75 / 1024) + ' KB (im Projekt gespeichert)') : 'Noch kein Bild – es wird ein Platzhalter-Gemälde gezeigt.';
+            };
+            pick.addEventListener('click', () => file.click());
+            imgBtnRm.addEventListener('click', () => { delete el.img; delete el.imgW; delete el.imgH; delete el.__t3dKey; showImg(); redraw(); });
+            file.addEventListener('change', () => {
+                const f = file.files && file.files[0]; file.value = '';
+                if (!f) return;
+                imgStatus.textContent = 'Bild wird verkleinert …';
+                shrinkImage(f).then(r => {
+                    const before = el.img ? el.img.length : 0;
+                    if (storageUsed() - before + r.url.length > IMG.storageMax) { imgStatus.textContent = 'Der Browser-Speicher ist fast voll – das Bild wurde nicht übernommen. Bitte vorher ein altes Bild entfernen oder das Projekt sichern.'; return; }
+                    const old = { img: el.img, imgW: el.imgW, imgH: el.imgH, hCm: el.hCm };
+                    el.img = r.url; el.imgW = r.w; el.imgH = r.h; delete el.__t3dKey;
+                    if (adapt.checked && fieldById('hCm')) {                                  // Rahmenhöhe: Fenster des Rahmens (innen) bekommt das Bildformat; Rand und Passepartout hängen von der Höhe ab → wenige Durchgänge
+                        const w = cur(fieldById('width'));
+                        let nh = cur(fieldById('hCm'));
+                        for (let k = 0; k < 4; k++) { const m = Math.min(w, nh), bd = clamp(m * 0.055, 1.6, 4.5), mat = clamp(m * 0.06, 1.4, 7); nh = clamp((w - 2 * bd - 2 * mat) * r.h / r.w + 2 * bd + 2 * mat, 8, 400); }
+                        el.hCm = r1(nh); if (inputs.hCm) inputs.hCm.value = String(r1(nh));
+                    }
+                    try { RD.render(); flushSave(); } catch (e) { el.img = old.img; el.imgW = old.imgW; el.imgH = old.imgH; if (old.hCm === undefined) delete el.hCm; else el.hCm = old.hCm; imgStatus.textContent = 'Speichern nicht möglich (Browser-Speicher voll?). Das Bild wurde nicht übernommen.'; return; }
+                    refreshInfo(); showImg();
+                }).catch(e => { imgStatus.textContent = (e && e.message) || 'Das Bild konnte nicht übernommen werden.'; });
+            });
+            showImg();
+        }
         P.appendChild(info);
         refreshInfo();
         const row = mk('div', 'row');
-        const bd = mk('button', '', 'Standard'); bd.type = 'button'; bd.id = 'h3d-default';
+        const bd = mk('button', '', 'Standard'); bd.type = 'button'; bd.id = 'h3d-default'; bd.title = 'Maße und Höhen auf die Standardwerte zurücksetzen';
         bd.addEventListener('click', () => {
-            spec.fields.forEach(f => { delete el[f.k]; inputs[f.k].value = String(f.def); });
-            refreshInfo();
-            try { RD.render(); } catch (e) { /* ignore */ }
+            spec.fields.forEach(f => { if (f.type === 'image') return; f.reset(el); const v = f.get(el); if (inputs[f.id]) inputs[f.id].value = f.type === 'select' ? v : String(r1(v)); });
+            if (inputs.hCm && el.type === 'wanduhr') inputs.hCm.value = String(r1(cur(fieldById('width'))));
+            refreshInfo(); try { RD.render(); } catch (e) { /* ignore */ }
             flushSave();
         });
         const bc = mk('button', '', 'Schließen'); bc.type = 'button'; bc.id = 'h3d-close';
@@ -1458,7 +2359,7 @@
         const w = P.offsetWidth || 300, h = P.offsetHeight || 200, a = anchor || { x: 200, y: 120 };
         P.style.left = Math.max(8, Math.min(a.x, window.innerWidth - w - 8)) + 'px';
         P.style.top = Math.max(56, Math.min(a.y, window.innerHeight - h - 8)) + 'px';
-        const first = P.querySelector('input'); if (first) { first.focus(); first.select(); }
+        const first = P.querySelector('input[type=number]'); if (first) { first.focus(); first.select(); }
     }
     function elementOf(RD, type, index) {
         if (type === 'door') return { kind: 'door', el: (RD.doors || [])[index] };
@@ -1475,12 +2376,13 @@
     function addHeightButton(RD, type, index) {
         const e = elementOf(RD, type, index);
         if (!e.kind || !e.el || !heightSpec(e.kind, e.el, RD) || typeof RD.addContextButton !== 'function' || !RD.contextMenuEl) return;
-        RD.addContextButton('↕', () => {
+        const spec = heightSpec(e.kind, e.el, RD);
+        RD.addContextButton(spec && spec.glyph ? spec.glyph : '↕', () => {
             const r = RD.contextMenuEl.getBoundingClientRect();
             openHeightPanel(RD, e.kind, e.el, { x: r.left, y: r.bottom + 6 });
         }, true);
         const b = RD.contextMenuEl.lastElementChild;
-        if (b) b.title = 'Höhe und Montagehöhe (3D) einstellen';
+        if (b) b.title = e.kind === 'object' ? 'Maße einstellen: Breite, Länge, Höhe, Unterkante' + (e.el && e.el.type === 'bilderrahmen' ? ' und Bild' : '') : 'Höhe und Montagehöhe (3D) einstellen';
         widenMenu(RD);
     }
     // Markise: eingefahren -> halb ausgefahren -> ganz ausgefahren (Wert markisePos 0 / 50 / 100 am Objekt)
@@ -1513,7 +2415,7 @@
         try {
             const raw = JSON.parse(global.localStorage.getItem('project_' + V.projectId) || 'null');
             if (raw && raw.rooms) Object.values(raw.rooms).forEach(r => LIST_NAMES.forEach(l => (Array.isArray(r[l]) ? r[l] : []).forEach(o => {
-                if (o && o.id) map[o.id] = { zCm: o.zCm, hCm: o.hCm, wallIndex: o.wallIndex, markisePos: o.markisePos };
+                if (o && o.id) map[o.id] = { zCm: o.zCm, hCm: o.hCm, wallIndex: o.wallIndex, markisePos: o.markisePos, el: o };
             })));
         } catch (e) { /* ignore */ }
         rawCache = { model: V.model, map: map };
@@ -1532,7 +2434,7 @@
                 const h = raw[o.id] || {};
                 src.objects.push({ kind: o.kind, type: o.type, x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot, zCm: h.zCm, hCm: h.hCm, color: o.color, icon: o.icon,
                     lit: (L && L.isOn) ? !!L.isOn(o) : !!(o.state && o.state.on), bright: (L && L.brightness) ? L.brightness(o) : null, label: o.name,
-                    pos: o.type === 'markise' ? awningPos({ id: o.id, markisePos: h.markisePos }) : undefined });
+                    pos: o.type === 'markise' ? awningPos({ id: o.id, markisePos: h.markisePos }) : undefined, el: h.el, id: o.id });
             });
             ((V.model && V.model.markers) || []).filter(m => m.roomId === r.id).forEach(m => { const h = raw[m.id] || {}; src.objects.push({ kind: 'smart', type: m.type || 'smartcontainer', x: m.x, y: m.y, w: m.w, h: m.h, rot: m.rot, zCm: h.zCm, hCm: h.hCm, color: '#f0c66e', icon: null, lit: false }); });
             return buildRoom(src, S);
@@ -1588,6 +2490,10 @@
                     if (f < 0.999) { const h2 = Math.max(4, obj.h * f), r = (obj.rot || 0) * DEG, d = (h2 - obj.h) / 2; oo = Object.assign({}, obj, { h: h2, x: obj.x - Math.sin(r) * d, y: obj.y + Math.cos(r) * d }); }
                 }
                 if (FL.on && obj && obj.type && isElevated({ type: obj.type, zCm: info.zCm })) a = alpha * 0.3;      // erhöhtes Objekt (auch Markise): dezenter Fußabdruck
+                if (obj && obj.type === 'ecksofa') { drawLView(c, S, k, obj, a, hl, info.el); return; }                  // 3.4: L-Form
+                if (obj && obj.type === 'lautsprecher') oo = Object.assign({}, oo, { type: 'lautsprecher_eckig' });      // Gehäuse statt Säule: eckig
+                else if (obj && ROUND_NEW[obj.type]) oo = Object.assign({}, oo, { type: 'pflanze', icon: (oo.icon && oo.icon !== '\u2756') ? oo.icon : NEW_ICONS[obj.type] });
+                else if (obj && NEW_ICONS[obj.type] && (!oo.icon || oo.icon === '\u2756')) oo = Object.assign({}, oo, { icon: NEW_ICONS[obj.type] });
                 return o.call(this, c, S, k, oo, a, hl);
             } finally { if (FL.rec) FL.rec.mute = false; }
         });
@@ -1734,11 +2640,18 @@
             '.t3d-ctrl-view{flex:0 1 auto;min-width:0}',
             '.t3d-ctrl-view.t3d-row.t3d-on{order:99;flex:1 0 100%;justify-content:flex-end;flex-wrap:wrap}',
             '@media(pointer:coarse){.t3d-ctrl button{min-height:44px;min-width:44px}.t3d-ctrl input[type=range]{height:32px;width:110px}#btn3D.canvas-tool,#btnRot90.canvas-tool{min-height:44px}}',
-            '#h3d-panel{position:fixed;z-index:2147482000;display:none;width:300px;max-width:92vw;box-sizing:border-box;padding:12px 14px;border-radius:10px;background:rgba(14,14,14,.97);color:#fff;border:1px solid rgba(255,255,255,.25);font:13px Arial,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.6)}',
+            '#h3d-panel{position:fixed;z-index:2147482000;display:none;width:300px;max-width:92vw;box-sizing:border-box;padding:12px 14px;border-radius:10px;background:#121212;color:#fff;border:1px solid rgba(255,255,255,.28);font:13px Arial,sans-serif;box-shadow:0 18px 48px rgba(0,0,0,.75),0 0 0 1px rgba(0,0,0,.6)}',
             '#h3d-panel .t{font-weight:700;font-size:14px;margin-bottom:8px}#h3d-panel label{display:block;margin:8px 0 3px;opacity:.8}',
             '#h3d-panel input{width:100%;box-sizing:border-box;padding:6px 8px;background:#222;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;font:inherit}',
             '#h3d-panel .info{margin-top:9px;line-height:1.4;opacity:.85}#h3d-panel .warn{color:#ffb86c}#h3d-panel .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}',
             '#h3d-panel button{background:#333;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:6px 11px;cursor:pointer;font:inherit}',
+            '#h3d-panel.h3d-wide{width:360px}#h3d-panel .g2{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}#h3d-panel .g2 .full{grid-column:1/-1}',
+            '#h3d-panel select{width:100%;box-sizing:border-box;padding:6px 8px;background:#222;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;font:inherit}',
+            '#h3d-panel .lock{display:flex;align-items:center;gap:6px;margin:10px 0 0;opacity:.9;cursor:pointer}#h3d-panel .lock input{width:auto}',
+            '#h3d-panel .imgbox{margin-top:10px;padding-top:6px;border-top:1px solid rgba(255,255,255,.15)}#h3d-panel .imgrow{display:flex;gap:10px;align-items:center}',
+            '#h3d-panel .thumb{width:72px;height:54px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,.3);background:#000}#h3d-panel .imgcol{display:flex;flex-direction:column;gap:6px}',
+            '#h3d-panel .imgst{margin-top:6px;font-size:12px;opacity:.8}#h3d-panel .imgfit{margin-top:8px}',
+            '@media(pointer:coarse){#h3d-panel input,#h3d-panel select,#h3d-panel button{min-height:40px}}',
             'body:not(.editor-mode) #h3d-panel{display:none!important}'
         ].join('\n');
         document.head.appendChild(s);
@@ -1773,8 +2686,114 @@
         }, true);
     }
 
+    // ==================================================================
+    // 3.4: Neue Objekte (Ecksofa, Design-Bereich, Smart Speaker) und 2D-Darstellung der L-Form
+    // ==================================================================
+    const NEW_ICONS = { ecksofa: '\uD83D\uDECB\uFE0F', bilderrahmen: '\uD83D\uDDBC\uFE0F', spiegel: '\uD83E\uDE9E', wanduhr: '\uD83D\uDD70\uFE0F', zimmerpflanze: '\uD83E\uDEB4', vase: '\uD83C\uDFFA', smartspeaker: '\uD83D\uDD0A' };
+    const ROUND_NEW = { zimmerpflanze: 1, vase: 1, smartspeaker: 1 };
+    const NEW_DEFS = [
+        ['furniture_ecksofa', { cat: 'furniture', type: 'ecksofa', label: 'Ecksofa', w: 110, h: 88, icon: NEW_ICONS.ecksofa, color: '#8aafc0' }],
+        ['design_bilderrahmen', { cat: 'furniture', type: 'bilderrahmen', label: 'Bilderrahmen', w: 32, h: 1.8, icon: NEW_ICONS.bilderrahmen, color: '#8a6a4a' }],
+        ['design_spiegel', { cat: 'furniture', type: 'spiegel', label: 'Spiegel', w: 20, h: 1.8, icon: NEW_ICONS.spiegel, color: '#aab2bd' }],
+        ['design_wanduhr', { cat: 'furniture', type: 'wanduhr', label: 'Wanduhr', w: 12, h: 1.8, icon: NEW_ICONS.wanduhr, color: '#3b3b40' }],
+        ['design_zimmerpflanze', { cat: 'furniture', type: 'zimmerpflanze', label: 'Zimmerpflanze', w: 16, h: 16, icon: NEW_ICONS.zimmerpflanze, color: '#6faa72', shape: 'circle' }],
+        ['design_vase', { cat: 'furniture', type: 'vase', label: 'Bodenvase', w: 8, h: 8, icon: NEW_ICONS.vase, color: '#e8ecf4', shape: 'circle' }],
+        ['device_smartspeaker', { cat: 'device', type: 'smartspeaker', label: 'Smart Speaker', w: 6, h: 6, icon: NEW_ICONS.smartspeaker, color: '#6e7480', shape: 'circle' }]
+    ];
+    function registerCatalog() {
+        if (typeof ROOM_OBJECT_CATALOG === 'undefined') return false;
+        const C = ROOM_OBJECT_CATALOG, B = (typeof ROOM_OBJECT_BY_TYPE !== 'undefined') ? ROOM_OBJECT_BY_TYPE : null;
+        NEW_DEFS.forEach(e => { if (!C[e[0]]) C[e[0]] = e[1]; if (B && !B[e[1].type]) B[e[1].type] = C[e[0]]; });
+        const sp = C.device_lautsprecher;
+        if (sp && sp.shape === 'circle') { delete sp.shape; sp.w = 10; sp.h = 11; }                  // Lautsprecher: eckiges Gehäuse mit runden Membranen, keine Säule
+        return true;
+    }
+    // ---- Sidebar: Eintrag „Ecksofa“, Bereich „Design“, Eintrag „Smart Speaker“ (zur Laufzeit, ohne index.html zu ändern) ----
+    function installSidebar() {
+        if (installSidebar.done) return true;
+        const cont = document.getElementById('editor-sidebar-content'); if (!cont) return false;
+        const furn = cont.querySelector('.category[data-cat="furniture"]'); if (!furn) return false;
+        if (typeof ROOM_OBJECT_CATALOG === 'undefined' || !ROOM_OBJECT_CATALOG.design_bilderrahmen) return false;
+        const prepared = !!document.getElementById('sticky-cat-style') && furn.dataset.prepared === '1';       // die Seitenleiste hat ihre festen Köpfe schon gebaut
+        const mkItem = (key, text) => { const d = document.createElement('div'); d.className = 'item'; d.setAttribute('data-type', key); d.textContent = text; d.setAttribute('data-t3d', '1'); return d; };
+        const wire = item => item.addEventListener('click', () => {
+            document.querySelectorAll('.item').forEach(i => i.classList.remove('active')); item.classList.add('active');
+            const RD = getRD(); if (RD && typeof RD.setTool === 'function') RD.setTool('object', item.getAttribute('data-type'));
+        });
+        const after = (ref, item) => { if (ref && ref.parentNode) ref.parentNode.insertBefore(item, ref.nextSibling); wire(item); return item; };
+        if (!cont.querySelector('[data-type="furniture_ecksofa"]')) after(cont.querySelector('[data-type="furniture_sofa"]'), mkItem('furniture_ecksofa', 'Ecksofa (L-Form)'));
+        if (!cont.querySelector('[data-type="device_smartspeaker"]')) after(cont.querySelector('[data-type="device_lautsprecher"]'), mkItem('device_smartspeaker', 'Smart Speaker (rund)'));
+        if (!cont.querySelector('.category[data-cat="design"]')) {
+            const cat = document.createElement('div'); cat.className = 'category'; cat.setAttribute('data-cat', 'design');
+            const head = document.createElement('div'); head.className = 'category-header'; head.textContent = '\uD83D\uDDBC\uFE0F Design';
+            const body = document.createElement('div'); body.className = 'category-content';
+            const sub = t => { const d = document.createElement('div'); d.className = 'item-subhead'; d.setAttribute('style', 'padding:8px 10px 2px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;opacity:.55;pointer-events:none;'); d.textContent = t; return d; };
+            const groups = [['Wand', [['design_bilderrahmen', 'Bilderrahmen (mit Bild)'], ['design_spiegel', 'Spiegel'], ['design_wanduhr', 'Wanduhr']]], ['Boden', [['design_zimmerpflanze', 'Zimmerpflanze'], ['design_vase', 'Bodenvase']]]];
+            groups.forEach(g => {
+                const items = g[1].map(i => { const it = mkItem(i[0], i[1]); wire(it); return it; });
+                if (prepared) { const grp = document.createElement('div'); grp.className = 'item-group'; grp.appendChild(sub(g[0])); items.forEach(i => grp.appendChild(i)); body.appendChild(grp); }
+                else { body.appendChild(sub(g[0])); items.forEach(i => body.appendChild(i)); }
+            });
+            if (prepared) { const anc = document.createElement('div'); anc.className = 'cat-anchor'; cat.appendChild(anc); cat.dataset.prepared = '1'; }
+            cat.appendChild(head); cat.appendChild(body);
+            if (prepared) { const gap = document.createElement('div'); gap.className = 'cat-gap'; cat.appendChild(gap); }
+            furn.parentNode.insertBefore(cat, furn.nextSibling);
+            // „Design“ steht direkt hinter „Möbel“; die Seitenleiste berechnet ihre festen Köpfe neu
+            try { window.dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
+        }
+        installSidebar.done = true; return true;
+    }
+
+    // ---- Ecksofa in 2D (L-Form): Editor und Ansicht ----------------------------------
+    function lPolyUnits(o, w, h) {                                                         // Umriss in Weltmaßen (Einheiten), um die Mitte, ungedreht
+        const Wc = (w || (num(o.width) || 110)) * CM, Dc = (h || (num(o.height) || 88)) * CM, L = lDims(Wc, Dc, o);
+        return lOutline(Wc, Dc, L.tA, L.tB, L.s).map(q => [q[0] / CM, q[1] / CM]);
+    }
+    function pointInPoly2(x, y, p) {
+        let inside = false;
+        for (let i = 0, j = p.length - 1; i < p.length; j = i++) { const a = p[i], b = p[j]; if (((a[1] > y) !== (b[1] > y)) && (x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0])) inside = !inside; }
+        return inside;
+    }
+    function distPoly2(x, y, p) {
+        let best = Infinity;
+        for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length], dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy, t = l2 ? clamp(((x - a[0]) * dx + (y - a[1]) * dy) / l2, 0, 1) : 0; best = Math.min(best, Math.hypot(x - (a[0] + dx * t), y - (a[1] + dy * t))); }
+        return best;
+    }
+    function inLShape(o, wx, wy, slack) {
+        const a = -((o.rotation || 0) * DEG), dx = wx - o.x, dy = wy - o.y, lx = dx * Math.cos(a) - dy * Math.sin(a), ly = dx * Math.sin(a) + dy * Math.cos(a), poly = lPolyUnits(o);
+        return pointInPoly2(lx, ly, poly) || distPoly2(lx, ly, poly) <= slack;
+    }
+    function drawLEditor(RD, noSelection, mute) {
+        const ctx = RD.ctx; if (!ctx) return;
+        const list = typeof RD.getRoomObjectList === 'function' ? RD.getRoomObjectList('furniture') : RD.furniture, sel = (!noSelection && global.hit && global.hit.type === 'furniture') ? global.hit : null;
+        (list || []).forEach((o, i) => {
+            if (!o || o.type !== 'ecksofa' || !Number.isFinite(o.x) || !Number.isFinite(o.y)) return;
+            const def = (typeof global.roomObjectDef === 'function') ? global.roomObjectDef('ecksofa') : null, poly = lPolyUnits(o), selected = !!sel && sel.index === i, rot = (o.rotation || 0) * DEG;
+            ctx.save(); ctx.translate(o.x, o.y); ctx.rotate(rot); ctx.beginPath(); poly.forEach((q, k) => { if (k) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); }); ctx.closePath();
+            ctx.globalAlpha = 0.38; ctx.fillStyle = o.color || (def && def.color) || '#8aafc0'; ctx.fill(); ctx.globalAlpha = 1;
+            ctx.lineWidth = selected ? 2.5 : 1.5; ctx.lineJoin = 'round'; ctx.strokeStyle = selected ? '#66aaff' : 'rgba(255,255,255,0.85)'; ctx.stroke(); ctx.restore();
+            if (mute) return;
+            const L = lDims((o.width || 110) * CM, (o.height || 88) * CM, o), W = (o.width || 110), D = (o.height || 88), lx = L.s * (W / 2 - L.tB / CM / 2), ly = -D / 2 + L.tA / CM / 2, cr = Math.cos(rot), sr = Math.sin(rot);
+            ctx.save(); ctx.translate(o.x + lx * cr - ly * sr, o.y + lx * sr + ly * cr);
+            const fs = Math.max(10, Math.min(26, Math.min(L.tA, L.tB) / CM * 0.7)); ctx.font = fs + "px 'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif"; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#ffffff'; ctx.fillText(NEW_ICONS.ecksofa, 0, 1); ctx.restore();
+            if (selected && typeof RD.drawSelectionName === 'function') RD.drawSelectionName(ctx, o.customName || (def && def.label) || 'Ecksofa', o.x, o.y + Math.max(W, D) / 2 + 14);
+        });
+    }
+    // Ansicht: L-Form in 2D
+    function drawLView(c, S, k, o, alpha, hl, el) {
+        const s = S(o.x, o.y), poly = lPolyUnits(el || {}, o.w, o.h);
+        c.save(); c.globalAlpha = alpha; c.translate(s[0], s[1]); c.rotate((o.rot || 0) * DEG); c.beginPath();
+        poly.forEach((q, i) => { if (i) c.lineTo(q[0] * k, q[1] * k); else c.moveTo(q[0] * k, q[1] * k); }); c.closePath();
+        c.globalAlpha = alpha * (hl ? 0.9 : 0.38); c.fillStyle = hl ? '#ffb86c' : (o.color || '#8aafc0'); c.fill();
+        c.globalAlpha = alpha; c.lineWidth = 1.5; c.lineJoin = 'round'; c.strokeStyle = hl ? '#ffffff' : 'rgba(255,255,255,0.85)'; c.stroke(); c.restore();
+        const L = lDims((o.w || 110) * CM, (o.h || 88) * CM, el || {}), lx = L.s * ((o.w || 110) / 2 - L.tB / CM / 2), ly = -(o.h || 88) / 2 + L.tA / CM / 2, rot = (o.rot || 0) * DEG, cr = Math.cos(rot), sr = Math.sin(rot), fs = Math.min(L.tA, L.tB) / CM * k * 0.7;
+        if (fs >= 10) { c.save(); c.globalAlpha = alpha; c.translate(s[0] + (lx * cr - ly * sr) * k, s[1] + (lx * sr + ly * cr) * k); c.font = Math.min(30, fs) + 'px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#ffffff'; c.fillText(NEW_ICONS.ecksofa, 0, 1); c.restore(); }
+    }
+
     function boot() {
         installStyles();
+        try { registerCatalog(); } catch (e) { console.warn('[3D] Katalog', e); }
+        try { installSidebar(); } catch (e) { console.warn('[3D] Seitenleiste', e); }
         try { installHandoff(); } catch (e) { console.warn('[3D] Übergabe fehlgeschlagen', e); }
         try { patchLive(); } catch (e) { console.warn('[3D] Live-Anbindung fehlgeschlagen', e); }
         try { installEditor(); } catch (e) { console.warn('[3D] Editor-Anbindung fehlgeschlagen', e); }
@@ -1783,9 +2802,9 @@
     }
 
     global.Smarthome3D = {
-        version: '3.3', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.4', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
-        _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
+        _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
 
     boot();
