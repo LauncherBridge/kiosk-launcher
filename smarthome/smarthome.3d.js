@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.4)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.5)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.ui.js:
  *     <script src="smarthome.3d.js"></script>
@@ -43,6 +43,11 @@
  * (centerView/centerViewOnFloor); ohne diese Methoden im Editor bleibt es beim nachträglichen Verkleinern (rfit).
  * Übergabe Ansicht → Editor: Beim Klick auf "Editor öffnen" übernimmt der Editor 2D/3D, Drehung, Kippung (Drehen/Kippen) sowie Zoom und Lage der Ansicht
  * (Zoom als Vielfaches der jeweiligen Einpassung; derselbe Weltpunkt in der Mitte der nutzbaren Fläche).
+ * NEU in 3.5 – Alle übrigen Elemente als echte Modelle: Garderobe, Kamin, Klavier, Küchengeräte, Haushalt & Klima, Fernseher/Monitor (Bild
+ *   bei eingeschaltetem Gerät), Büro, Installation (Steckdose, Schalter, Kamera …), Lampen, Smart-Container, Gartenmöbel, Zaun; Toilette,
+ *   Waschbecken und Pendelleuchte überarbeitet. Treppe mit Ecke (L-Form, Viertelpodest, Wende links/rechts) und Treppen nach oben ODER
+ *   nach unten (Öffnung im Boden). Seitenleiste: Elemente alphabetisch sortiert, Suchfeld über alle Elemente. Bilderrahmen: Einpassung
+ *   (füllen / ganz zeigen / strecken) wirkt jetzt auch in 3D.
  * NEU in 3.4 – Möbel und Objekte als zusammengesetzte Körper (kein Quader / keine Säule mehr)
  *   Sofa und Sessel (Unterbau, Armlehnen, Lehne, Sitz- und Rückenkissen) · Ecksofa (L-Form: Seite A und B, Sitztiefe je Seite, Ecke links/rechts) · Stühle mit Lehne ·
  *   Tische mit vier Beinen (Zarge, Platte) · Rundtisch · Treppe mit Stufen und Geländer · Lautsprecher (Gehäuse mit runden Membranen) und Smart Speaker (rund) ·
@@ -381,7 +386,7 @@
         lampe_decke: [232, 8], lampe_pendel: [165, 65], lampe_kronleuchter: [150, 80], lampe_spot: [237, 3], lampe_schiene: [225, 15], lampe_steh: [0, 155],
         lampe_tisch: [75, 35], lampe_schreibtisch: [75, 40], lampe_nachttisch: [50, 30], lampe_wand: [150, 20], lampe_led: [237, 3], lampe_roehre: [232, 8],
         smartcontainer: [0, 20], smartbox: [0, 20], platzhalter: [0, 20], pflanze: [0, 80], markise: [200, 10], gartenmoebel: [0, 80], zaun: [0, 120],
-        ecksofa: [0, 85], bilderrahmen: [130, 60], spiegel: [100, 90], wanduhr: [190, 30], zimmerpflanze: [0, 120], vase: [0, 45], smartspeaker: [0, 22]
+        ecksofa: [0, 85], bilderrahmen: [130, 60], spiegel: [100, 90], wanduhr: [190, 30], zimmerpflanze: [0, 120], vase: [0, 45], smartspeaker: [0, 22], treppe_ecke: [0, 240]
     };
     const CIRCLE = new Set(['rundtisch', 'barhocker', 'buerostuhl', 'kaffeemaschine', 'wasserkocher', 'saugroboter', 'luftreiniger', 'ventilator', 'boiler', 'zimmerpflanze', 'vase', 'smartspeaker',
         'steckdose', 'lichtschalter', 'thermostat', 'kamera', 'bewegungsmelder', 'rauchmelder', 'tuerklingel', 'lampe_decke', 'lampe_pendel', 'lampe_kronleuchter', 'lampe_spot',
@@ -506,9 +511,9 @@
                 const pos = clamp(num(o.pos) || 0, 0, 100), dl = hpx, wl = wpx, rd = Math.max(dl * 0.12, 2 * u), ext = rd + (dl - rd) * pos / 100;
                 pts = [loc(-wl / 2, -dl / 2), loc(wl / 2, -dl / 2), loc(wl / 2, -dl / 2 + rd), loc(-wl / 2, -dl / 2 + rd)];
                 awn = { pos: pos, dl: dl, wl: wl, rd: rd, ext: ext, loc: loc };
-            } else if (o.type === 'ecksofa') {                                          // L-förmiger Grundriss
-                const Wc = (o.w || 24) * CM, Dc = (o.h || 24) * CM, Ld = lDims(Wc, Dc, o.el);
-                pts = lOutline(Wc, Dc, Ld.tA, Ld.tB, Ld.s).map(q => loc(q[0] / CM * u, q[1] / CM * u));
+            } else if (L_TYPES[o.type]) {                                                 // L-förmiger Grundriss (Ecksofa, Ecktreppe)
+                const Wc = (o.w || 24) * CM, Dc = (o.h || 24) * CM;
+                pts = lOutlineOf(o.type, Wc, Dc, o.el).map(q => loc(q[0] / CM * u, q[1] / CM * u));
             } else if (circle) {
                 for (let i = 0; i < 22; i++) { const a = i / 22 * Math.PI * 2; pts.push(loc(Math.cos(a) * wpx / 2, Math.sin(a) * hpx / 2)); }
             } else {
@@ -783,8 +788,8 @@
             const tex = p.tex && p.tex.ready ? p.tex : null;
             if (!tex) { tracePoly(ctx, quadPts); ctx.fillStyle = 'rgba(230,226,216,0.9)'; ctx.fill(); return; }
             const sz = pmax(Math.hypot(quadPts[1][0] - quadPts[0][0], quadPts[1][1] - quadPts[0][1]), Math.hypot(quadPts[3][0] - quadPts[0][0], quadPts[3][1] - quadPts[0][1]));
-            const n = moving ? 2 : (sz < 40 ? 1 : (sz < 120 ? 3 : (sz < 260 ? 5 : 7))), fr = p.fit || { sx: 0, sy: 0, sw: tex.w, sh: tex.h, qu: [0, 1], qv: [0, 1] };
-            const qu = fr.qu, qv = fr.qv, at = (uu, vv) => { const pt = at0(qu[0] + (qu[1] - qu[0]) * uu, qv[0] + (qv[1] - qv[0]) * vv); return P(pt[0], pt[1], pt[2]); };
+            const n = moving ? 2 : (sz < 40 ? 1 : (sz < 120 ? 3 : (sz < 260 ? 5 : 7))), fr = p.fit || (p.ar ? fitRect(tex.w, tex.h, p.ar, p.mode || 'cover') : { sx: 0, sy: 0, sw: tex.w, sh: tex.h, qu: [0, 1], qv: [0, 1] });
+            const qu = [fr.qu[1], fr.qu[0]], qv = fr.qv, at = (uu, vv) => { const pt = at0(qu[0] + (qu[1] - qu[0]) * uu, qv[0] + (qv[1] - qv[0]) * vv); return P(pt[0], pt[1], pt[2]); };
             ctx.save(); ctx.imageSmoothingEnabled = true; tracePoly(ctx, [at(0, 0), at(1, 0), at(1, 1), at(0, 1)]); ctx.clip();
             drawTexMesh(ctx, tex, at, { sx: fr.sx, sy: fr.sy, sw: fr.sw, sh: fr.sh }, n);
             ctx.restore();
@@ -792,6 +797,15 @@
             if (f < 0.98) { tracePoly(ctx, [at(0, 0), at(1, 0), at(1, 1), at(0, 1)]); ctx.fillStyle = 'rgba(0,0,0,' + (0.22 * (0.98 - f)).toFixed(3) + ')'; ctx.fill(); }
         };
         const draw = p => { switch (p.k) { case 'box': return drawBox(p); case 'cyl': return drawCyl(p); case 'prism': return drawPrism(p); case 'poly': return drawPoly(p); case 'line': return drawLine(p); case 'glow': return lit ? drawGlow(p) : null; case 'tex': return drawTex(p); default: return null; } };
+        if (parts.clip) {                                                                    // 3.5: Teile unter dem Boden (Treppe nach unten) nur in der Öffnung zeigen
+            const cq = parts.clip.map(q => P(q[0], q[1], 0));
+            ctx.save(); tracePoly(ctx, cq); ctx.clip();
+            parts.forEach((p, i) => { if (p.under === 1) draw(p); });
+            order.forEach(i => { if (parts[i].under === 2) { draw(parts[i]); (kids[i] || []).forEach(j => draw(parts[j])); } });
+            ctx.restore();
+            order.forEach(i => { if (!parts[i].under) { draw(parts[i]); (kids[i] || []).forEach(j => draw(parts[j])); } });
+            return;
+        }
         order.forEach(i => { draw(parts[i]); (kids[i] || []).forEach(j => draw(parts[j])); });
     }
     // Sichtbare Randlinie des Auswahlrahmens (Quader um das Objekt)
@@ -812,7 +826,7 @@
     }
     function modelKey(o, lod) {
         const e = o.el || {};
-        return [o.type, Math.round(o.wCm * 10), Math.round(o.dCm * 10), Math.round(o.hCm * 10), lod, o.color || '', o.lit ? 1 : 0, o.lamp ? 1 : 0, e.corner || '', e.legA || '', e.legB || '', imgKeyOf(e), e.imgFit || '', e.id || o.id || ''].join('|');
+        return [o.type, Math.round(o.wCm * 10), Math.round(o.dCm * 10), Math.round(o.hCm * 10), lod, o.color || '', o.lit ? 1 : 0, o.lamp ? 1 : 0, e.corner || '', e.legA || '', e.legB || '', e.stairDir || '', imgKeyOf(e), e.imgFit || '', e.id || o.id || ''].join('|');
     }
     function modelParts(o, lod) {
         const key = modelKey(o, lod);
@@ -861,7 +875,7 @@
     }
     const PF = (pts, col, o) => PP(orient(pts, 1, 1), col, o);          // Fläche, die nach vorn (+y) zeigt
     const PU = (pts, col, o) => PP(orient(pts, 2, 1), col, o);          // Fläche, die nach oben (+z) zeigt
-    // Vorderseite (Normale +y): Viereck links unten (aus Sicht des Betrachters = +x) → rechts unten → rechts oben → links oben
+    // Vorderseite (Normale +y): Viereck +x unten → -x unten → -x oben → +x oben (vom Betrachter aus ist +x rechts)
     const frontQuad = (x0, x1, z0, z1, y) => [[x1, y, z0], [x0, y, z0], [x0, y, z1], [x1, y, z1]];
     // Fläche ohne Dicke auf der Vorderseite eines Teils (Fugen, Griffe, Scheiben)
     const decalFront = (x0, x1, z0, z1, y, col, o) => PP(frontQuad(x0, x1, z0, z1, y), col, o);
@@ -914,6 +928,11 @@
     function lOutline(W, D, tA, tB, s) {
         const p = [[-W / 2, -D / 2], [W / 2, -D / 2], [W / 2, D / 2], [W / 2 - tB, D / 2], [W / 2 - tB, -D / 2 + tA], [-W / 2, -D / 2 + tA]];
         return s < 0 ? p.map(q => [-q[0], q[1]]).reverse() : p;
+    }
+    const L_TYPES = { ecksofa: 1, treppe_ecke: 1 };
+    function lOutlineOf(type, W, D, el) {                                                  // Umriss (cm) eines L-förmigen Objekts
+        if (type === 'treppe_ecke') { const b = clamp(pickN(el && el.legA, 95), 60, pmax(61, pmin(W, D) - 30)); return lOutline(W, D, b, b, (el && el.corner === 'left') ? -1 : 1); }
+        const L = lDims(W, D, el); return lOutline(W, D, L.tA, L.tB, L.s);
     }
     M('ecksofa', c => {
         const W = c.W, D = c.D, H = c.H, P = collector(), el = c.el || {}, L = lDims(W, D, el), s = L.s, tA = L.tA, tB = L.tB;
@@ -1233,8 +1252,8 @@
         const W = c.W, D = pmax(3, c.D), P = collector(), r = W / 2, y0 = -D / 2, y1 = D / 2, n = c.lod >= 2 ? 28 : 16;
         xzDisc(P, 0, r, r, r, y0, y1, n, shade(c.col, 0.9), shade(c.col, 1.0));
         const face = P.add(PP(ringPts(0, y1 + 0.06, r, r * 0.86, r * 0.86, 'xz', n), PAPER)), g = y1 + 0.12;
-        // Betrachter sieht +x links: Richtung "rechts im Bild" ist -x. Winkel th gemessen im Uhrzeigersinn von 12 Uhr.
-        const pt = (th, rad, side) => [-Math.sin(th) * rad - Math.cos(th) * (side || 0), g, r + Math.cos(th) * rad - Math.sin(th) * (side || 0)];
+        // Bildschirm-y zeigt nach unten: vom Betrachter aus ist +x rechts. Winkel th gemessen im Uhrzeigersinn von 12 Uhr.
+        const pt = (th, rad, side) => [Math.sin(th) * rad + Math.cos(th) * (side || 0), g, r + Math.cos(th) * rad - Math.sin(th) * (side || 0)];
         if (c.lod >= 2) {
             for (let i = 0; i < 12; i++) { const th = i / 12 * Math.PI * 2, w = i % 3 ? 0.45 : 0.8, r0 = r * (i % 3 ? 0.72 : 0.66), r1 = r * 0.8; P.add(PF([pt(th, r0, -w), pt(th, r0, w), pt(th, r1, w), pt(th, r1, -w)], DARK, { host: face })); }
             const hand = (th, len, w) => P.add(PF([pt(th, -r * 0.08, -w), pt(th, -r * 0.08, w), pt(th, len, w * 0.35), pt(th, len, -w * 0.35)], DARK, { host: face }));
@@ -1271,6 +1290,637 @@
     });
 
 
+    // ==================================================================
+    // 3.5: Weitere Modelle – Möbel (Garderobe, Kamin, Klavier), Küche, Haushalt & Klima, Unterhaltung & Büro, Installation,
+    //   Lampen, Smart-Device-Container, Garten. Überarbeitet: Toilette, Waschbecken, Pendelleuchte, Treppe (+ nach unten),
+    //   neu: Treppe mit Ecke (L-Form, Viertelpodest, Wende links/rechts, nach oben oder nach unten).
+    //   Farben: Geräte zeigen ihre echte Farbe (Weiß, Edelstahl, Schwarz). Hat jemand eine eigene Farbe gewählt, gilt diese.
+    // ------------------------------------------------------------------
+    const WHITE = [238, 240, 244], STEEL = [196, 200, 208], INOX = [206, 210, 216], GLASS = [22, 24, 30], BLK = [34, 34, 38], WOOD = [176, 141, 106], COPPER = [190, 120, 80];
+    function isCustomCol(c) {
+        const e = c.el || {}; if (!e.color) return false;
+        const d = (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(c.type) : null;
+        return !d || String(d.color || '').toLowerCase() !== String(e.color).toLowerCase();
+    }
+    const colOf = (c, dflt) => isCustomCol(c) ? c.col : dflt;
+    const sideQuad = (x, y0, y1, z0, z1, sign, col, o) => PP(orient([[x, y0, z0], [x, y1, z0], [x, y1, z1], [x, y0, z1]], 0, sign), col, o);
+    const topQuad = (x0, x1, y0, y1, z, col, o) => PU([[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], col, o);
+    const ringF = (cx, y, cz, r, col, o, n) => PP(ringPts(cx, y, cz, r, r, 'xz', n || 18), col, o);
+    const ringU = (cx, cy, z, rx, ry, col, o, n) => PP(ringPts(cx, cy, z, rx, ry, 'xy', n || 18), col, o);
+    const LED_ON = [90, 235, 150], LED_OFF = [70, 74, 80];
+    // Bild für eingeschaltete Bildschirme (Fernseher, Monitor)
+    function screenCanvas(seed) {
+        const w = 320, h = 180, cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        const x = cv.getContext('2d'), pal = [['#1d3b7a', '#3f86c9', '#f2b25c', '#173055'], ['#2a1846', '#7a4fb5', '#f07fa8', '#1d1233'], ['#0f3d3a', '#2f9e8f', '#f4d27a', '#0b2a28']][seed % 3];
+        const g = x.createLinearGradient(0, 0, 0, h); g.addColorStop(0, pal[0]); g.addColorStop(0.62, pal[1]); g.addColorStop(1, pal[3]); x.fillStyle = g; x.fillRect(0, 0, w, h);
+        const s = x.createRadialGradient(w * 0.68, h * 0.42, 4, w * 0.68, h * 0.42, 70); s.addColorStop(0, pal[2]); s.addColorStop(1, 'rgba(0,0,0,0)'); x.fillStyle = s; x.fillRect(0, 0, w, h);
+        x.fillStyle = pal[3]; x.beginPath(); x.moveTo(0, h * 0.78); x.quadraticCurveTo(w * 0.3, h * 0.6, w * 0.55, h * 0.74); x.quadraticCurveTo(w * 0.8, h * 0.86, w, h * 0.7); x.lineTo(w, h); x.lineTo(0, h); x.closePath(); x.fill();
+        x.fillStyle = 'rgba(255,255,255,0.85)'; x.fillRect(w * 0.06, h * 0.08, w * 0.16, 6); x.fillStyle = 'rgba(255,255,255,0.5)'; x.fillRect(w * 0.06, h * 0.08 + 10, w * 0.1, 4);
+        return cv;
+    }
+    // Bildschirm auf der Vorderseite (y) eines Teils: aus = dunkles Glas mit Spiegelung, an = Bild
+    function screenFace(P, host, x0, x1, z0, z1, y, lit, seed) {
+        if (lit) { const key = 'scr:' + (seed % 3), tex = getTex(key, () => screenCanvas(seed)); P.add(PT([[x1, y, z1], [x0, y, z1], [x0, y, z0], [x1, y, z0]], key, { host: host, tex: tex })); }
+        else {
+            P.add(decalFront(x0, x1, z0, z1, y, [18, 20, 26], { host: host, raw: true, a: 1 }));
+            const w = x1 - x0, h = z1 - z0;
+            P.add(PF([[x1 - w * 0.1, y + 0.02, z1], [x1 - w * 0.32, y + 0.02, z1], [x1 - w * 0.62, y + 0.02, z0], [x1 - w * 0.4, y + 0.02, z0]], [255, 255, 255], { host: host, raw: true, a: 0.07 }));
+            if (h > 0) { /* Glanz */ }
+        }
+    }
+    // ---- Möbel ------------------------------------------------------------
+    M('garderobe', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), wood = colOf(c, WOOD), dark = shade(wood, 0.82), bh = clamp(H * 0.23, 36, 48), pt = 2.5;
+        const bench = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, bh, wood));                                      // Sitzbank mit Schuhfach
+        if (c.lod >= 2) {
+            P.add(decalFront(-W / 2 + 3, W / 2 - 3, 4, bh - 8, D / 2 + 0.05, shade(wood, 0.45), { host: bench }));
+            const n = pmax(2, Math.round(W / 28));
+            for (let i = 0; i < n; i++) { const x = -W / 2 + 6 + (i + 0.5) * (W - 12) / n; P.add(decalFront(x - 5, x + 5, 5, 11, D / 2 + 0.1, [[60, 50, 44], [120, 60, 50], [40, 60, 90]][i % 3], { host: bench })); }
+        }
+        P.add(PB(-W / 2, W / 2, -D / 2, -D / 2 + pt, bh, H - 4, dark));                                         // Rückwand
+        P.add(PB(-W / 2, W / 2, -D / 2, -D / 2 + D * 0.85, H - 4, H, wood));                                     // Hutablage
+        const hz = H - 34, nh = pmax(2, Math.round(W / 24));
+        for (let i = 0; i < nh; i++) { const x = -W / 2 + (i + 0.5) * W / nh; P.add(PB(x - 1, x + 1, -D / 2 + pt, -D / 2 + pt + 5, hz, hz + 3, METAL)); }
+        if (c.lod >= 2) {
+            const cols = [[70, 90, 120], [150, 70, 60], [90, 110, 80]], nc = pmin(3, nh);
+            for (let i = 0; i < nc; i++) { const x = -W / 2 + (i * 2 + 0.5) * W / nh; if (x > W / 2 - 8) break; const cw = pmin(24, W / nh * 0.9); P.add(PB(x - cw / 2, x + cw / 2, -D / 2 + pt, -D / 2 + pt + 9, bh + 22, hz, cols[i % 3])); }
+        }
+        return P;
+    });
+    M('kamin', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), st = colOf(c, [206, 198, 188]);
+        P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, 5, shade(st, 0.78)));                                         // Sockel (Funkenschutz)
+        const body = P.add(PB(-W / 2 + 4, W / 2 - 4, -D / 2, D / 2 - 8, 5, H - 7, st));
+        P.add(PB(-W / 2, W / 2, -D / 2, D / 2 - 5, H - 7, H, shade(st, 1.08)));                                 // Sims
+        const y = D / 2 - 8 + 0.05, ox = pmin(W * 0.32, 40), oz0 = 11, oz1 = pmin(H * 0.62, H - 18);
+        P.add(decalFront(-ox - 3, ox + 3, oz0 - 3, oz1 + 3, y, shade(st, 0.7), { host: body }));
+        P.add(decalFront(-ox, ox, oz0, oz1, y + 0.05, [26, 20, 18], { host: body, raw: true, a: 1 }));        // Brennraum
+        if (c.lod >= 2) {
+            P.add(decalFront(-ox * 0.75, ox * 0.75, oz0, oz0 + (oz1 - oz0) * 0.4, y + 0.1, [120, 44, 18], { host: body, raw: true, a: 0.55 }));
+            P.add(decalFront(-ox * 0.6, ox * 0.2, oz0 + 1, oz0 + 5, y + 0.15, [92, 62, 44], { host: body }));     // Holzscheite
+            P.add(decalFront(-ox * 0.1, ox * 0.65, oz0 + 3, oz0 + 7, y + 0.18, [110, 74, 50], { host: body }));
+            const f = (x, w, h, col, a, d) => P.add(PF([[x + w, y + d, oz0 + 5], [x - w, y + d, oz0 + 5], [x, y + d, oz0 + 5 + h]], col, { host: body, raw: true, a: a }));
+            f(-ox * 0.25, 6, (oz1 - oz0) * 0.55, [255, 128, 40], 0.9, 0.22); f(ox * 0.2, 5, (oz1 - oz0) * 0.45, [255, 150, 50], 0.9, 0.24); f(0, 3.5, (oz1 - oz0) * 0.35, [255, 222, 120], 0.95, 0.26);
+        }
+        return P;
+    });
+    M('klavier', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), body = colOf(c, [26, 26, 30]), key = [246, 244, 236], kz0 = clamp(H * 0.55, 58, 66), kz1 = kz0 + 8;
+        const dc = clamp(D * 0.58, 26, 40), cy1 = -D / 2 + dc;
+        const cs = P.add(PB(-W / 2, W / 2, -D / 2, cy1, 0, H, body));                                             // Gehäuse
+        [-1, 1].forEach(q => {
+            const xa = q < 0 ? -W / 2 : W / 2 - 4, xb = xa + 4;
+            P.add(PB(xa, xb, cy1, D / 2, kz0 - 4, kz1 + 6, body));                                                 // Backen
+            P.add(PB(xa + 0.5, xb - 0.5, D / 2 - 5, D / 2 - 1, 0, kz0 - 4, body));                                  // Beine
+        });
+        P.add(PB(-W / 2 + 4, W / 2 - 4, cy1, D / 2, kz0, kz1 - 2, body));                                          // Spieltisch
+        P.add(PB(-W / 2 + 4, W / 2 - 4, cy1, cy1 + 7, kz1 - 2, kz1 + 5, body));                                    // Tastenklappe (offen)
+        const kb = P.add(PB(-W / 2 + 4, W / 2 - 4, cy1 + 7, D / 2 - 0.4, kz1 - 2, kz1, key));                       // weiße Tasten
+        if (c.lod >= 2) {
+            const x0 = -W / 2 + 4, kw = W - 8, nW = pmax(14, Math.round(kw / 2.35)), ww = kw / nW, yb = cy1 + 7, yf = D / 2 - 0.4, yk = yb + (yf - yb) * 0.6;
+            for (let i = 0; i < nW - 1; i++) { const m = i % 7; if (m === 2 || m === 6) continue; const xx = x0 + (i + 1) * ww; P.add(topQuad(xx - ww * 0.3, xx + ww * 0.3, yb, yk, kz1 + 0.06, [22, 22, 24], { host: kb })); }
+            P.add(decalFront(-W * 0.36, W * 0.36, kz1 + 9, kz1 + 26, cy1 + 0.05, shade(body, 1.5), { host: cs }));   // Notenpult
+            P.add(decalFront(-W * 0.12, -0.5, kz1 + 10, kz1 + 25, cy1 + 0.1, PAPER, { host: cs })); P.add(decalFront(0.5, W * 0.12, kz1 + 10, kz1 + 25, cy1 + 0.1, PAPER, { host: cs }));
+            [-6, 0, 6].forEach(x => P.add(PB(x - 1.6, x + 1.6, cy1, cy1 + 7, 2, 3.4, BRASS)));                       // Pedale
+            P.add(PF([[W / 2 - 6, cy1 + 0.15, H - 4], [W / 2 - 22, cy1 + 0.15, H - 4], [-W / 2 + 30, cy1 + 0.15, kz1 + 30], [-W / 2 + 46, cy1 + 0.15, kz1 + 30]], [255, 255, 255], { host: cs, raw: true, a: 0.06 }));
+        }
+        return P;
+    });
+    // ---- Küche ----------------------------------------------------------------
+    function fridge(c, o) {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, o.col || INOX), dcol = shade(col, 1.05), fd = 3.2;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2 - fd, 0, H, shade(col, 0.92)));
+        P.add(decalFront(-W / 2 + 1, W / 2 - 1, 0, 3.5, D / 2 - fd + 0.05, [40, 40, 44], { host: bd }));          // Sockelblende
+        const splits = o.splits || [], zs = [4].concat(splits.map(f => H * f)).concat([H - 0.6]), hx = W / 2 - 5;
+        for (let i = 0; i < zs.length - 1; i++) {
+            const z0 = zs[i] + (i ? 0.5 : 0), z1 = zs[i + 1] - 0.5, dr = P.add(PB(-W / 2 + 0.4, W / 2 - 0.4, D / 2 - fd, D / 2, z0, z1, dcol));
+            if (o.drawers) P.add(PB(-W * 0.3, W * 0.3, D / 2, D / 2 + 2.4, z1 - 5, z1 - 3.4, METAL));
+            else { const top = i === zs.length - 2, a = top ? z0 + 4 : z1 - 4 - pmin(40, (z1 - z0) * 0.5), b = top ? z0 + 4 + pmin(40, (z1 - z0) * 0.5) : z1 - 4; P.add(PB(hx - 1, hx + 1, D / 2, D / 2 + 2.6, a, b, METAL)); }
+            if (c.lod >= 2 && i === zs.length - 2 && o.display) P.add(decalFront(-W / 2 + 5, -W / 2 + 17, z1 - 12, z1 - 6, D / 2 + 0.05, c.lit ? [80, 200, 255] : [36, 38, 44], { host: dr, raw: true, a: 1 }));
+        }
+        return P;
+    }
+    M('kuehlschrank', c => fridge(c, { splits: [0.38], display: true }));
+    M('gefrierschrank', c => fridge(c, { splits: [0.36, 0.68], drawers: true, col: WHITE, display: true }));
+    M('herd', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, INOX), lit = c.lit, tt = 3.5;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2 - 1, 0, H - tt, col));
+        const top = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, H - tt, H, GLASS));                                      // Glaskeramik
+        const yF = D / 2 - 1 + 0.05, dz0 = 12, dz1 = H - tt - 16;
+        P.add(decalFront(-W / 2 + 2, W / 2 - 2, 2, dz0 - 2, yF, shade(col, 0.82), { host: bd, stroke: 'rgba(0,0,0,0.35)' }));   // Schublade
+        P.add(decalFront(-W / 2 + 2, W / 2 - 2, dz0, dz1, yF, [36, 36, 40], { host: bd }));                       // Backofentür
+        P.add(decalFront(-W / 2 + 8, W / 2 - 8, dz0 + 5, dz1 - 7, yF + 0.05, lit ? [255, 150, 60] : [12, 12, 16], { host: bd, raw: true, a: lit ? 0.85 : 1 }));
+        P.add(decalFront(-W / 2 + 2, W / 2 - 2, dz1 + 4, H - tt - 1, yF, [44, 44, 50], { host: bd }));             // Bedienblende
+        if (c.lod >= 2) for (let i = 0; i < 5; i++) { const x = -W / 2 + 7 + i * (W - 14) / 4; P.add(ringF(i === 2 ? 0 : x, yF + 0.08, (dz1 + H - tt) / 2 + 1.5, 1.6, i === 2 ? (lit ? [255, 160, 80] : [80, 84, 92]) : [190, 194, 200], { host: bd }, 12)); }
+        P.add(PB(-W * 0.36, W * 0.36, D / 2, D / 2 + 2.6, dz1 - 3.4, dz1 - 1.8, METAL));                         // Griff
+        const z = H + 0.05, rr = pmin(W, D) * 0.15;
+        [[-W * 0.24, -D * 0.2, 1], [W * 0.24, -D * 0.2, 0.8], [-W * 0.24, D * 0.2, 0.8], [W * 0.24, D * 0.2, 1]].forEach((b, i) => {
+            P.add(ringU(b[0], b[1], z, rr * b[2], rr * b[2], [70, 70, 76], { host: top }, 20));
+            P.add(ringU(b[0], b[1], z + 0.04, rr * b[2] * 0.82, rr * b[2] * 0.82, lit && i % 2 === 0 ? [230, 70, 40] : [30, 30, 34], { host: top, raw: !!(lit && i % 2 === 0), a: 1 }, 20));
+            if (lit && i % 2 === 0) P.add(PG(b[0], b[1], z, rr * 1.4, [255, 90, 40], 0.45));
+        });
+        if (lit) P.add(PG(0, D / 2, (dz0 + dz1) / 2, W * 0.3, [255, 150, 60], 0.35));
+        return P;
+    });
+    M('backofen', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, INOX), lit = c.lit, yF = D / 2 + 0.05;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, H, [40, 40, 46]));
+        P.add(decalFront(-W / 2 + 0.6, W / 2 - 0.6, H - 10, H - 0.6, yF, col, { host: bd }));                     // Blende
+        P.add(decalFront(-W * 0.12, W * 0.12, H - 8, H - 3, yF + 0.05, lit ? [255, 170, 80] : [20, 22, 26], { host: bd, raw: true, a: 1 }));
+        P.add(decalFront(-W / 2 + 0.6, W / 2 - 0.6, 0.6, H - 10.6, yF, [30, 30, 34], { host: bd }));
+        P.add(decalFront(-W / 2 + 7, W / 2 - 7, 6, H - 20, yF + 0.05, lit ? [255, 150, 60] : [10, 10, 14], { host: bd, raw: true, a: lit ? 0.85 : 1 }));
+        P.add(PB(-W * 0.38, W * 0.38, D / 2, D / 2 + 2.6, H - 15, H - 13.4, METAL));
+        if (lit) P.add(PG(0, D / 2, H * 0.4, W * 0.35, [255, 150, 60], 0.35));
+        return P;
+    });
+    M('mikrowelle', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, INOX), lit = c.lit, yF = D / 2 + 0.05;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, H, col));
+        const px = W / 2 - W * 0.28;                                                                               // Bedienfeld rechts (vom Betrachter aus: +x)
+        P.add(decalFront(-W / 2 + 1.5, px - 1, 1.5, H - 1.5, yF, [28, 28, 32], { host: bd }));
+        P.add(decalFront(-W / 2 + 5, px - 5, 5, H - 5, yF + 0.05, lit ? [255, 214, 120] : [12, 12, 16], { host: bd, raw: true, a: lit ? 0.8 : 1 }));
+        P.add(decalFront(px + 2, W / 2 - 2.5, H - 8, H - 4, yF, lit ? [90, 200, 255] : [20, 22, 26], { host: bd, raw: true, a: 1 }));
+        if (c.lod >= 2) for (let j = 0; j < 3; j++) P.add(decalFront(px + 3, W / 2 - 3, H - 12 - j * 4, H - 10 - j * 4, yF, [60, 62, 68], { host: bd }));
+        if (lit) P.add(PG(-W * 0.1, D / 2, H / 2, W * 0.25, [255, 214, 120], 0.3));
+        return P;
+    });
+    M('geschirrspueler', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, INOX), yF = D / 2 + 0.05;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, H, col));
+        P.add(decalFront(-W / 2 + 0.5, W / 2 - 0.5, 0, 9, yF, [40, 40, 44], { host: bd }));
+        P.add(decalFront(-W / 2 + 0.5, W / 2 - 0.5, H - 9, H - 0.5, yF, [44, 44, 50], { host: bd }));
+        P.add(decalFront(-W * 0.3, W * 0.3, H - 7, H - 3, yF + 0.05, c.lit ? [90, 220, 160] : [22, 24, 28], { host: bd, raw: true, a: 1 }));
+        P.add(decalFront(-W * 0.3, W * 0.3, H - 13, H - 11.5, yF, [30, 30, 34], { host: bd }));                    // Griffmulde
+        return P;
+    });
+    M('dunstabzug', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, INOX), ch = pmin(7, H * 0.3);
+        const can = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, ch, col));
+        P.add(PB(-W * 0.36, W * 0.36, -D / 2, D * 0.2, ch, ch + 5, shade(col, 0.96)));
+        P.add(PB(-W * 0.17, W * 0.17, -D / 2, -D / 2 + D * 0.5, ch + 5, H, shade(col, 0.92)));                     // Kamin
+        if (c.lod >= 2) for (let i = 0; i < 3; i++) P.add(ringF(-W * 0.3 + i * 4.5, D / 2 + 0.05, ch / 2, 1, [60, 64, 70], { host: can }, 10));
+        if (c.lit) { P.add(PG(-W * 0.25, 0, 0, W * 0.3, [255, 232, 160], 0.4)); P.add(PG(W * 0.25, 0, 0, W * 0.3, [255, 232, 160], 0.4)); }
+        return P;
+    });
+    M('kaffeemaschine', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [48, 48, 54]), w2 = pmin(W, D) * 0.42, yb = -D / 2 + D * 0.5, yf = D / 2 - 1.5, hz = H * 0.7;
+        P.add(PB(-w2, w2, -D / 2 + 1, yb, 0, H, col));                                                             // Turm
+        const head = P.add(PB(-w2, w2, yb, yf, hz, H, shade(col, 1.08)));                                          // Brühkopf
+        P.add(PB(-w2 + 0.5, w2 - 0.5, yb, yf, 0, 2.2, [70, 72, 78]));                                              // Abtropfschale
+        const cy = (yb + yf) / 2;
+        P.add(PC(0, cy, 2.6, 2.6, 2.2, 9.5, WHITE, { seg: 14, rt: 1.18 }));                                       // Tasse
+        P.add(PB(-1.2, 1.2, cy - 1.2, cy + 1.2, hz - 2.5, hz, METAL));
+        P.add(decalFront(-w2 + 1.5, w2 - 1.5, hz + 2, H - 2, yf + 0.05, c.lit ? [120, 210, 255] : [26, 28, 32], { host: head, raw: true, a: 1 }));
+        if (c.lod >= 2) P.add(PU(ringPts(0, -D / 2 + 1 + (yb + D / 2 - 1) / 2, H + 0.05, w2 * 0.6, (yb + D / 2 - 1) * 0.35, 'xy', 14), shade(col, 1.25), { host: 0 }));
+        return P;
+    });
+    M('wasserkocher', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [222, 224, 230]), r = pmin(W, D) / 2 * 0.8;
+        P.add(PC(0, 0, r, r, 0, 2.2, BLK, { seg: 20 }));
+        const bd = P.add(PC(0, 0, r * 0.86, r * 0.86, 2.2, H - 3, col, { seg: 20, rt: 0.82 }));
+        P.add(PC(0, 0, r * 0.68, r * 0.68, H - 3, H, shade(col, 0.88), { seg: 18, rt: 0.6 }));
+        P.add(PL([[0, -r * 0.82, 6], [0, -r * 0.82 - 5, 8], [0, -r * 0.7 - 5, H - 5], [0, -r * 0.6, H - 2.5]], 2.2, BLK));
+        P.add(PP([[-1.6, r * 0.7, H - 4], [1.6, r * 0.7, H - 4], [0, r * 0.7 + 4, H - 2.5]], shade(col, 0.95), { two: true }));
+        if (c.lit) P.add(PG(0, 0, 2, r * 1.6, [90, 170, 255], 0.5));
+        return P;
+    });
+    // ---- Haushalt & Klima --------------------------------------------------------
+    function washer(c, dryer) {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), lit = c.lit, yF = D / 2 + 0.05;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, H, col));
+        P.add(decalFront(-W / 2 + 0.5, W / 2 - 0.5, H - 13, H - 0.6, yF, shade(col, 0.94), { host: bd, stroke: 'rgba(0,0,0,0.25)' }));
+        P.add(decalFront(-W / 2 + 3, -W / 2 + 3 + W * 0.3, H - 11, H - 3, yF + 0.05, shade(col, 0.86), { host: bd, stroke: 'rgba(0,0,0,0.3)' }));   // Waschmittelfach (links vom Betrachter)
+        P.add(decalFront(-W * 0.12, W * 0.12, H - 10, H - 5, yF + 0.05, lit ? [90, 200, 255] : [26, 28, 34], { host: bd, raw: true, a: 1 }));
+        P.add(ringF(W / 2 - 8, yF + 0.05, H - 7, 3.2, [200, 202, 208], { host: bd }, 14));
+        const r = pmin(W * 0.34, (H - 16) * 0.38), cz = (H - 13) * 0.5 + 1;
+        P.add(ringF(0, yF + 0.05, cz, r, [176, 180, 188], { host: bd }, 26));
+        P.add(ringF(0, yF + 0.1, cz, r * 0.8, lit ? (dryer ? [150, 120, 200] : [90, 150, 210]) : [40, 46, 56], { host: bd, raw: true, a: 1 }, 26));
+        if (c.lod >= 2) {
+            P.add(ringF(0, yF + 0.15, cz, r * 0.56, lit ? [200, 225, 250] : [70, 78, 90], { host: bd, raw: true, a: 0.6 }, 22));
+            P.add(PF([[r * 0.4, yF + 0.2, cz + r * 0.55], [r * 0.1, yF + 0.2, cz + r * 0.62], [-r * 0.5, yF + 0.2, cz - r * 0.3], [-r * 0.3, yF + 0.2, cz - r * 0.45]], [255, 255, 255], { host: bd, raw: true, a: 0.12 }));
+        }
+        P.add(decalFront(-W / 2 + 0.5, W / 2 - 0.5, 0, 4, yF, shade(col, 0.82), { host: bd }));
+        return P;
+    }
+    M('waschmaschine', c => washer(c, false));
+    M('trockner', c => washer(c, true));
+    M('saugroboter', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [46, 48, 54]), r = pmin(W, D) / 2;
+        const bd = P.add(PC(0, 0, r, r, 0, H - 2.5, col, { seg: 26 }));
+        P.add(ringU(0, 0, H - 2.5 + 0.05, r * 0.86, r * 0.86, shade(col, 1.5), { host: bd }, 26));
+        P.add(PC(0, -r * 0.3, r * 0.22, r * 0.22, H - 2.5, H, [28, 28, 32], { seg: 14 }));                      // Laserturm
+        P.add(ringU(0, r * 0.55, H - 2.5 + 0.1, 1.2, 1.2, c.lit ? LED_ON : LED_OFF, { host: bd, raw: true, a: 1 }, 10));
+        if (c.lit) P.add(PG(0, r * 0.55, H, 6, LED_ON, 0.6));
+        return P;
+    });
+    M('luftreiniger', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), r = pmin(W, D) / 2 * 0.92;
+        P.add(PC(0, 0, r, r, 0, H * 0.58, [196, 200, 206], { seg: 24 }));                                         // Ansauggitter
+        P.add(PC(0, 0, r, r, H * 0.58, H - 4, col, { seg: 24 }));
+        const top = P.add(PC(0, 0, r, r, H - 4, H, [70, 74, 82], { seg: 24 }));
+        P.add(ringU(0, 0, H + 0.05, r * 0.5, r * 0.5, [44, 46, 52], { host: top }, 20));
+        P.add(ringU(0, r * 0.75, H + 0.1, 1.4, 1.4, c.lit ? [90, 200, 255] : LED_OFF, { host: top, raw: true, a: 1 }, 10));
+        if (c.lit) P.add(PG(0, 0, H, r, [120, 200, 255], 0.35));
+        return P;
+    });
+    M('luftentfeuchter', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), yF = D / 2 + 0.05;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, H, col));
+        P.add(topQuad(-W / 2 + 3, W / 2 - 3, -D / 2 + 3, D / 2 - 6, H + 0.05, [70, 74, 82], { host: bd }));
+        P.add(decalFront(-W / 2 + 2, W / 2 - 2, 3, H * 0.42, yF, [180, 206, 230], { host: bd, raw: true, a: 0.55, stroke: 'rgba(0,0,0,0.25)' }));   // Wassertank
+        P.add(decalFront(-W * 0.2, W * 0.2, H - 8, H - 3, yF, c.lit ? LED_ON : [30, 32, 36], { host: bd, raw: true, a: 1 }));
+        return P;
+    });
+    M('ventilator', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), r = pmin(W, D) / 2, R = pmin(r * 0.95, H * 0.24), hc = H - R - 1;
+        P.add(PC(0, 0, r * 0.62, r * 0.62, 0, 2.5, shade(col, 0.9), { seg: 20 }));
+        P.add(PC(0, 0, 1.1, 1.1, 2.5, hc - 4, METAL, { seg: 8 }));
+        P.add(PC(0, -R * 0.45, 3.6, 3.6, hc - 4, hc + 4, shade(col, 0.95), { seg: 14 }));                          // Motor
+        const yb = -R * 0.12, yf = R * 0.12;
+        P.add(PL(ringPts(0, yb, hc, R, R, 'xz', 24), 0.7, METAL, { close: true }));
+        if (c.lit) P.add(PP(ringPts(0, 0, hc, R * 0.94, R * 0.94, 'xz', 24), [190, 215, 235], { two: true, raw: true, a: 0.35 }));
+        else for (let i = 0; i < 3; i++) { const a = i / 3 * Math.PI * 2 + 0.4, pt = (rr, da) => [Math.cos(a + da) * rr, 0, hc + Math.sin(a + da) * rr]; P.add(PP([pt(2, -0.5), pt(R * 0.9, -0.28), pt(R * 0.92, 0.22), pt(2, 0.5)], [176, 206, 228], { two: true, a: 0.9 })); }
+        P.add(PP(ringPts(0, yf - 0.4, hc, 2.4, 2.4, 'xz', 12), shade(col, 1.02), {}));
+        P.add(PL(ringPts(0, yf, hc, R, R, 'xz', 24), 0.7, METAL, { close: true }));
+        if (c.lod >= 2) for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2; P.add(PL([[0, yf, hc], [Math.cos(a) * R, yf, hc + Math.sin(a) * R]], 0.35, METAL)); }
+        return P;
+    });
+    M('klimaanlage', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), dd = pmin(D, 24), y0 = -D / 2, y1 = y0 + dd;
+        const bd = P.add(PB(-W / 2, W / 2, y0, y1 - 1.5, 0, H, shade(col, 0.95)));
+        const fr = P.add(PB(-W / 2 + 0.5, W / 2 - 0.5, y1 - 1.5, y1, H * 0.28, H - 0.5, col));
+        P.add(decalFront(-W / 2 + 3, W / 2 - 3, 1.2, H * 0.28 - 1.2, y1 - 1.5 + 0.05, [46, 48, 54], { host: bd }));   // Luftauslass
+        if (c.lod >= 2) P.add(PL([[-W / 2 + 4, y1 - 1.3, H * 0.15], [W / 2 - 4, y1 - 1.3, H * 0.15]], 0.8, [150, 154, 160], { host: bd }));
+        P.add(decalFront(-W / 2 + 4, -W / 2 + 12, H * 0.5, H * 0.5 + 4, y1 + 0.05, c.lit ? [90, 200, 255] : [200, 204, 210], { host: fr, raw: true, a: 1 }));
+        if (c.lit) P.add(PG(0, y1 + 6, H * 0.1, W * 0.3, [150, 210, 255], 0.25));
+        return P;
+    });
+    M('heizkoerper', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [242, 242, 246]), y0 = -D / 2 + 3, y1 = y0 + pmin(D - 3, 10);
+        [W * 0.3, -W * 0.3].forEach(x => { P.add(PB(x - 1.5, x + 1.5, -D / 2, y0, H * 0.2, H * 0.3, METAL)); P.add(PB(x - 1.5, x + 1.5, -D / 2, y0, H * 0.7, H * 0.8, METAL)); });
+        const bd = P.add(PB(-W / 2, W / 2, y0, y1, 0, H, c.lit ? [246, 222, 210] : col));
+        P.add(topQuad(-W / 2 + 1, W / 2 - 1, y0 + 1, y1 - 1, H + 0.05, shade(col, 0.72), { host: bd }));
+        if (c.lod >= 2) { const n = pmin(40, Math.round(W / 5)); for (let i = 1; i < n; i++) { const x = -W / 2 + i * W / n; P.add(PL([[x, y1 + 0.06, 3], [x, y1 + 0.06, H - 3]], 0.45, shade(col, 0.8), { host: bd })); } }
+        P.add(PC(-W / 2 + 5, (y0 + y1) / 2, 1.6, 1.6, H, H + 5, METAL, { seg: 10 }));
+        P.add(PC(-W / 2 + 5, (y0 + y1) / 2, 2.8, 2.8, H + 5, H + 11, WHITE, { seg: 14 }));                            // Thermostatkopf
+        if (c.lit) P.add(PG(0, y1, H * 0.6, W * 0.4, [255, 150, 90], 0.25));
+        return P;
+    });
+    M('heizluefter', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), yF = D / 2 + 0.05, lit = c.lit;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, H, col));
+        P.add(decalFront(-W / 2 + 3, W / 2 - 3, 3, H - 5, yF, lit ? [255, 120, 50] : [44, 46, 52], { host: bd, raw: !!lit, a: lit ? 0.85 : 1 }));
+        if (c.lod >= 2) for (let i = 1; i < 6; i++) { const z = 3 + i * (H - 8) / 6; P.add(PL([[-W / 2 + 3, yF + 0.05, z], [W / 2 - 3, yF + 0.05, z]], 0.6, shade(col, 0.9), { host: bd })); }
+        [-W * 0.2, W * 0.2].forEach(x => P.add(PC(x, -D * 0.2, 2, 2, H, H + 2.2, [60, 62, 68], { seg: 12 })));
+        if (lit) P.add(PG(0, D / 2 + 3, H / 2, W * 0.5, [255, 120, 50], 0.45));
+        return P;
+    });
+    M('boiler', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), r = pmin(W, D) / 2 * 0.94;
+        for (let i = 0; i < 3; i++) { const a = i / 3 * Math.PI * 2 + 0.5; P.add(PC(Math.cos(a) * r * 0.6, Math.sin(a) * r * 0.6, 1.6, 1.6, 0, 6, METAL, { seg: 8 })); }
+        P.add(PC(0, 0, r, r, 6, H - 10, col, { seg: 26 }));
+        P.add(PC(0, 0, r, r, H - 10, H, shade(col, 0.96), { seg: 26, rt: 0.72 }));
+        const dp = P.add(PB(-7, 7, r, r + 2.2, H * 0.55, H * 0.66, [220, 222, 228]));
+        P.add(decalFront(-5, 5, H * 0.58, H * 0.63, r + 2.25, c.lit ? LED_ON : [30, 32, 36], { host: dp, raw: true, a: 1 }));
+        P.add(PL([[-r * 0.3, 0, H], [-r * 0.3, 0, H + 14]], 2.4, COPPER)); P.add(PL([[r * 0.3, 0, H], [r * 0.3, 0, H + 14]], 2.4, [70, 120, 200]));
+        return P;
+    });
+    // ---- Unterhaltung & Büro ------------------------------------------------------------
+    M('fernseher', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [30, 30, 34]), th = 3.5, pz = pmin(8, H * 0.15);
+        P.add(PB(-W * 0.2, W * 0.2, -pmin(D / 2, 11), pmin(D / 2, 11) * 0.7, 0, 1.4, shade(col, 1.1)));             // Fuß
+        P.add(PB(-3.5, 3.5, -th / 2 - 3, -th / 2, 1.4, pz + 8, shade(col, 1.1)));                                  // Hals (hinter dem Panel)
+        const pn = P.add(PB(-W / 2, W / 2, -th / 2, th / 2, pz, H, col));                                         // Panel
+        screenFace(P, pn, -W / 2 + 1, W / 2 - 1, pz + 1.2, H - 1, th / 2 + 0.05, c.lit, seedOf(c.el, c.id));
+        if (c.lod >= 2) P.add(decalFront(-1.5, 1.5, pz + 0.3, pz + 0.9, th / 2 + 0.06, c.lit ? [255, 255, 255] : [200, 60, 50], { host: pn, raw: true, a: 0.9 }));
+        if (c.lit) P.add(PG(0, th / 2 + 4, (pz + H) / 2, W * 0.45, [120, 170, 255], 0.22));
+        return P;
+    });
+    M('monitor', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [34, 34, 38]), th = 2, ys = -D * 0.15, pz = pmin(H * 0.3, 14);
+        P.add(PB(-W * 0.15, W * 0.15, -D / 2 + 1, D * 0.25, 0, 1.2, shade(col, 1.1)));
+        P.add(PB(-2.2, 2.2, ys - 4, ys - 1.5, 1.2, pz + H * 0.35, shade(col, 1.1)));
+        const pn = P.add(PB(-W / 2, W / 2, ys - 1.5, ys - 1.5 + th, pz, H, col));
+        screenFace(P, pn, -W / 2 + 0.8, W / 2 - 0.8, pz + 1.6, H - 0.8, ys - 1.5 + th + 0.05, c.lit, seedOf(c.el, c.id) + 1);
+        if (c.lit) P.add(PG(0, ys + 3, (pz + H) / 2, W * 0.4, [120, 170, 255], 0.2));
+        return P;
+    });
+    M('beamer', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), lz = H * 0.45, lr = pmin(H * 0.3, W * 0.12);
+        P.add(PC(0, -D * 0.1, 1.4, 1.4, H, H + 6, METAL, { seg: 8 }));                                             // Deckenhalter
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2 - 1.5, 0, H, col));
+        xzDisc(P, -W * 0.22, lz, lr, lr, D / 2 - 1.5, D / 2 + 1.2, 16, [50, 52, 58], [16, 18, 24]);
+        if (c.lod >= 2) { for (let i = 0; i < 4; i++) { const x = W * 0.08 + i * 3; P.add(decalFront(x, x + 1.2, H * 0.25, H * 0.75, D / 2 - 1.45, [70, 72, 80], { host: bd })); } }
+        if (c.lit) { P.add(PP(ringPts(-W * 0.22, D / 2 + 1.3, lz, lr * 0.6, lr * 0.6, 'xz', 12), [220, 235, 255], { raw: true, a: 1 })); P.add(PG(-W * 0.22, D / 2 + 2, lz, W * 0.35, [200, 225, 255], 0.55)); }
+        return P;
+    });
+    M('soundbar', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [36, 36, 40]), dd = pmin(D, 12);
+        const bd = P.add(PB(-W / 2, W / 2, -dd / 2, dd / 2, 0, H, col));
+        P.add(decalFront(-W / 2 + 1.5, W / 2 - 1.5, 1, H - 1, dd / 2 + 0.05, [62, 64, 70], { host: bd, stroke: 'rgba(0,0,0,0.4)' }));
+        P.add(decalFront(-1.2, 1.2, H * 0.4, H * 0.6, dd / 2 + 0.1, c.lit ? [255, 255, 255] : [40, 42, 48], { host: bd, raw: true, a: 1 }));
+        return P;
+    });
+    M('spielkonsole', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), yF = D / 2 + 0.05;
+        P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, H * 0.45, col));
+        const mid = P.add(PB(-W / 2 + 1, W / 2 - 1, -D / 2 + 1, D / 2 - 1, H * 0.45, H * 0.6, [30, 30, 34]));
+        P.add(PB(-W / 2, W / 2, -D / 2, D / 2, H * 0.6, H, col));
+        P.add(decalFront(-W * 0.3, W * 0.1, H * 0.5, H * 0.55, D / 2 - 1 + 0.05, [10, 10, 12], { host: mid }));
+        P.add(decalFront(W * 0.3, W * 0.38, H * 0.48, H * 0.57, D / 2 - 1 + 0.05, c.lit ? [80, 160, 255] : [60, 62, 68], { host: mid, raw: true, a: 1 }));
+        return P;
+    });
+    M('pc', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [30, 30, 34]), tw = pmin(W, 21), dd = pmin(D, 46), yF = dd / 2 + 0.05;
+        [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(q => P.add(PB(q[0] * (tw / 2 - 2.5) - 1.2, q[0] * (tw / 2 - 2.5) + 1.2, q[1] * (dd / 2 - 3) - 1.2, q[1] * (dd / 2 - 3) + 1.2, 0, 1.5, BLK)));
+        const bd = P.add(PB(-tw / 2, tw / 2, -dd / 2, dd / 2, 1.5, H, col));
+        P.add(decalFront(-tw / 2 + 1.5, tw / 2 - 1.5, 3, H - 3, yF, shade(col, 1.25), { host: bd }));
+        if (c.lod >= 2) for (let i = 0; i < 6; i++) P.add(PL([[-tw / 2 + 3, yF + 0.05, 6 + i * 2.2], [tw / 2 - 3, yF + 0.05, 6 + i * 2.2]], 0.5, shade(col, 0.7), { host: bd }));
+        P.add(ringF(0, yF + 0.1, H - 6, 1.3, c.lit ? [90, 200, 255] : [140, 144, 150], { host: bd, raw: !!c.lit, a: 1 }, 12));
+        P.add(sideQuad(tw / 2 + 0.05, -dd / 2 + 3, dd / 2 - 3, 5, H - 4, 1, c.lit ? [70, 40, 120] : [24, 26, 32], { host: bd, raw: true, a: 0.92 }));
+        if (c.lit) P.add(PG(tw / 2 + 2, 0, H / 2, 18, [140, 90, 255], 0.3));
+        return P;
+    });
+    M('drucker', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), yF = D / 2 - 6;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, yF, 0, H, col));
+        P.add(topQuad(-W / 2 + 1.5, W / 2 - 1.5, -D / 2 + 1.5, yF - 8, H + 0.05, shade(col, 0.9), { host: bd, stroke: 'rgba(0,0,0,0.25)' }));   // Scannerdeckel
+        P.add(topQuad(-W / 2 + 3, -W / 2 + 15, yF - 7, yF - 1.5, H + 0.05, c.lit ? [90, 200, 255] : [34, 36, 42], { host: bd, raw: true, a: 1 }));
+        P.add(decalFront(-W * 0.35, W * 0.35, H * 0.35, H * 0.48, yF + 0.05, [36, 38, 44], { host: bd }));
+        P.add(PB(-W * 0.33, W * 0.33, yF, D / 2, 2, 3.5, shade(col, 0.9)));                                         // Ausgabefach
+        P.add(PP([[-W * 0.28, -D / 2 + 2, H], [W * 0.28, -D / 2 + 2, H], [W * 0.28, -D / 2 - 1, H + 13], [-W * 0.28, -D / 2 - 1, H + 13]], PAPER, { two: true }));
+        return P;
+    });
+    M('router', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [36, 36, 40]), yF = D / 2 + 0.05;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, D / 2, 0, H, col));
+        for (let i = 0; i < 4; i++) { const x = -W * 0.3 + i * W * 0.12; P.add(decalFront(x - 0.6, x + 0.6, H * 0.45, H * 0.7, yF, c.lit ? (i === 0 ? [255, 255, 255] : LED_ON) : LED_OFF, { host: bd, raw: true, a: 1 })); }
+        [[-W * 0.38, -0.25], [0, 0], [W * 0.38, 0.25]].forEach(a => P.add(PL([[a[0], -D / 2 + 1, H], [a[0] + a[1] * 6, -D / 2 - 1.5, H + 16]], 1.4, shade(col, 1.2))));
+        return P;
+    });
+    // ---- Installation & Sicherheit (an der Wand: Rückseite -y liegt an der Wand) -----------------------
+    const plate = (P, D, w, z0, z1, col, t) => P.add(PB(-w / 2, w / 2, -D / 2, -D / 2 + (t || 1), z0, z1, col));
+    M('steckdose', c => {
+        const D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), w = pmin(c.W, 8.5), h = pmin(H, 8.5), z0 = (H - h) / 2, yF = -D / 2 + 1.05;
+        const pl = plate(P, D, w, z0, z0 + h, col, 1);
+        P.add(ringF(0, yF, z0 + h / 2, w * 0.33, shade(col, 0.88), { host: pl }, 18));
+        [-1, 1].forEach(q => P.add(ringF(q * w * 0.11, yF + 0.05, z0 + h / 2, 0.45, [40, 40, 44], { host: pl }, 8)));
+        if (c.lod >= 2) P.add(ringF(w * 0.36, yF + 0.05, z0 + h - 1.2, 0.35, c.lit ? LED_ON : LED_OFF, { host: pl, raw: true, a: 1 }, 8));
+        return P;
+    });
+    M('lichtschalter', c => {
+        const D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), w = pmin(c.W, 8.5), h = pmin(H, 8.5), z0 = (H - h) / 2;
+        plate(P, D, w, z0, z0 + h, col, 1);
+        const rk = P.add(PB(-w * 0.32, w * 0.32, -D / 2 + 1, -D / 2 + 1.7, z0 + h * 0.18, z0 + h * 0.82, shade(col, 1.03)));
+        P.add(decalFront(-0.8, 0.8, z0 + h * 0.7, z0 + h * 0.75, -D / 2 + 1.75, c.lit ? [255, 200, 90] : [170, 174, 180], { host: rk, raw: true, a: 1 }));
+        return P;
+    });
+    M('thermostat', c => {
+        const D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), w = pmin(c.W, 9), h = pmin(H, 9), z0 = (H - h) / 2;
+        const pl = plate(P, D, w, z0, z0 + h, col, 1.8);
+        P.add(decalFront(-w * 0.32, w * 0.32, z0 + h * 0.4, z0 + h * 0.78, -D / 2 + 1.85, c.lit ? [255, 150, 80] : [24, 26, 32], { host: pl, raw: true, a: 1 }));
+        P.add(ringF(0, -D / 2 + 1.85, z0 + h * 0.2, 0.9, [170, 174, 180], { host: pl }, 10));
+        return P;
+    });
+    M('wallbox', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), dd = pmin(D, 13), yF = -D / 2 + dd;
+        const bd = P.add(PB(-W / 2, W / 2, -D / 2, yF, 0, H, col));
+        P.add(decalFront(-W / 2 + 2, W / 2 - 2, H * 0.35, H - 2, yF + 0.05, [36, 38, 44], { host: bd }));
+        P.add(decalFront(-W * 0.3, W * 0.3, H * 0.75, H * 0.8, yF + 0.1, c.lit ? LED_ON : [80, 84, 92], { host: bd, raw: true, a: 1 }));
+        P.add(PL([[-W * 0.25, yF + 1, 2], [-W * 0.32, yF + 5, -26], [W * 0.15, yF + 7, -32], [W * 0.42, yF + 4, -12], [W * 0.38, yF + 1.5, H * 0.25]], 1.8, [30, 30, 34]));
+        return P;
+    });
+    M('kamera', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), bw = pmin(W * 0.45, 9), y0 = -D / 2, bz0 = H * 0.15, bz1 = H * 0.8, yb = pmin(D / 2 - 3, y0 + 18);
+        plate(P, D, 6, H * 0.25, H * 0.75, col, 1.5);
+        P.add(PB(-1.2, 1.2, y0 + 1.5, y0 + 6, H * 0.42, H * 0.58, METAL));
+        P.add(PB(-bw / 2, bw / 2, y0 + 6, yb, bz0, bz1, col));
+        P.add(PB(-bw / 2 - 0.6, bw / 2 + 0.6, y0 + 6, yb + 2, bz1, H, shade(col, 1.04)));                         // Sonnendach
+        xzDisc(P, 0, (bz0 + bz1) / 2, (bz1 - bz0) * 0.32, (bz1 - bz0) * 0.32, yb, yb + 0.8, 14, [40, 42, 48], [16, 20, 28]);
+        P.add(PP(ringPts(bw * 0.3, yb + 0.85, bz0 + 1.2, 0.4, 0.4, 'xz', 8), c.lit ? [255, 60, 50] : LED_OFF, { raw: true, a: 1 }));
+        return P;
+    });
+    M('bewegungsmelder', c => {
+        const D = c.D, H = c.H, P = collector(), col = colOf(c, WHITE), w = pmin(c.W, 8), h = pmin(H, 9), z0 = (H - h) / 2;
+        const bd = P.add(PB(-w / 2, w / 2, -D / 2, -D / 2 + 4.5, z0, z0 + h, col));
+        P.add(ringF(0, -D / 2 + 4.55, z0 + h * 0.55, w * 0.36, [226, 228, 232], { host: bd }, 18));
+        P.add(ringF(0, -D / 2 + 4.6, z0 + h * 0.55, w * 0.22, [210, 212, 218], { host: bd }, 14));
+        P.add(ringF(0, -D / 2 + 4.6, z0 + h * 0.15, 0.4, c.lit ? [255, 70, 60] : LED_OFF, { host: bd, raw: true, a: 1 }, 8));
+        return P;
+    });
+    M('rauchmelder', c => {
+        const H = c.H, P = collector(), col = colOf(c, WHITE), r = pmin(c.W, c.D) / 2, rr = pmin(r, 6);
+        P.add(PC(0, 0, rr, rr, 0, H * 0.55, col, { seg: 22 }));
+        const t = P.add(PC(0, 0, rr * 0.92, rr * 0.92, H * 0.55, H, shade(col, 0.97), { seg: 22, rt: 0.84 }));
+        P.add(ringU(0, 0, H + 0.05, rr * 0.5, rr * 0.5, shade(col, 0.88), { host: t }, 16));
+        P.add(ringU(rr * 0.55, 0, H + 0.05, 0.5, 0.5, c.lit ? [255, 60, 50] : [200, 80, 70], { host: t, raw: true, a: 1 }, 8));
+        return P;
+    });
+    M('tuerklingel', c => {
+        const D = c.D, H = c.H, P = collector(), col = colOf(c, [60, 62, 68]), w = pmin(c.W, 7), h = pmin(H * 1.6, 15), z0 = (H - h) / 2, yF = -D / 2 + 1.55;
+        const pl = plate(P, D, w, z0, z0 + h, col, 1.5);
+        P.add(ringF(0, yF, z0 + h * 0.78, 0.9, [12, 14, 18], { host: pl }, 12));
+        P.add(ringF(0, yF, z0 + h * 0.4, w * 0.26, c.lit ? [90, 200, 255] : [190, 194, 200], { host: pl, raw: !!c.lit, a: 1 }, 18));
+        P.add(decalFront(-w * 0.35, w * 0.35, z0 + h * 0.08, z0 + h * 0.18, yF, PAPER, { host: pl }));
+        return P;
+    });
+    // ---- Lampen ------------------------------------------------------------------------
+    M('lampe_pendel', c => {
+        const R = pmin(c.W, c.D) / 2, H = c.H, P = collector(), lit = c.lit, col = shade(c.col, 0.9), sh = pmin(H * 0.45, R * 1.1);
+        P.add(PC(0, 0, 0.6, 0.6, sh + 2, H, DARK, { seg: 6 }));                                                    // Kabel
+        P.add(PC(0, 0, R * 0.16, R * 0.16, sh, sh + 2, BRASS, { seg: 12 }));                                       // Fassung
+        P.add(PC(0, 0, R * 0.42, R * 0.42, sh * 0.55, sh, lit ? [255, 226, 122] : shade(col, 1.04), { seg: c.lod >= 2 ? 22 : 12, rt: 0.38 }));
+        P.add(PC(0, 0, R, R, 0, sh * 0.55, lit ? [255, 214, 110] : col, { seg: c.lod >= 2 ? 26 : 14, rt: 0.42 }));
+        if (c.lod >= 2) P.add(PL(ringPts(0, 0, 0.2, R, R, 'xy', 26), 0.8, BRASS, { close: true }));
+        if (lit) { P.add(PG(0, 0, 0, R * 1.6, [255, 214, 100], 0.55)); P.add(PG(0, 0, -R * 0.4, R * 0.9, [255, 240, 190], 0.5)); }
+        return P;
+    });
+    M('lampe_spot', c => {
+        const H = c.H, P = collector(), r = pmin(pmin(c.W, c.D) / 2, 5), lit = c.lit;
+        const t = P.add(PC(0, 0, r, r, 0, H, [236, 238, 242], { seg: 18 }));
+        P.add(ringU(0, 0, H + 0.05, r * 0.66, r * 0.66, lit ? [255, 236, 170] : [190, 194, 200], { host: t, raw: !!lit, a: 1 }, 16));
+        if (lit) P.add(PG(0, 0, 0, r * 4, [255, 220, 130], 0.55));
+        return P;
+    });
+    M('lampe_schiene', c => {
+        const W = c.W, H = c.H, P = collector(), col = colOf(c, [40, 40, 44]), lit = c.lit, n = clamp(Math.round(W / 55), 2, 6);
+        P.add(PB(-W / 2, W / 2, -1.6, 1.6, H - 3, H, col));
+        for (let i = 0; i < n; i++) {
+            const x = -W / 2 + (i + 0.5) * W / n, tilt = (i % 2 ? 1 : -1) * 1.2;
+            P.add(PB(x - 0.6, x + 0.6, -0.6, 0.6, H - 7, H - 3, col));
+            P.add(PC(x, tilt, 3.2, 3.2, H - 15, H - 7, col, { seg: 14, rt: 0.8 }));
+            if (lit) P.add(PG(x, tilt, H - 15, 9, [255, 220, 130], 0.6));
+        }
+        return P;
+    });
+    M('lampe_wand', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [226, 220, 206]), lit = c.lit, r = pmin(W * 0.2, D * 0.28, 9), yc = -D / 2 + 7 + r;
+        P.add(PB(-4, 4, -D / 2, -D / 2 + 1.5, H * 0.3, H * 0.7, METAL));
+        P.add(PB(-0.9, 0.9, -D / 2 + 1.5, yc - r, H * 0.45, H * 0.55, METAL));
+        P.add(PC(0, yc, r * 0.72, r * 0.72, 0, H, lit ? [255, 226, 140] : col, { seg: 18, rt: 1.38 }));
+        if (lit) { P.add(PG(0, yc, H, r * 2.6, [255, 214, 100], 0.55)); P.add(PG(0, yc, 0, r * 2, [255, 214, 100], 0.4)); }
+        return P;
+    });
+    M('lampe_led', c => {
+        const W = c.W, H = c.H, P = collector(), lit = c.lit, n = clamp(Math.round(W / 45), 2, 8);
+        P.add(PB(-W / 2, W / 2, -1.4, 1.4, 0, H * 0.55, [184, 188, 196]));
+        P.add(PB(-W / 2, W / 2, -1.1, 1.1, H * 0.55, H, lit ? [255, 236, 170] : [234, 230, 220]));
+        if (lit) for (let i = 0; i < n; i++) P.add(PG(-W / 2 + (i + 0.5) * W / n, 0, H, 14, [255, 224, 140], 0.5));
+        return P;
+    });
+    M('lampe_roehre', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), lit = c.lit, n = clamp(Math.round(W / 45), 2, 6), dd = pmin(D * 0.3, 6);
+        P.add(PB(-W / 2 + 2, W / 2 - 2, -dd * 0.8, dd * 0.8, 0, H * 0.5, lit ? [255, 246, 214] : [236, 236, 232]));
+        P.add(PB(-W / 2, W / 2, -dd, dd, H * 0.5, H, WHITE));
+        if (lit) for (let i = 0; i < n; i++) P.add(PG(-W / 2 + (i + 0.5) * W / n, 0, 0, 16, [255, 240, 190], 0.5));
+        return P;
+    });
+    // ---- Smart-Device-Container ------------------------------------------------------------------
+    const AMBER = [240, 198, 110];
+    M('smartcontainer', c => {
+        const H = c.H, P = collector(), r = pmin(c.W, c.D) / 2 * 0.9;
+        P.add(PC(0, 0, r, r, 0, H * 0.72, [46, 48, 56], { seg: 28 }));
+        const t = P.add(PC(0, 0, r * 0.96, r * 0.96, H * 0.72, H, [62, 64, 74], { seg: 28, rt: 0.94 }));
+        P.add(ringU(0, 0, H + 0.05, r * 0.72, r * 0.72, AMBER, { host: t, raw: true, a: 1 }, 28));
+        P.add(ringU(0, 0, H + 0.1, r * 0.6, r * 0.6, [62, 64, 74], { host: t }, 28));
+        P.add(PG(0, 0, H, r * 1.1, AMBER, 0.3));
+        return P;
+    });
+    M('smartbox', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), w = pmin(W, D) * 0.86;
+        const b = P.add(PB(-w / 2, w / 2, -w / 2, w / 2, 0, H, [46, 48, 56]));
+        P.add(decalFront(-w / 2 + 2, w / 2 - 2, H * 0.4, H * 0.55, w / 2 + 0.05, AMBER, { host: b, raw: true, a: 1 }));
+        P.add(topQuad(-w / 2 + 3, w / 2 - 3, -w / 2 + 3, w / 2 - 3, H + 0.05, [62, 64, 74], { host: b }));
+        return P;
+    });
+    M('platzhalter', c => {
+        const H = c.H, P = collector(), r = pmin(c.W, c.D) / 2 * 0.9;
+        P.add(PC(0, 0, r, r, 0, H, AMBER, { seg: 24, a: 0.22 }));
+        P.add(PL(ringPts(0, 0, H, r, r, 'xy', 24), 0.8, AMBER, { close: true }));
+        return P;
+    });
+    // ---- Garten -------------------------------------------------------------------------------------
+    M('gartenmoebel', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), wood = colOf(c, [184, 152, 108]), legC = shade(wood, 0.75);
+        const tw = W * 0.62, td = pmin(D * 0.5, 90), th = pmin(H, 75), ns = c.lod >= 2 ? 6 : 1;
+        [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(q => P.add(PB(q[0] * (tw / 2 - 5) - 2.2, q[0] * (tw / 2 - 5) + 2.2, q[1] * (td / 2 - 5) - 2.2, q[1] * (td / 2 - 5) + 2.2, 0, th - 3, legC)));
+        for (let i = 0; i < ns; i++) { const y0 = -td / 2 + i * td / ns + (ns > 1 ? 0.5 : 0), y1 = -td / 2 + (i + 1) * td / ns - (ns > 1 ? 0.5 : 0); P.add(PB(-tw / 2, tw / 2, y0, y1, th - 3, th, wood)); }
+        const bd = pmin(30, (D - td) / 2 - 4), bz = 44, bw = tw * 0.9;
+        if (bd > 12) [-1, 1].forEach(q => {
+            const y0 = q < 0 ? -D / 2 : D / 2 - bd, y1 = y0 + bd;
+            [-1, 1].forEach(s => { const x = s * (bw / 2 - 5); P.add(PB(x - 2, x + 2, y0 + 3, y1 - 3, 0, bz - 3, legC)); });
+            const nb = c.lod >= 2 ? 3 : 1; for (let i = 0; i < nb; i++) { const a = y0 + i * bd / nb + (nb > 1 ? 0.5 : 0), b = y0 + (i + 1) * bd / nb - (nb > 1 ? 0.5 : 0); P.add(PB(-bw / 2, bw / 2, a, b, bz - 3, bz, wood)); }
+        });
+        return P;
+    });
+    M('zaun', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), wood = colOf(c, [185, 163, 124]), post = shade(wood, 0.78), np = pmax(2, Math.round(W / 150) + 1), pw = 4;
+        const xs = []; for (let i = 0; i < np; i++) xs.push(-W / 2 + pw + i * (W - 2 * pw) / (np - 1));
+        xs.forEach(x => P.add(PB(x - pw, x + pw, -pw, pw, 0, H + 6, post)));
+        const rz = [H * 0.22, H * 0.72];
+        for (let i = 0; i < np - 1; i++) rz.forEach(z => P.add(PB(xs[i] + pw, xs[i + 1] - pw, -pw, -pw + 2.5, z, z + 6, post)));
+        const step = c.lod >= 2 ? 12 : 24;
+        for (let i = 0; i < np - 1; i++) {
+            const a = xs[i] + pw, b = xs[i + 1] - pw, n = pmax(1, Math.floor((b - a) / step));
+            for (let k = 0; k < n; k++) { const x = a + (k + 0.5) * (b - a) / n, pk = P.add(PB(x - 3.5, x + 3.5, -pw + 2.5, -pw + 4.5, 4, H - 6, wood)); if (c.lod >= 2) P.add(PF([[x + 3.5, -pw + 4.55, H - 6], [x - 3.5, -pw + 4.55, H - 6], [x, -pw + 4.55, H]], wood, { host: pk })); }
+        }
+        return P;
+    });
+    // ---- Bad (überarbeitet) ---------------------------------------------------------------------------
+    M('toilette', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [246, 247, 250]), tk = pmin(18, D * 0.3), yb = -D / 2 + tk + (D - tk) / 2, rx = W / 2 - 1.5, ry = (D - tk) / 2;
+        const tank = P.add(PB(-W / 2 + 2, W / 2 - 2, -D / 2, -D / 2 + tk, H - 6, H + 36, col));
+        P.add(topQuad(-W * 0.16, W * 0.16, -D / 2 + tk * 0.3, -D / 2 + tk * 0.7, H + 36.05, [206, 210, 216], { host: tank, stroke: 'rgba(0,0,0,0.25)' }));
+        P.add(PC(0, yb + ry * 0.1, rx * 0.5, ry * 0.5, 0, H - 14, col, { seg: 18, rt: 1.35 }));                // Standfuß
+        P.add(PC(0, yb, rx * 0.88, ry * 0.88, H - 14, H - 3, col, { seg: 22, rt: 1.12 }));                       // Becken
+        const lid = P.add(PC(0, yb, rx, ry, H - 3, H, shade(col, 1.02), { seg: 22 }));                              // Sitz + Deckel
+        if (c.lod >= 2) P.add(PL(ringPts(0, yb + 0.5, H + 0.05, rx * 0.86, ry * 0.86, 'xy', 22), 0.5, [200, 204, 210], { close: true, host: lid }));
+        return P;
+    });
+    M('waschbecken', c => {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = colOf(c, [246, 247, 250]);
+        const bd = P.add(PR(rrect(W, D, pmin(8, D * 0.2), 4), 0, H, col));
+        P.add(PU(rrect(W - 9, D - 14, pmin(7, D * 0.2), 4).map(q => [q[0], q[1] + 2.5, H + 0.05]), [196, 206, 218], { host: bd }));
+        P.add(ringU(0, 4, H + 0.1, 1.4, 1.4, [120, 126, 136], { host: bd }, 10));
+        P.add(PC(0, -D / 2 + 4, 1.8, 1.8, H, H + 3, METAL, { seg: 10 }));
+        P.add(PL([[0, -D / 2 + 4, H + 3], [0, -D / 2 + 4, H + 13], [0, -D / 2 + 12, H + 13], [0, -D / 2 + 12, H + 10]], 1.5, METAL));
+        P.add(PL([[0, -D / 2 + 4, H + 10], [-5, -D / 2 + 2, H + 13]], 1.1, METAL));
+        P.add(PL([[0, 2, 0], [0, 2, -24], [0, -D / 2 + 1, -28]], 2.6, [214, 216, 222]));                              // Siphon
+        return P;
+    });
+    // ---- Treppen: gerade und mit Ecke (Viertelpodest); nach oben oder nach unten -------------------------------
+    //   Laufrichtung: Antritt vorn (+y), es geht nach hinten (-y). Ecktreppe: Lauf 1 an der Seite, Podest hinten in der Ecke,
+    //   Lauf 2 entlang der Rückseite. corner 'right' = Ecke hinten rechts (Wende nach links), 'left' = Ecke hinten links (Wende nach rechts).
+    function stairDims(W, D, el) {
+        const b = clamp(pickN(el && el.legA, 95), 60, pmax(61, pmin(W, D) - 30));
+        return { b: b, s: (el && el.corner === 'left') ? -1 : 1, down: !!(el && el.stairDir === 'down') };
+    }
+    function stairGeom(type, W, D, H, el) {
+        const n = clamp(Math.round(H / 18), 3, 24), rise = H / n, steps = [], rails = [];
+        let outline;
+        if (type === 'treppe_ecke') {
+            const L = stairDims(W, D, el), b = L.b, L1 = D - b, L2 = W - b;
+            const k = clamp(Math.round(1 + (n - 1) * L1 / (L1 + L2)), 2, n - 1), t1 = L1 / (k - 1), t2 = L2 / (n - k);
+            for (let i = 1; i < k; i++) steps.push({ x0: W / 2 - b, x1: W / 2, y0: D / 2 - i * t1, y1: D / 2 - (i - 1) * t1, i: i });
+            steps.push({ x0: W / 2 - b, x1: W / 2, y0: -D / 2, y1: -D / 2 + b, i: k, landing: true });
+            for (let j = 1; j <= n - k; j++) steps.push({ x0: W / 2 - b - j * t2, x1: W / 2 - b - (j - 1) * t2, y0: -D / 2, y1: -D / 2 + b, i: k + j });
+            const rail = [];                                                                                // Innenseite (offene Seite)
+            for (let i = 1; i < k; i++) rail.push([W / 2 - b, D / 2 - (i - 0.5) * t1, i]);
+            rail.push([W / 2 - b, -D / 2 + b, k]);
+            for (let j = 1; j <= n - k; j++) rail.push([W / 2 - b - (j - 0.5) * t2, -D / 2 + b, k + j]);
+            rails.push(rail);
+            outline = lOutline(W, D, b, b, 1);
+            let guard = [[3, 4, 5, 0].map(i => [outline[i][0], outline[i][1]])];                          // Innenkanten + Ende von Lauf 2 (Antritt bleibt frei)
+            if (L.s < 0) {                                                                                  // spiegeln
+                steps.forEach(s => { const a = -s.x1, c2 = -s.x0; s.x0 = a; s.x1 = c2; });
+                rails.forEach(r => r.forEach(p => { p[0] = -p[0]; }));
+                guard = guard.map(g => g.map(p => [-p[0], p[1]]));
+                outline = lOutline(W, D, b, b, -1);
+            }
+            return { n: n, rise: rise, steps: steps, rails: rails, outline: outline, down: L.down, guard: L.down ? guard : null };
+        }
+        const t = D / n, down = !!(el && el.stairDir === 'down');
+        for (let i = 1; i <= n; i++) steps.push({ x0: -W / 2, x1: W / 2, y0: D / 2 - i * t, y1: D / 2 - (i - 1) * t, i: i });
+        const rail = []; for (let i = 1; i <= n; i++) rail.push([-W / 2, D / 2 - (i - 0.5) * t, i]); rails.push(rail);
+        outline = [[-W / 2, -D / 2], [W / 2, -D / 2], [W / 2, D / 2], [-W / 2, D / 2]];
+        return { n: n, rise: rise, steps: steps, rails: rails, outline: outline, down: down, guard: down ? [[[-W / 2, D / 2], [-W / 2, -D / 2], [W / 2, -D / 2], [W / 2, D / 2]]] : null };
+    }
+    function stairModel(c) {
+        const W = c.W, D = c.D, H = c.H, P = collector(), col = c.col, G = stairGeom(c.type, W, D, H, c.el || {}), rc = [96, 84, 72], pc = [70, 62, 56], hh = 90;
+        if (!G.down) {
+            G.steps.forEach(s => {
+                if (s.i >= G.n && c.type === 'treppe_ecke') return;                                         // letzte Stufe = obere Etage
+                P.add(PB(s.x0, s.x1, s.y0, s.y1, 0, s.i * G.rise, shade(col, s.landing ? 1.04 : (s.i % 2 ? 0.96 : 1.0)), { ft: s.i % 2 ? 0.97 : 1.04 }));
+            });
+            if (c.lod >= 2) G.rails.forEach(r => {
+                const pts = r.map(p => { let x = p[0], y = p[1]; if (c.type === 'treppe') x = p[0] + 1.8; else { const L = stairDims(W, D, c.el); const sx = L.s; if (Math.abs(x - sx * (W / 2 - L.b)) < 0.01) x = x + sx * 1.8; if (Math.abs(y - (-D / 2 + L.b)) < 0.01) y = y - 1.8; } return [x, y, p[2]]; });
+                const every = pmax(1, Math.round(pts.length / 6));
+                pts.forEach((p, i) => { if (i % every && i !== pts.length - 1) return; const z = p[2] * G.rise; P.add(PB(p[0] - 1.1, p[0] + 1.1, p[1] - 1.1, p[1] + 1.1, z, z + hh, pc)); });
+                P.add(PL(pts.map(p => [p[0], p[1], p[2] * G.rise + hh]), 2.6, rc));
+            });
+            return P;
+        }
+        // nach unten: Öffnung im Boden; Schacht und Stufen liegen unter dem Boden und werden auf die Öffnung beschnitten
+        const ol = G.outline, m = ol.length;
+        P.add(PU(ol.map(q => [q[0], q[1], -H]), [30, 28, 27], { under: 1 }));
+        for (let i = 0; i < m; i++) {                                                                       // Schachtwände (Innenseiten)
+            const a = ol[i], b = ol[(i + 1) % m], mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, ex = b[0] - a[0], ey = b[1] - a[1], l = Math.hypot(ex, ey) || 1;
+            let nx = ey / l, ny = -ex / l; if (!pointInPoly2(mx + nx * 2, my + ny * 2, ol)) { nx = -nx; ny = -ny; }
+            P.add(outQuad([a[0], a[1], -H], [b[0], b[1], -H], [b[0], b[1], 0], [a[0], a[1], 0], [mx - nx * 50, my - ny * 50, -H / 2], [84, 78, 72], { under: 1 }));
+        }
+        G.steps.forEach(s => { if (s.i >= G.n) return; const dk = 1.08 - 0.55 * s.i / G.n; P.add(PB(s.x0, s.x1, s.y0, s.y1, -H, -s.i * G.rise, shade(col, dk * (s.landing ? 1.0 : (s.i % 2 ? 0.9 : 1.0))), { under: 2, ft: s.i % 2 ? 0.94 : 1.08 })); });
+        P.clip = ol;
+        P.add(PL(ol.concat([ol[0]]).map(q => [q[0], q[1], 0.2]), 0.9, [230, 226, 218]));                     // Kante der Öffnung
+        if (c.lod >= 1 && G.guard) G.guard.forEach(g => {                                                    // Geländer um die Öffnung (Antritt bleibt frei)
+            const pts = []; for (let i = 0; i < g.length - 1; i++) { const a = g[i], b = g[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]), k = pmax(1, Math.round(len / 90)); for (let j = 0; j < k; j++) pts.push([a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k]); }
+            pts.push(g[g.length - 1]);
+            pts.forEach(p => P.add(PB(p[0] - 1.1, p[0] + 1.1, p[1] - 1.1, p[1] + 1.1, 0, hh, pc)));
+            P.add(PL(pts.map(p => [p[0], p[1], hh]), 2.6, rc));
+        });
+        return P;
+    }
+    M('treppe', stairModel);
+    M('treppe_ecke', stairModel);
     // ------------------------------------------------------------------
     // 3D-Szene: Wände, Türen, Fenster, Objekte als Zeichenelemente, hinten -> vorn sortiert (Maler-Verfahren)
     // ------------------------------------------------------------------
@@ -1969,7 +2619,7 @@
         // 3.4: Ecksofa in 2D als L zeichnen und nur auf der L-Fläche anklickbar machen; flache Wandobjekte beim ＋/－ nur in Breite und Höhe ändern
         wrap(RD, 'drawRoomObjects', o => function (noSel) {
             const sofas = [];
-            try { (typeof this.getRoomObjectList === 'function' ? this.getRoomObjectList('furniture') : this.furniture || []).forEach(f => { if (f && f.type === 'ecksofa' && Number.isFinite(f.x)) sofas.push([f, f.x]); }); } catch (e) { /* ignore */ }
+            try { (typeof this.getRoomObjectList === 'function' ? this.getRoomObjectList('furniture') : this.furniture || []).forEach(f => { if (f && L_TYPES[f.type] && Number.isFinite(f.x)) sofas.push([f, f.x]); }); } catch (e) { /* ignore */ }
             if (!sofas.length) return o.apply(this, arguments);
             try { drawLEditor(this, noSel, FL.on); } catch (e) { console.warn('[3D] Ecksofa', e); }
             sofas.forEach(s => { s[0].x = NaN; });                                           // das Original zeichnet sie nicht (Rechteck), wir haben sie schon als L gezeichnet
@@ -1977,7 +2627,7 @@
         });
         wrap(RD, 'getRoomObjectAt', o => function (wx, wy) {
             const hid = [], slack = 7 * (typeof this._hitScale === 'function' ? this._hitScale() : 1);
-            try { (this.getRoomObjectList('furniture') || []).forEach(f => { if (f && f.type === 'ecksofa' && Number.isFinite(f.x) && !inLShape(f, wx, wy, slack)) { hid.push([f, f.x]); f.x = NaN; } }); } catch (e) { /* ignore */ }
+            try { (this.getRoomObjectList('furniture') || []).forEach(f => { if (f && L_TYPES[f.type] && Number.isFinite(f.x) && !inLShape(f, wx, wy, slack)) { hid.push([f, f.x]); f.x = NaN; } }); } catch (e) { /* ignore */ }
             try { return o.apply(this, arguments); } finally { hid.forEach(h => { h[0].x = h[1]; }); }
         });
         wrap(RD, 'scaleRoomObject', o => function (obj, f) {
@@ -2149,6 +2799,7 @@
         wanduhr: { width: 'Durchmesser', height: 'Tiefe', zCm: 'Montagehöhe (Unterkante)' },
         ecksofa: { width: 'Seite A – Länge', height: 'Seite B – Länge', hCm: 'Höhe (Rückenlehne)' },
         treppe: { width: 'Breite (Stufenbreite)', height: 'Länge (Lauflänge)', hCm: 'Höhe (Geschoss)' },
+        treppe_ecke: { width: 'Gesamtbreite (Lauf 2)', height: 'Gesamtlänge (Lauf 1)', hCm: 'Höhe (Geschoss)' },
         zimmerpflanze: { width: 'Breite', height: 'Tiefe', hCm: 'Höhe' }
     };
     const numField = (id, label, getv, setv, resetv, def, min, max, extra) => Object.assign({ type: 'num', id: id, label: label, get: getv, set: setv, reset: resetv, def: def, min: min, max: max }, extra || null);
@@ -2181,6 +2832,11 @@
                 numField('legB', 'Sitztiefe Seite B', e => pickN(e.legB, dd.tB), (e, v) => { e.legB = r1(v); }, e => { delete e.legB; }, dd.tB, 55, 200));
             fields.push({ type: 'select', id: 'corner', label: 'Lage der Ecke (bei Drehung 0°)', get: e => e.corner === 'left' ? 'left' : 'right', set: (e, v) => { e.corner = v; }, reset: e => { delete e.corner; }, options: [['right', 'Ecke oben rechts'], ['left', 'Ecke oben links']] });
         }
+        if (t === 'treppe_ecke') {
+            fields.push(numField('legA', 'Laufbreite', e => pickN(e.legA, 95), (e, v) => { e.legA = r1(v); e.legB = r1(v); }, e => { delete e.legA; delete e.legB; }, 95, 60, 200));
+            fields.push({ type: 'select', id: 'corner', label: 'Richtung der Wende (beim Hinaufgehen)', get: e => e.corner === 'left' ? 'left' : 'right', set: (e, v) => { e.corner = v; }, reset: e => { delete e.corner; }, options: [['right', 'Wende nach links (Ecke hinten rechts)'], ['left', 'Wende nach rechts (Ecke hinten links)']] });
+        }
+        if (t === 'treppe' || t === 'treppe_ecke') fields.push({ type: 'select', id: 'stairDir', label: 'Treppe führt …', get: e => e.stairDir === 'down' ? 'down' : 'up', set: (e, v) => { if (v === 'down') e.stairDir = 'down'; else delete e.stairDir; }, reset: e => { delete e.stairDir; }, options: [['up', 'nach oben (ins nächste Geschoss)'], ['down', 'nach unten (Öffnung im Boden)']] });
         if (t === 'bilderrahmen') fields.push({ type: 'image', id: 'img' });
         return { title: 'Maße – ' + (el.customName || (od && od.label) || String(t || 'Objekt').replace(/_/g, ' ')), fields: fields, top: true, glyph: '📐', object: true, el: el };
     }
@@ -2251,7 +2907,7 @@
         const cur = f => f.get(el);
         const redraw = () => { try { RD.render(); } catch (e) { /* ignore */ } clearTimeout(panelTimer); panelTimer = setTimeout(flushSave, 350); };
         const refreshInfo = () => {
-            const zf = fieldById('zCm'), hf = fieldById('hCm'), top = (zf ? cur(zf) : 0) + (hf ? cur(hf) : (spec.object && el.type === 'wanduhr' ? cur(fieldById('width')) : 0));
+            const zf = fieldById('zCm'), hf = el.stairDir === 'down' ? null : fieldById('hCm'), top = (zf ? cur(zf) : 0) + (hf ? cur(hf) : (spec.object && el.type === 'wanduhr' ? cur(fieldById('width')) : 0));
             let txt = '';
             if (spec.object) { const w = fieldById('width'), l = fieldById('height'); txt = (el.type === 'wanduhr' ? 'Ø ' + Math.round(cur(w)) + ' cm' : Math.round(cur(w)) + ' × ' + Math.round(cur(l)) + ' cm Grundfläche') + ' · '; }
             info.className = 'info' + (top > CFG.wallCm ? ' warn' : '');
@@ -2273,7 +2929,7 @@
                 const sel = document.createElement('select'); sel.setAttribute('data-k', f.id);
                 f.options.forEach(o => { const op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; sel.appendChild(op); });
                 sel.value = f.get(el);
-                sel.addEventListener('change', () => { f.set(el, sel.value); redraw(); });
+                sel.addEventListener('change', () => { f.set(el, sel.value); refreshInfo(); redraw(); });
                 inputs[f.id] = sel; box.appendChild(sel); return;
             }
             const inp = document.createElement('input');
@@ -2490,7 +3146,7 @@
                     if (f < 0.999) { const h2 = Math.max(4, obj.h * f), r = (obj.rot || 0) * DEG, d = (h2 - obj.h) / 2; oo = Object.assign({}, obj, { h: h2, x: obj.x - Math.sin(r) * d, y: obj.y + Math.cos(r) * d }); }
                 }
                 if (FL.on && obj && obj.type && isElevated({ type: obj.type, zCm: info.zCm })) a = alpha * 0.3;      // erhöhtes Objekt (auch Markise): dezenter Fußabdruck
-                if (obj && obj.type === 'ecksofa') { drawLView(c, S, k, obj, a, hl, info.el); return; }                  // 3.4: L-Form
+                if (obj && L_TYPES[obj.type]) { drawLView(c, S, k, obj, a, hl, info.el); return; }                  // 3.4: L-Form
                 if (obj && obj.type === 'lautsprecher') oo = Object.assign({}, oo, { type: 'lautsprecher_eckig' });      // Gehäuse statt Säule: eckig
                 else if (obj && ROUND_NEW[obj.type]) oo = Object.assign({}, oo, { type: 'pflanze', icon: (oo.icon && oo.icon !== '\u2756') ? oo.icon : NEW_ICONS[obj.type] });
                 else if (obj && NEW_ICONS[obj.type] && (!oo.icon || oo.icon === '\u2756')) oo = Object.assign({}, oo, { icon: NEW_ICONS[obj.type] });
@@ -2652,7 +3308,17 @@
             '#h3d-panel .thumb{width:72px;height:54px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,.3);background:#000}#h3d-panel .imgcol{display:flex;flex-direction:column;gap:6px}',
             '#h3d-panel .imgst{margin-top:6px;font-size:12px;opacity:.8}#h3d-panel .imgfit{margin-top:8px}',
             '@media(pointer:coarse){#h3d-panel input,#h3d-panel select,#h3d-panel button{min-height:40px}}',
-            'body:not(.editor-mode) #h3d-panel{display:none!important}'
+            'body:not(.editor-mode) #h3d-panel{display:none!important}',
+            '#t3d-search{display:flex;align-items:center;gap:6px;margin:0 0 10px;padding:0 6px 0 10px;height:40px;box-sizing:border-box;border-radius:8px;background:#120404;border:1px solid rgba(255,0,0,.38);transition:border-color .15s,box-shadow .15s}',
+            '#t3d-search:focus-within{border-color:rgba(255,80,80,.9);box-shadow:0 0 0 2px rgba(255,40,40,.22),0 0 10px rgba(255,0,0,.25)}',
+            '#t3d-search .ico{color:rgba(255,255,255,.55);font-size:17px;line-height:1;transform:scaleX(-1)}',
+            '#t3d-search input{flex:1;min-width:0;height:100%;background:transparent;border:0;outline:0;color:#fff;font:14px "Segoe UI",Roboto,Arial,sans-serif;padding:0}',
+            '#t3d-search input::placeholder{color:rgba(255,255,255,.45)}#t3d-search input::-webkit-search-cancel-button{display:none}',
+            '#t3d-search .clr{display:none;flex:0 0 auto;width:30px;height:30px;border:0;border-radius:6px;background:transparent;color:rgba(255,255,255,.7);cursor:pointer;font-size:13px}',
+            '#t3d-search.has .clr{display:block}#t3d-search .clr:hover,#t3d-search .clr:focus-visible{background:rgba(255,0,0,.25);color:#fff;outline:0}',
+            '#t3d-search-info{margin:-4px 2px 10px;font:12px "Segoe UI",Roboto,Arial,sans-serif;color:rgba(255,220,220,.75)}#t3d-search-info.none{color:#ffb86c}',
+            '#editor-sidebar-content .t3d-hide{display:none!important}',
+            '@media(pointer:coarse){#t3d-search{height:46px}#t3d-search .clr{width:40px;height:40px}}'
         ].join('\n');
         document.head.appendChild(s);
     }
@@ -2689,7 +3355,7 @@
     // ==================================================================
     // 3.4: Neue Objekte (Ecksofa, Design-Bereich, Smart Speaker) und 2D-Darstellung der L-Form
     // ==================================================================
-    const NEW_ICONS = { ecksofa: '\uD83D\uDECB\uFE0F', bilderrahmen: '\uD83D\uDDBC\uFE0F', spiegel: '\uD83E\uDE9E', wanduhr: '\uD83D\uDD70\uFE0F', zimmerpflanze: '\uD83E\uDEB4', vase: '\uD83C\uDFFA', smartspeaker: '\uD83D\uDD0A' };
+    const NEW_ICONS = { ecksofa: '\uD83D\uDECB\uFE0F', bilderrahmen: '\uD83D\uDDBC\uFE0F', spiegel: '\uD83E\uDE9E', wanduhr: '\uD83D\uDD70\uFE0F', zimmerpflanze: '\uD83E\uDEB4', vase: '\uD83C\uDFFA', smartspeaker: '\uD83D\uDD0A', treppe_ecke: '\uD83E\uDE9C' };
     const ROUND_NEW = { zimmerpflanze: 1, vase: 1, smartspeaker: 1 };
     const NEW_DEFS = [
         ['furniture_ecksofa', { cat: 'furniture', type: 'ecksofa', label: 'Ecksofa', w: 110, h: 88, icon: NEW_ICONS.ecksofa, color: '#8aafc0' }],
@@ -2698,7 +3364,8 @@
         ['design_wanduhr', { cat: 'furniture', type: 'wanduhr', label: 'Wanduhr', w: 12, h: 1.8, icon: NEW_ICONS.wanduhr, color: '#3b3b40' }],
         ['design_zimmerpflanze', { cat: 'furniture', type: 'zimmerpflanze', label: 'Zimmerpflanze', w: 16, h: 16, icon: NEW_ICONS.zimmerpflanze, color: '#6faa72', shape: 'circle' }],
         ['design_vase', { cat: 'furniture', type: 'vase', label: 'Bodenvase', w: 8, h: 8, icon: NEW_ICONS.vase, color: '#e8ecf4', shape: 'circle' }],
-        ['device_smartspeaker', { cat: 'device', type: 'smartspeaker', label: 'Smart Speaker', w: 6, h: 6, icon: NEW_ICONS.smartspeaker, color: '#6e7480', shape: 'circle' }]
+        ['device_smartspeaker', { cat: 'device', type: 'smartspeaker', label: 'Smart Speaker', w: 6, h: 6, icon: NEW_ICONS.smartspeaker, color: '#6e7480', shape: 'circle' }],
+        ['furniture_treppe_ecke', { cat: 'furniture', type: 'treppe_ecke', label: 'Treppe mit Ecke', w: 100, h: 100, icon: NEW_ICONS.treppe_ecke, color: '#9a9a9a' }]
     ];
     function registerCatalog() {
         if (typeof ROOM_OBJECT_CATALOG === 'undefined') return false;
@@ -2744,10 +3411,138 @@
         installSidebar.done = true; return true;
     }
 
+    // ---- 3.5: Elemente alphabetisch sortieren + Suchfeld über alle Elemente ------------------------------
+    //   Sortiert wird innerhalb jeder Unterkategorie (Wohnen, Küche, Lampen …); die Reihenfolge der Bereiche bleibt.
+    //   Das Suchfeld filtert über alle Bereiche: Treffer in Name, Bereich oder Unterkategorie; Umlaute egal (ae = ä).
+    const normTxt = s => String(s || '').toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+    const SEARCH_SYN = { tv: 'fernseher', licht: 'lampe leuchte', lampe: 'leuchte', couch: 'sofa', wc: 'toilette', klo: 'toilette', kuehl: 'kuehlschrank', heizung: 'heizkoerper', treppe: 'stufen', bild: 'bilderrahmen', pflanze: 'pflanze', piano: 'klavier', ofen: 'kamin backofen', computer: 'pc', box: 'lautsprecher' };
+    function sortRun(container) {
+        const kids = Array.from(container.children);
+        let run = [];
+        const flush = () => {
+            if (run.length > 1) {
+                const anchor = run[run.length - 1].nextSibling, sorted = run.slice().sort((a, b) => a.textContent.trim().localeCompare(b.textContent.trim(), 'de', { sensitivity: 'base', numeric: true }));
+                sorted.forEach(n => container.insertBefore(n, anchor));
+            }
+            run = [];
+        };
+        kids.forEach(k => { if (k.classList && k.classList.contains('item') && k.hasAttribute('data-type')) run.push(k); else flush(); });
+        flush();
+    }
+    function sortSidebar() {
+        const panel = document.querySelector('#editor-sidebar-content .sidebar-panel[data-panel="tab1"]'); if (!panel) return false;
+        panel.querySelectorAll('.category').forEach(cat => {
+            if (cat.getAttribute('data-cat') === 'visual') return;
+            const content = cat.querySelector(':scope > .category-content'); if (!content) return;
+            sortRun(content); content.querySelectorAll(':scope > .item-group').forEach(sortRun);
+        });
+        return true;
+    }
+    function installSidebarTools() {
+        if (installSidebarTools.done) return true;
+        const panel = document.querySelector('#editor-sidebar-content .sidebar-panel[data-panel="tab1"]');
+        if (!panel || !installSidebar.done) return false;
+        const cont = document.getElementById('editor-sidebar-content');
+        if (cont && !cont.querySelector('[data-type="furniture_treppe_ecke"]')) {                                     // neue Ecktreppe direkt hinter „Treppe“
+            const ref = cont.querySelector('[data-type="furniture_treppe"]');
+            if (ref && ref.parentNode) {
+                const d = document.createElement('div'); d.className = 'item'; d.setAttribute('data-type', 'furniture_treppe_ecke'); d.setAttribute('data-t3d', '1'); d.textContent = 'Treppe mit Ecke (L-Form)';
+                d.addEventListener('click', () => { document.querySelectorAll('.item').forEach(i => i.classList.remove('active')); d.classList.add('active'); const RD = getRD(); if (RD && typeof RD.setTool === 'function') RD.setTool('object', 'furniture_treppe_ecke'); });
+                ref.parentNode.insertBefore(d, ref.nextSibling);
+            }
+        }
+        sortSidebar();
+        const box = document.createElement('div'); box.id = 't3d-search'; box.setAttribute('role', 'search');
+        const ic = document.createElement('span'); ic.className = 'ico'; ic.setAttribute('aria-hidden', 'true'); ic.textContent = '\u2315';
+        const inp = document.createElement('input'); inp.type = 'search'; inp.id = 't3d-search-input'; inp.placeholder = 'Element suchen …'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.setAttribute('aria-label', 'Elemente suchen und filtern');
+        const clr = document.createElement('button'); clr.type = 'button'; clr.className = 'clr'; clr.textContent = '\u2715'; clr.title = 'Suche löschen'; clr.setAttribute('aria-label', 'Suche löschen');
+        const info = document.createElement('div'); info.id = 't3d-search-info'; info.setAttribute('aria-live', 'polite');
+        box.appendChild(ic); box.appendChild(inp); box.appendChild(clr);
+        panel.insertBefore(info, panel.firstChild); panel.insertBefore(box, panel.firstChild);
+        let saved = null;
+        const cats = () => Array.from(panel.querySelectorAll(':scope > .category')).filter(c => c.getAttribute('data-cat') !== 'visual');
+        // Stapelhöhen der festen Kategorie-Köpfe neu setzen (wie die Seitenleiste selbst) – ohne „resize“, das würde die Zeichenfläche leeren
+        const relayout = () => {
+            try {
+                let acc = 0;
+                Array.from(panel.children).filter(k => k.classList.contains('category')).forEach(cat => {
+                    const head = cat.querySelector(':scope > .category-header'), hh = head ? head.getBoundingClientRect().height : 0;
+                    if (!hh) return;
+                    cat.style.setProperty('--stack', acc + 'px'); cat.style.setProperty('--stack2', (acc + hh) + 'px'); acc += hh;
+                });
+            } catch (e) { /* ignore */ }
+        };
+        function apply() {
+            const raw = normTxt(inp.value), words = raw ? raw.split(' ').filter(Boolean) : [];
+            box.classList.toggle('has', !!inp.value);
+            const vis = panel.querySelector(':scope > .category[data-cat="visual"]');
+            if (!words.length) {
+                panel.querySelectorAll('.t3d-hide').forEach(n => n.classList.remove('t3d-hide'));
+                if (saved) { cats().forEach(c => c.classList.toggle('open', saved.has(c))); saved = null; }
+                info.textContent = ''; info.style.display = 'none'; relayout(); return;
+            }
+            if (!saved) saved = new Set(cats().filter(c => c.classList.contains('open')));
+            let total = 0;
+            cats().forEach(cat => {
+                const head = cat.querySelector(':scope > .category-header'), catTxt = normTxt(head ? head.textContent : '');
+                let hits = 0;
+                const groups = Array.from(cat.querySelectorAll('.item-group'));
+                const items = Array.from(cat.querySelectorAll('.item[data-type]'));
+                const subOf = it => { let n = it.previousElementSibling; while (n && !(n.classList && n.classList.contains('item-subhead'))) n = n.previousElementSibling; return n; };
+                items.forEach(it => {
+                    const sub = subOf(it), hay = normTxt(it.textContent) + ' ' + normTxt(it.getAttribute('data-type').replace(/^[a-z]+_/, '')) + ' ' + catTxt + ' ' + normTxt(sub ? sub.textContent : '');
+                    const ok = words.every(w => hay.indexOf(w) >= 0 || (SEARCH_SYN[w] && SEARCH_SYN[w].split(' ').some(v => hay.indexOf(v) >= 0)));
+                    it.classList.toggle('t3d-hide', !ok); if (ok) hits++;
+                });
+                groups.forEach(g => g.classList.toggle('t3d-hide', !g.querySelector('.item[data-type]:not(.t3d-hide)')));
+                cat.querySelectorAll(':scope > .category-content > .item-subhead').forEach(sh => {           // flache Liste (ohne Gruppen)
+                    let n = sh.nextElementSibling, any = false; while (n && !(n.classList.contains('item-subhead'))) { if (n.matches('.item[data-type]:not(.t3d-hide)')) any = true; n = n.nextElementSibling; }
+                    sh.classList.toggle('t3d-hide', !any);
+                });
+                cat.classList.toggle('t3d-hide', !hits);
+                if (hits) cat.classList.add('open');
+                total += hits;
+            });
+            if (vis) vis.classList.add('t3d-hide');
+            info.style.display = 'block';
+            info.textContent = total ? (total === 1 ? '1 Element gefunden' : total + ' Elemente gefunden') : 'Kein Element gefunden – anderen Begriff versuchen.';
+            info.classList.toggle('none', !total);
+            relayout();
+        }
+        inp.addEventListener('input', apply);
+        inp.addEventListener('keydown', e => {
+            e.stopPropagation();
+            if (e.key === 'Escape') { inp.value = ''; apply(); inp.blur(); }
+            if (e.key === 'Enter') { const first = panel.querySelector('.item[data-type]:not(.t3d-hide)'); const cat = first && first.closest('.category'); if (first && cat && !cat.classList.contains('t3d-hide')) { first.click(); inp.blur(); } }
+        });
+        clr.addEventListener('click', () => { inp.value = ''; apply(); inp.focus(); });
+        info.style.display = 'none';
+        installSidebarTools.done = true;
+        relayout();
+        return true;
+    }
+
     // ---- Ecksofa in 2D (L-Form): Editor und Ansicht ----------------------------------
-    function lPolyUnits(o, w, h) {                                                         // Umriss in Weltmaßen (Einheiten), um die Mitte, ungedreht
-        const Wc = (w || (num(o.width) || 110)) * CM, Dc = (h || (num(o.height) || 88)) * CM, L = lDims(Wc, Dc, o);
-        return lOutline(Wc, Dc, L.tA, L.tB, L.s).map(q => [q[0] / CM, q[1] / CM]);
+    function lPolyUnits(o, w, h, type) {                                                   // Umriss in Weltmaßen (Einheiten), um die Mitte, ungedreht
+        const Wc = (w || (num(o.width) || 110)) * CM, Dc = (h || (num(o.height) || 88)) * CM;
+        return lOutlineOf(type || o.type || 'ecksofa', Wc, Dc, o).map(q => [q[0] / CM, q[1] / CM]);
+    }
+    // Ecktreppe in 2D: Stufenkanten, Lauflinie mit Pfeil (zeigt nach oben); nach unten: gestrichelt (Öffnung)
+    function drawStair2D(ctx, el, Wu, Du, k, alpha) {
+        const g = stairGeom('treppe_ecke', Wu * CM, Du * CM, pickN(el && el.hCm, 240), el || {}), f = 1 / CM * k;
+        ctx.save(); ctx.globalAlpha = alpha === undefined ? 1 : alpha; ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+        if (g.down) ctx.setLineDash([4, 3]);
+        g.steps.forEach(s => { ctx.strokeRect(s.x0 * f, s.y0 * f, (s.x1 - s.x0) * f, (s.y1 - s.y0) * f); });
+        ctx.setLineDash([]);
+        const r = g.rails[0], L = stairDims(Wu * CM, Du * CM, el || {}), off = L.b / 2;
+        const line = r.map(p => { let x = p[0], y = p[1]; if (Math.abs(x - L.s * (Wu * CM / 2 - L.b)) < 0.01) x += L.s * off; if (Math.abs(y - (-Du * CM / 2 + L.b)) < 0.01) y -= off; return [x * f, y * f]; });
+        line.unshift([line[0][0], Du * CM / 2 * f]);
+        const pts = g.down ? line.slice().reverse() : line;
+        ctx.strokeStyle = '#ffd27a'; ctx.lineWidth = 1.6; ctx.beginPath(); pts.forEach((p, i) => { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }); ctx.stroke();
+        ctx.fillStyle = '#ffd27a'; ctx.beginPath(); ctx.arc(pts[0][0], pts[0][1], 2.6, 0, Math.PI * 2); ctx.fill();
+        const a = pts[pts.length - 2], b = pts[pts.length - 1], ang = Math.atan2(b[1] - a[1], b[0] - a[0]), hl = 7;
+        ctx.beginPath(); ctx.moveTo(b[0], b[1]); ctx.lineTo(b[0] - Math.cos(ang - 0.45) * hl, b[1] - Math.sin(ang - 0.45) * hl); ctx.lineTo(b[0] - Math.cos(ang + 0.45) * hl, b[1] - Math.sin(ang + 0.45) * hl); ctx.closePath(); ctx.fill();
+        ctx.restore();
     }
     function pointInPoly2(x, y, p) {
         let inside = false;
@@ -2767,12 +3562,15 @@
         const ctx = RD.ctx; if (!ctx) return;
         const list = typeof RD.getRoomObjectList === 'function' ? RD.getRoomObjectList('furniture') : RD.furniture, sel = (!noSelection && global.hit && global.hit.type === 'furniture') ? global.hit : null;
         (list || []).forEach((o, i) => {
-            if (!o || o.type !== 'ecksofa' || !Number.isFinite(o.x) || !Number.isFinite(o.y)) return;
-            const def = (typeof global.roomObjectDef === 'function') ? global.roomObjectDef('ecksofa') : null, poly = lPolyUnits(o), selected = !!sel && sel.index === i, rot = (o.rotation || 0) * DEG;
+            if (!o || !L_TYPES[o.type] || !Number.isFinite(o.x) || !Number.isFinite(o.y)) return;
+            const def = (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(o.type) : null, poly = lPolyUnits(o), selected = !!sel && sel.index === i, rot = (o.rotation || 0) * DEG;
             ctx.save(); ctx.translate(o.x, o.y); ctx.rotate(rot); ctx.beginPath(); poly.forEach((q, k) => { if (k) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); }); ctx.closePath();
             ctx.globalAlpha = 0.38; ctx.fillStyle = o.color || (def && def.color) || '#8aafc0'; ctx.fill(); ctx.globalAlpha = 1;
-            ctx.lineWidth = selected ? 2.5 : 1.5; ctx.lineJoin = 'round'; ctx.strokeStyle = selected ? '#66aaff' : 'rgba(255,255,255,0.85)'; ctx.stroke(); ctx.restore();
+            ctx.lineWidth = selected ? 2.5 : 1.5; ctx.lineJoin = 'round'; ctx.strokeStyle = selected ? '#66aaff' : 'rgba(255,255,255,0.85)'; ctx.stroke();
+            if (o.type === 'treppe_ecke') { try { drawStair2D(ctx, o, o.width || 100, o.height || 100, 1); } catch (e) { /* ignore */ } }
+            ctx.restore();
             if (mute) return;
+            if (o.type === 'treppe_ecke') { if (selected && typeof RD.drawSelectionName === 'function') RD.drawSelectionName(ctx, o.customName || (def && def.label) || 'Treppe', o.x, o.y + Math.max(o.width || 100, o.height || 100) / 2 + 14); return; }
             const L = lDims((o.width || 110) * CM, (o.height || 88) * CM, o), W = (o.width || 110), D = (o.height || 88), lx = L.s * (W / 2 - L.tB / CM / 2), ly = -D / 2 + L.tA / CM / 2, cr = Math.cos(rot), sr = Math.sin(rot);
             ctx.save(); ctx.translate(o.x + lx * cr - ly * sr, o.y + lx * sr + ly * cr);
             const fs = Math.max(10, Math.min(26, Math.min(L.tA, L.tB) / CM * 0.7)); ctx.font = fs + "px 'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif"; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#ffffff'; ctx.fillText(NEW_ICONS.ecksofa, 0, 1); ctx.restore();
@@ -2781,11 +3579,13 @@
     }
     // Ansicht: L-Form in 2D
     function drawLView(c, S, k, o, alpha, hl, el) {
-        const s = S(o.x, o.y), poly = lPolyUnits(el || {}, o.w, o.h);
+        const s = S(o.x, o.y), poly = lPolyUnits(el || {}, o.w, o.h, o.type);
         c.save(); c.globalAlpha = alpha; c.translate(s[0], s[1]); c.rotate((o.rot || 0) * DEG); c.beginPath();
         poly.forEach((q, i) => { if (i) c.lineTo(q[0] * k, q[1] * k); else c.moveTo(q[0] * k, q[1] * k); }); c.closePath();
         c.globalAlpha = alpha * (hl ? 0.9 : 0.38); c.fillStyle = hl ? '#ffb86c' : (o.color || '#8aafc0'); c.fill();
-        c.globalAlpha = alpha; c.lineWidth = 1.5; c.lineJoin = 'round'; c.strokeStyle = hl ? '#ffffff' : 'rgba(255,255,255,0.85)'; c.stroke(); c.restore();
+        c.globalAlpha = alpha; c.lineWidth = 1.5; c.lineJoin = 'round'; c.strokeStyle = hl ? '#ffffff' : 'rgba(255,255,255,0.85)'; c.stroke();
+        if (o.type === 'treppe_ecke') { try { c.rotate(0); drawStair2D(c, el || {}, o.w || 100, o.h || 100, k, alpha); } catch (e) { /* ignore */ } c.restore(); return; }
+        c.restore();
         const L = lDims((o.w || 110) * CM, (o.h || 88) * CM, el || {}), lx = L.s * ((o.w || 110) / 2 - L.tB / CM / 2), ly = -(o.h || 88) / 2 + L.tA / CM / 2, rot = (o.rot || 0) * DEG, cr = Math.cos(rot), sr = Math.sin(rot), fs = Math.min(L.tA, L.tB) / CM * k * 0.7;
         if (fs >= 10) { c.save(); c.globalAlpha = alpha; c.translate(s[0] + (lx * cr - ly * sr) * k, s[1] + (lx * sr + ly * cr) * k); c.font = Math.min(30, fs) + 'px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#ffffff'; c.fillText(NEW_ICONS.ecksofa, 0, 1); c.restore(); }
     }
@@ -2794,6 +3594,7 @@
         installStyles();
         try { registerCatalog(); } catch (e) { console.warn('[3D] Katalog', e); }
         try { installSidebar(); } catch (e) { console.warn('[3D] Seitenleiste', e); }
+        try { installSidebarTools(); } catch (e) { console.warn('[3D] Suche/Sortierung', e); }
         try { installHandoff(); } catch (e) { console.warn('[3D] Übergabe fehlgeschlagen', e); }
         try { patchLive(); } catch (e) { console.warn('[3D] Live-Anbindung fehlgeschlagen', e); }
         try { installEditor(); } catch (e) { console.warn('[3D] Editor-Anbindung fehlgeschlagen', e); }
@@ -2802,7 +3603,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.4', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.5', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
@@ -2813,7 +3614,7 @@
     let tries = 0;
     const retry = setInterval(() => {
         tries++;
-        const done = global.SmartHomeView && global.SmartHomeView.__t3d && document.getElementById('btn3D');
+        const done = global.SmartHomeView && global.SmartHomeView.__t3d && document.getElementById('btn3D') && installSidebarTools.done;
         if (!done) { try { boot(); } catch (e) { /* ignore */ } }
         if (done || tries > 40) clearInterval(retry);
     }, 250);
