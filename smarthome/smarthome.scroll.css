@@ -1,0 +1,47 @@
+/* ============================================================================
+ * smarthome.scroll.css  –  Dunkle, schlanke Scrollbalken passend zum Editor (Version 1.0)
+ *
+ * Einbindung: genau EINE Zeile in smarthome/index.html, im <head> direkt NACH smarthome.css:
+ *     <link rel="stylesheet" href="./smarthome.scroll.css">
+ *
+ * Was es tut
+ *   Alle Scrollbalken auf der SmartHome-Seite werden dunkel statt weiß: Fenster „Smart-Geräte“, Firmware-Updates, Befehlsbibliothek, Excel-Import,
+ *   Rückfragen, Popups, Seitenleisten, Tabellen, Textfelder und Code-Felder. Der Griff ist dunkelrot, schlank (6 px sichtbar) und wird beim Darüberfahren
+ *   hellrot; keine Pfeil-Knöpfe. Das Anfasser-Symbol zum Vergrößern der Fenster (unten rechts) ist ein dezentes rotes Raster.
+ *   Die Datei ändert nur das Aussehen – kein Skript, keine Abhängigkeit von anderen Dateien oder Versionen. Zum Entfernen die Zeile in index.html löschen.
+ *
+ * Wo es wirkt
+ *   - Maus und Touchpad (Laptop, PC): ja.
+ *   - Touch-Tablets: nicht. Dort blendet Android seine eigenen dünnen Scrollbalken nur beim Wischen ein; eigene Balken würden dort dauerhaft Platz belegen.
+ *   - Chrome, Edge, Opera, Safari: Farbverlauf, Rundung, Hover. Firefox: dunkle schlanke Balken (Farbe, ohne Hover-Effekt).
+ *   - Eigene Fenster mit hellem Hintergrund (falls es welche gibt) behalten die Balken in dieser dunklen Optik; sie bleiben auch dort gut sichtbar.
+ *
+ * Farben (anpassbar): Griff #8c3434 → #6b2828 · Hover #e04a48 → #b02a2a · gedrückt #ff6b6b · Bahn weiß 3,5 %
+ * ========================================================================== */
+
+@media (hover: hover) and (pointer: fine) {
+
+    /* ---- Chrome, Edge, Opera, Safari ---------------------------------------------------------------------------------------------- */
+    *::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+    *::-webkit-scrollbar-track { background: rgba(255, 255, 255, .035); border-radius: 10px; }
+    *::-webkit-scrollbar-thumb {
+        background: linear-gradient(180deg, #8c3434, #6b2828) padding-box;
+        border: 2px solid transparent; border-radius: 10px; min-height: 40px; min-width: 40px;
+    }
+    *::-webkit-scrollbar-thumb:horizontal { background: linear-gradient(90deg, #8c3434, #6b2828) padding-box; }
+    *::-webkit-scrollbar-thumb:hover { background: linear-gradient(180deg, #e04a48, #b02a2a) padding-box; }
+    *::-webkit-scrollbar-thumb:horizontal:hover { background: linear-gradient(90deg, #e04a48, #b02a2a) padding-box; }
+    *::-webkit-scrollbar-thumb:active { background: #ff6b6b padding-box; }
+    *::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+    *::-webkit-scrollbar-corner { background: transparent; }
+    /* Anfasser zum Vergrößern der Fenster (Fenster „Smart-Geräte“, Firmware, Bibliothek, Import) */
+    *::-webkit-resizer {
+        background: linear-gradient(135deg, transparent 0 48%, rgba(255, 90, 90, .8) 48% 56%, transparent 56% 70%, rgba(255, 90, 90, .8) 70% 78%, transparent 78%);
+        border-radius: 0 0 12px 0;
+    }
+
+    /* ---- Firefox (kennt keine ::-webkit-scrollbar; Farbe und Dicke über die Standard-Eigenschaften) ------------------------------- */
+    @supports (-moz-appearance: none) {
+        * { scrollbar-width: thin; scrollbar-color: #8c3434 rgba(255, 255, 255, .04); }
+    }
+}
