@@ -30,6 +30,8 @@
  *   - Hinweise zu Smart-Geräten (smarthome.live.js ab 1.3, SmartHomeLive.hint(<Element-ID>)): An/Aus, „Inaktiv – keine Berechtigung", „Shelly nicht
  *     erreichbar" und (nach Möglichkeit) „Firmware-Update läuft". Gezeigt als Kennzeichen am Raumobjekt bzw. Container, im Popup (Reiter „Status")
  *     und in der Info-Leiste des Raums. Ohne smarthome.live.js erscheint nichts davon; die Ansicht läuft dann wie bisher.
+ *     Ab smarthome.live.js 1.5: Das Ereignis „smarthomelive:hints" trägt detail.draw. Bei draw = false hat sich nur ein Text geändert (z. B. Watt im Popup):
+ *     dann wird nur das offene Popup aktualisiert, der Grundriss wird NICHT neu gezeichnet.
  *   - Editor und Ansicht zeichnen sich bei jeder Änderung automatisch neu.
  *
  * Öffentliche API (kompatibel zu smarthome.module.js / smarthome.ui.js):
@@ -1294,10 +1296,11 @@
 
             // Live-Zustände (z. B. Shelly): Ansicht und Info-Leiste aktualisieren
             LiveState.subscribe(() => { this.draw(); this._renderBottom(); });
-            // Hinweise (smarthome.live.js): Kennzeichen, Info-Leiste und – falls offen – das Status-Popup aktualisieren
-            document.addEventListener('smarthomelive:hints', () => {
+            // Hinweise (smarthome.live.js): Kennzeichen und Info-Leiste nur bei echter Änderung des Bildes neu zeichnen; das offene Status-Popup folgt auch Text-Änderungen (Watt)
+            document.addEventListener('smarthomelive:hints', ev => {
                 if (!this.root || !this.root.isConnected) return;
-                try { this.draw(); this._renderBottom(); if (this._popupMarker && this._popupTab === 'status') this._renderPopup(); } catch (e) { console.warn('[SmartHomeView] Hinweise', e); }
+                const draw = !(ev && ev.detail && ev.detail.draw === false);                      // ältere Live-Module senden kein detail → wie früher immer neu zeichnen
+                try { if (draw) { this.draw(); this._renderBottom(); } if (this._popupMarker && this._popupTab === 'status') this._renderPopup(); } catch (err) { console.warn('[SmartHomeView] Hinweise', err); }
             });
 
             if (global.ResizeObserver && this.root) {
@@ -1780,4 +1783,3 @@
 
     global.SmartHomeView = View;
 })(window);
-
