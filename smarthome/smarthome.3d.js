@@ -1,6 +1,10 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.6)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.7)
  *
+ * 3.7: Türklingel nur außen an der Wand; Wallbox innen ODER außen (Knopf ⇄ im Kontextmenü, beim Setzen zählt die geklickte
+ *      Wandseite). Shift + Klick wählt bei übereinanderliegenden Objekten das nächste darunter (2D und 3D, Titelzeile folgt).
+ *      Kontextmenü, Maße-Fenster und Ausführungs-Fenster bleiben ganz im Bild, lassen sich verschieben (Griff ⋮⋮ bzw.
+ *      Titelzeile) und öffnen neben dem Objekt statt darüber. Schalter: Smarthome3D.config.shiftCycle (true/false), sideTypes[].
  * 3.6: Türen (Türblatt-Modelle, Zarge, Griff, Bänder) und Fenster (Rahmen, Flügel, Glas, Sprossen, Griff) im neuen Look;
  *      Treppen: Bauweise massiv / freistehend mit Wangen / auf Stützen, offene oder geschlossene Stufen, Ecktreppe mit
  *      Podest oder gewendelten Stufen; Objekte werden an Raumwänden beschnitten (3D + 2D) und beim Verschieben im Raum gehalten
@@ -81,7 +85,9 @@
         frontWallOpacity: 0.3, texMax: 2.2, fit: 0.82, elevCm: 10, glowNearCm: 60, touchWorld: 4, legacyWallWorld: 60,
         lodHigh: 20, lodMid: 9, faceBudget: 2600, detail: 2,
         wallTypes: ['bilderrahmen', 'spiegel', 'wanduhr', 'lampe_wand', 'steckdose', 'lichtschalter', 'thermostat', 'tuerklingel', 'kamera', 'bewegungsmelder', 'klimaanlage', 'heizkoerper', 'wallbox', 'dunstabzug', 'markise'],
-        outsideTypes: ['markise'],
+        outsideTypes: ['markise', 'tuerklingel'],                   // nur an der Außenseite einer Wand
+        sideTypes: ['wallbox'],                                     // innen oder außen (Knopf ⇄ im Kontextmenü)
+        shiftCycle: true,                                           // Shift + Klick: nächstes Objekt unter dem Zeiger
         ceilFixed: ['lampe_decke', 'lampe_pendel', 'lampe_kronleuchter', 'lampe_spot'],
         ceilFree: ['lampe_led', 'lampe_roehre', 'lampe_schiene'],
         hangTypes: ['lampe_pendel', 'lampe_kronleuchter'],
@@ -408,6 +414,9 @@
     }
     const isWallType = t => CFG.wallTypes.indexOf(String(t)) >= 0;
     const isOutsideType = t => CFG.outsideTypes.indexOf(String(t)) >= 0;
+    const isSideType = t => (CFG.sideTypes || []).indexOf(String(t)) >= 0;
+    // Außenseite? Feste Außenobjekte (Markise, Türklingel) immer; Objekte mit wählbarer Seite (Wallbox) nach o.wallSide
+    const wallOutside = o => !!o && (isOutsideType(o.type) || (isSideType(o.type) && o.wallSide === 'aussen'));
     const isCeilType = t => CFG.ceilFixed.indexOf(String(t)) >= 0 || CFG.ceilFree.indexOf(String(t)) >= 0;
     // Unterkante eines Objekts in cm (gespeichert oder Standard)
     function objZ0(o) { const z = num(o && o.zCm); return z !== null ? z : ((OBJ3D[o && o.type] || [0])[0]); }
@@ -2217,7 +2226,7 @@
         const dimK = R.dim ? 0.55 : 1;
         const hi = R.accent ? [255, 184, 108] : [255, 255, 255];
         const push = (k, dep, draw, z0, z1) => prims.push({ k: k, dep: dep, draw: draw, z0: z0, z1: z1 });
-        const addPick = (pts2, X, Y, z0, dep, kind) => { if (R.pickable) picks.push({ poly: pts2.map(q => [q[0], q[1]]), X: X, Y: Y, z0: z0, dep: dep, kind: kind }); };
+        const addPick = (pts2, X, Y, z0, dep, kind, id) => { if (R.pickable) picks.push({ poly: pts2.map(q => [q[0], q[1]]), X: X, Y: Y, z0: z0, dep: dep, kind: kind, id: id }); };
 
         // ---------- Flächen / Linien ----------
         const vquad = (kind, p0, p1, z0, z1, st) => {
@@ -2486,7 +2495,7 @@
                     fab.forEach(s2 => s2.q.forEach(p => hp.push(p)));
                 }
             }
-            addPick(hull(hp), o.gx !== undefined ? o.gx : o.cx, o.gy !== undefined ? o.gy : o.cy, z0, mid[2], 'obj');
+            addPick(hull(hp), o.gx !== undefined ? o.gx : o.cx, o.gy !== undefined ? o.gy : o.cy, z0, mid[2], 'obj', o.id);
 
             const lodM = o._lod === undefined ? 2 : o._lod;
             let mparts = (lodM > 0 && !aw && MODELS[o.type]) ? modelParts(o, lodM) : null;
@@ -2552,7 +2561,7 @@
         DEBUG.cam = cam;
         return picks;
     }
-    const DEBUG = { prims: [], cam: null };
+    const DEBUG = { prims: [], cam: null, picks: PICKS };
 
     // ==================================================================
     // Gemeinsames
@@ -2705,7 +2714,7 @@
         const w = RD.walls && RD.walls[wi];
         if (!w) return false;
         const dx = w.x2 - w.x1, dy = w.y2 - w.y1, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
-        const outside = isOutsideType(o.type);
+        const outside = wallOutside(o);
         const half = (Number(o.width) || 20) / 2 / len;
         t = clamp(t, Math.min(half, 0.5), Math.max(1 - half, 0.5));
         const wx = w.x1 + dx * t, wy = w.y1 + dy * t;
@@ -2722,7 +2731,7 @@
         if (!RD.walls || !RD.walls.length) return;
         LIST_NAMES.forEach(l => (Array.isArray(RD[l]) ? RD[l] : []).forEach(o => {
             if (!o || !isWallType(o.type)) return;
-            const outside = isOutsideType(o.type);
+            const outside = wallOutside(o);
             if (outside && !RD.isClosed) return;                                         // außen/innen ist erst bei geschlossenem Raum bekannt
             let wi = o.wallIndex, t = o.t;
             if (!(Number.isInteger(wi) && RD.walls[wi] && Number.isFinite(t))) {          // ältere Objekte ohne Wandbezug: an die nächste Wand hängen
@@ -3026,8 +3035,9 @@
             const outside = isOutsideType(def.type);
             if (!this.isClosed) { alert('Bitte zuerst den Raum schließen, bevor Objekte platziert werden.'); return; }
             const nb = nearestWall(this, wx, wy), tol = Math.max(16, 22 / (this.zoom || 1));
-            if (!nb || nb.d > tol) { notice(this, '„' + def.label + '“ lässt sich nur an einer Wand platzieren – bitte direkt an ' + (outside ? 'die Außenseite einer Wand' : 'eine Wand') + ' klicken.'); return; }
+            if (!nb || nb.d > tol) { notice(this, '„' + def.label + '“ lässt sich nur an einer Wand platzieren – bitte direkt an ' + (outside ? 'die Außenseite einer Wand' : (isSideType(def.type) ? 'eine Wand (innen oder außen)' : 'eine Wand')) + ' klicken.'); return; }
             const obj = createRoomObject(key, nb.x, nb.y, activeRoomId);
+            if (obj && isSideType(def.type) && typeof this.isPointInsideRoom === 'function' && !this.isPointInsideRoom(wx, wy)) obj.wallSide = 'aussen';   // außerhalb geklickt → Außenseite
             mountOnWall(this, obj, nb.i, nb.t);
             const list = this.getRoomObjectList(def.cat);
             list.push(obj);
@@ -3096,7 +3106,7 @@
                 let grab = null;
                 if (name === 'onDown' || name === 'onRightClick' || name === 'onTouchStart') {
                     const pt = name === 'onTouchStart' ? (e.touches && e.touches.length === 1 ? e.touches[0] : null) : e;
-                    const p = pt ? pickAtClient('editor', cv, pt.clientX, pt.clientY) : null;
+                    const p = pt ? ((name === 'onDown' && CYC.pick) || pickAtClient('editor', cv, pt.clientX, pt.clientY)) : null;
                     grab = p ? makeGrab(cam, cv, p, pt.clientX, pt.clientY) : null;           // Greifpunkt = Unterseite des Elements
                     if (name !== 'onRightClick') this.__t3dGrab = grab;
                 } else if (name === 'onMove' || name === 'onTouchMove' || name === 'onUp' || name === 'onTouchEnd') {
@@ -3111,8 +3121,9 @@
         wrap(RD, 'showContextMenu', orig => function (x, y, type, index) {
             const cam = this.canvas ? camFor('editor', this.canvas) : null;
             const p = (cam && cam.on) ? fwdClient(this.canvas, x, y, cam, elemZ(this, type, index)) : [x, y];
+            try { FLOAT.target = elemScreenRect(this, type, index); } catch (e) { FLOAT.target = null; }
             const r = orig.call(this, p[0], p[1], type, index);
-            try { addHeightButton(this, type, index); addAwningButton(this, type, index); } catch (e) { console.warn('[3D] Menü-Knöpfe', e); }
+            try { addHeightButton(this, type, index); addAwningButton(this, type, index); addWallSideButton(this, type, index); } catch (e) { console.warn('[3D] Menü-Knöpfe', e); }
             return r;
         });
         wrap(RD, 'openDoorLinkPanel', orig => function (index, sx, sy) {
@@ -3120,6 +3131,38 @@
             const p = (cam && cam.on) ? fwdClient(this.canvas, sx, sy, cam, 0) : [sx, sy];
             return orig.call(this, index, p[0], p[1]);
         });
+        // 3.7: Shift + Klick → nächstes Objekt unter dem Zeiger (äußerste Hülle; setzt die Auswahl für hitTest und den 3D-Greifpunkt)
+        wrap(RD, 'hitTest', orig => function () { if (CYC.force) return { type: CYC.force.type, index: CYC.force.index }; return orig.apply(this, arguments); });
+        wrap(RD, 'onDown', orig => function (e) {
+            if (!e || CFG.shiftCycle === false || this.isDesignerMode || global.placeMode || (e.button !== undefined && e.button > 0)) return orig.apply(this, arguments);
+            if (!e.shiftKey) {                                                           // per Shift gewähltes Objekt bleibt beim normalen Klicken/Ziehen auf dem Stapel gewählt
+                const S = CYC.sel, h = global.hit;
+                if (!S || !h || h.type !== S.type || h.index !== S.index) { CYC.sel = null; return orig.apply(this, arguments); }
+                let c0 = [];
+                try { c0 = cycleCandidates(this, e); } catch (x) { c0 = []; }
+                const f = c0.find(x => x.type === S.type && x.index === S.index);
+                if (!f) { CYC.sel = null; return orig.apply(this, arguments); }
+                CYC.force = { type: f.type, index: f.index }; CYC.pick = f.pick || null;
+                try { return orig.apply(this, arguments); } finally { CYC.force = null; CYC.pick = null; }
+            }
+            let c = [];
+            try { c = cycleCandidates(this, e); } catch (x) { c = []; }
+            if (!c.length) return orig.apply(this, arguments);
+            const key = c.map(x => x.el.id || (x.type + x.index)).join('|'), L = CYC.last;
+            let i;
+            if (L && L.key === key && Math.hypot(e.clientX - L.x, e.clientY - L.y) < 12) i = (L.i + 1) % c.length;
+            else { const h = global.hit, cur = h ? c.findIndex(x => x.type === h.type && x.index === h.index) : -1; i = cur >= 0 ? (cur + 1) % c.length : (c.length > 1 ? 1 : 0); }
+            CYC.last = { key: key, x: e.clientX, y: e.clientY, i: i };
+            CYC.force = { type: c[i].type, index: c[i].index }; CYC.pick = c[i].pick || null; CYC.sel = { type: c[i].type, index: c[i].index };
+            try { return orig.apply(this, arguments); }
+            finally {
+                CYC.force = null; CYC.pick = null;
+                try { if (typeof updateEditorTitle === 'function') updateEditorTitle(); } catch (x) { /* ignore */ }
+                try { this.render(); } catch (x) { /* ignore */ }
+                cycleToast(e, i, c);
+            }
+        });
+        try { installFloat(); } catch (e) { console.warn('[3D] Menü/Fenster', e); }
         return true;
     }
 
@@ -3413,6 +3456,190 @@
     function widenMenu(RD) {
         const m = RD.contextMenuEl, r = m.getBoundingClientRect();                          // Menü ist jetzt etwas breiter: im Fenster halten
         if (r.right > window.innerWidth - 6) m.style.left = Math.max(4, window.innerWidth - 6 - r.width) + 'px';
+    }
+    // ==================================================================
+    // 3.7: KONTEXTMENÜ UND FENSTER (Maße, Ausführung): immer ganz sichtbar, verschiebbar, nicht über dem Objekt
+    //   Kontextmenü: Griff „⋮⋮“ links zum Verschieben; bricht bei Platzmangel in eine zweite Zeile um.
+    //   Maße- und Ausführungs-Fenster: an der Titelzeile verschiebbar; öffnen neben dem Objekt (nicht darüber).
+    // ==================================================================
+    const FLOAT = { target: null, raf: new Map(), css: false, bodyObs: null };
+    const FLOAT_DEF = { 'rd-context-menu': { handle: '.t3d-grip', menu: true }, 'h3d-panel': { handle: '.t' }, 'sho-panel': { handle: '.sho-h' } };
+    function floatCss() {
+        if (FLOAT.css || !document.head) return;
+        FLOAT.css = true;
+        const st = document.createElement('style'); st.id = 't3d-float-style';
+        st.textContent = [
+            '#rd-context-menu{flex-wrap:wrap;align-items:center;max-width:calc(100vw - 16px);box-sizing:border-box}',
+            '#rd-context-menu .t3d-grip{width:16px;min-height:32px;align-self:stretch;display:flex;align-items:center;justify-content:center;cursor:move;color:rgba(255,255,255,.55);font-size:13px;letter-spacing:-2px;user-select:none;touch-action:none;border-radius:4px}',
+            '#rd-context-menu .t3d-grip:hover{background:rgba(255,255,255,.12);color:#fff}',
+            '#h3d-panel{max-height:calc(100vh - 16px);overflow:auto}',
+            '#h3d-panel .t,#sho-panel .sho-h{cursor:move;user-select:none;touch-action:none}',
+            '#t3d-cycle{position:fixed;z-index:2147483000;pointer-events:none;background:rgba(18,18,18,.94);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:6px 10px;font:12px Arial,sans-serif;box-shadow:0 6px 18px rgba(0,0,0,.5);transition:opacity .25s;max-width:min(320px,calc(100vw - 16px))}'
+        ].join('\n');
+        document.head.appendChild(st);
+    }
+    const isShown = el => !!el && el.style.display !== 'none' && getComputedStyle(el).display !== 'none';
+    function setPos(el, L, T) { el.style.left = Math.round(L) + 'px'; el.style.top = Math.round(T) + 'px'; el.__t3dPos = el.style.left + '|' + el.style.top; }
+    function clampPos(el) {
+        if (!isShown(el)) return;
+        const r = el.getBoundingClientRect(), m = 8;
+        const L = clamp(r.left, m, Math.max(m, window.innerWidth - r.width - m)), T = clamp(r.top, m, Math.max(m, window.innerHeight - r.height - m));
+        if (Math.abs(L - r.left) > 0.5 || Math.abs(T - r.top) > 0.5) setPos(el, L, T);
+    }
+    // Lage, die das Objekt möglichst nicht verdeckt: zuerst die vom Programm gewählte Stelle, dann rechts, unten, links, oben
+    function bestSpot(w, h, A, L0, T0) {
+        const m = 8, g = 12, vw = window.innerWidth, vh = window.innerHeight, cx = (A.l + A.r) / 2, cy = (A.t + A.b) / 2;
+        const cand = [[L0, T0], [A.r + g, cy - h / 2], [cx - w / 2, A.b + g], [A.l - g - w, cy - h / 2], [cx - w / 2, A.t - g - h], [A.r + g, A.b + g], [A.l - g - w, A.t - g - h]];
+        let best = null, bestO = Infinity;
+        cand.forEach(c => {
+            const L = clamp(c[0], m, Math.max(m, vw - w - m)), T = clamp(c[1], m, Math.max(m, vh - h - m));
+            const ox = Math.max(0, Math.min(L + w, A.r) - Math.max(L, A.l)), oy = Math.max(0, Math.min(T + h, A.b) - Math.max(T, A.t)), o = ox * oy;
+            if (o < bestO - 0.5) { bestO = o; best = [L, T]; }
+        });
+        return best || [L0, T0];
+    }
+    function placeFloat(el) {
+        const def = FLOAT_DEF[el.id];
+        if (!def || !isShown(el)) return;
+        if (def.menu && !el.querySelector('.t3d-grip')) {
+            const gp = document.createElement('div'); gp.className = 't3d-grip'; gp.textContent = '⋮⋮'; gp.title = 'Menü verschieben (ziehen)';
+            el.insertBefore(gp, el.firstChild);
+        }
+        const r = el.getBoundingClientRect();
+        let L = r.left, T = r.top;
+        if (FLOAT.target) { const b = bestSpot(r.width, r.height, FLOAT.target, L, T); L = b[0]; T = b[1]; }
+        const m = 8;
+        setPos(el, clamp(L, m, Math.max(m, window.innerWidth - r.width - m)), clamp(T, m, Math.max(m, window.innerHeight - r.height - m)));
+    }
+    function bindDrag(el, sel) {
+        el.addEventListener('pointerdown', ev => {
+            const h = ev.target && ev.target.closest ? ev.target.closest(sel) : null;
+            if (!h || !el.contains(h) || (ev.button !== undefined && ev.button > 0)) return;
+            if (ev.target.closest('button,input,select,textarea,a,label')) return;
+            ev.preventDefault(); ev.stopPropagation();
+            const r = el.getBoundingClientRect(), dx = ev.clientX - r.left, dy = ev.clientY - r.top;
+            try { h.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+            const mv = e => { setPos(el, clamp(e.clientX - dx, 4, Math.max(4, window.innerWidth - el.offsetWidth - 4)), clamp(e.clientY - dy, 4, Math.max(4, window.innerHeight - el.offsetHeight - 4))); };
+            const up = () => { h.removeEventListener('pointermove', mv); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up); };
+            h.addEventListener('pointermove', mv); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
+        });
+        el.addEventListener('mousedown', ev => { if (ev.target && ev.target.closest && ev.target.closest('.t3d-grip')) ev.stopPropagation(); });
+    }
+    function watchFloat(el) {
+        if (!el || el.__t3dWatch || !FLOAT_DEF[el.id]) return;
+        const def = FLOAT_DEF[el.id];
+        el.__t3dWatch = true;
+        floatCss(); bindDrag(el, def.handle);
+        const sched = () => {
+            if (FLOAT.raf.get(el)) return;
+            FLOAT.raf.set(el, requestAnimationFrame(() => { FLOAT.raf.delete(el); try { placeFloat(el); } catch (e) { console.warn('[3D] Fensterlage', e); } }));
+        };
+        new MutationObserver(() => {
+            const vis = el.style.display !== 'none', pos = el.style.left + '|' + el.style.top;
+            if (vis && (pos !== el.__t3dPos || !el.__t3dVis || (def.menu && !el.querySelector('.t3d-grip')))) sched();
+            el.__t3dVis = vis;
+        }).observe(el, { attributes: true, attributeFilter: ['style'], childList: !!def.menu });
+        if (typeof ResizeObserver === 'function') new ResizeObserver(() => { if (!FLOAT.raf.get(el)) clampPos(el); }).observe(el);
+    }
+    function installFloat() {
+        Object.keys(FLOAT_DEF).forEach(id => watchFloat(document.getElementById(id)));
+        if (FLOAT.bodyObs || !document.body) return;
+        FLOAT.bodyObs = new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => { if (n.nodeType === 1 && FLOAT_DEF[n.id]) watchFloat(n); })));
+        FLOAT.bodyObs.observe(document.body, { childList: true });
+        window.addEventListener('resize', () => Object.keys(FLOAT_DEF).forEach(id => clampPos(document.getElementById(id))));
+    }
+    // Bildschirm-Rechteck des Elements (2D: Grundriss, 3D: ganzer Körper von Unterkante bis Oberkante)
+    function elemScreenRect(RD, type, index) {
+        const cv = RD.canvas; if (!cv) return null;
+        const zoom = RD.zoom || 1, ox = RD.offsetX || 0, oy = RD.offsetY || 0, rc = cv.getBoundingClientRect();
+        const flat = (wx, wy) => [rc.left + (wx + ox) * zoom, rc.top + (wy + oy) * zoom];
+        let pts = [], z0 = 0, hc = 0;
+        if (type === 'door' || type === 'window') {
+            const d = (type === 'door' ? RD.doors : RD.windows || [])[index], w = d && RD.walls && RD.walls[d.wallIndex];
+            if (!d) return null;
+            let ux = 1, uy = 0; if (w) { const L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1; ux = (w.x2 - w.x1) / L; uy = (w.y2 - w.y1) / L; }
+            const hw = (d.width || 80) / 2; pts = [[d.x - ux * hw, d.y - uy * hw], [d.x + ux * hw, d.y + uy * hw], [d.x - uy * 6, d.y + ux * 6], [d.x + uy * 6, d.y - ux * 6]];
+            if (type === 'door') { hc = num(d.hCm) !== null ? num(d.hCm) : CFG.doorCm; if (d.isOpen && d.hinge) { const r = d.width || 80; pts.push([d.x - uy * r, d.y + ux * r], [d.x + uy * r, d.y - ux * r]); } }
+            else { const df = winDefaults(d.type || 'fenster', (d.width || 80) * CM); z0 = num(d.zCm) !== null ? num(d.zCm) : df.z; hc = num(d.hCm) !== null ? num(d.hCm) : df.h; }
+        } else if (type === 'point') {
+            const p = (RD.points || [])[index]; if (!p) return null; pts = [[p.x, p.y]];
+        } else {
+            const e = elementOf(RD, type, index), o = e.el; if (!o) return null;
+            const w = (o.width || 24) / 2, h = (o.height || 24) / 2, r = (o.rotation || 0) * DEG, c = Math.cos(r), s = Math.sin(r);
+            pts = [[-w, -h], [w, -h], [w, h], [-w, h]].map(q => [o.x + q[0] * c - q[1] * s, o.y + q[0] * s + q[1] * c]);
+            z0 = objZ0(o); hc = num(o.hCm) !== null ? num(o.hCm) : ((OBJ3D[o.type] || [0, 40])[1]);
+        }
+        const cam = camFor('editor', cv), out = [];
+        pts.forEach(p => {
+            const f = flat(p[0], p[1]);
+            if (cam && cam.on) { out.push(fwdClient(cv, f[0], f[1], cam, z0 / CM * zoom)); out.push(fwdClient(cv, f[0], f[1], cam, (z0 + hc) / CM * zoom)); }
+            else out.push(f);
+        });
+        let l = Infinity, t = Infinity, rr = -Infinity, b = -Infinity;
+        out.forEach(p => { l = Math.min(l, p[0]); t = Math.min(t, p[1]); rr = Math.max(rr, p[0]); b = Math.max(b, p[1]); });
+        if (!isFinite(l)) return null;
+        const pad = 10; return { l: l - pad, t: t - pad, r: rr + pad, b: b + pad };
+    }
+
+    // ==================================================================
+    // 3.7: GESTAPELTE OBJEKTE – Shift + Klick wählt das nächste Objekt unter dem Zeiger (2D und 3D)
+    //   Erster Shift-Klick: das Objekt UNTER dem bisher gewählten; jeder weitere Shift-Klick an derselben Stelle: das nächste
+    //   (rundum). Die Titelzeile folgt; ein kurzer Hinweis zeigt „2 von 3: Name“. Ziehen danach verschiebt das gewählte Objekt.
+    // ==================================================================
+    const CYC = { last: null, toast: null, tT: 0, force: null, pick: null, sel: null };
+    function cycleCandidates(RD, e) {
+        const cv = RD.canvas; if (!cv || typeof RD.getRoomObjectList !== 'function') return [];
+        const cam = camFor('editor', cv), out = [], seen = {};
+        const find = id => { for (const l of OBJ_LISTS) { const list = RD.getRoomObjectList(l[0]) || []; const i = list.findIndex(o => o && o.id === id); if (i >= 0) return { type: l[0], index: i, el: list[i] }; } return null; };
+        if (cam && cam.on) {
+            const t = toCanvas(cv, e.clientX, e.clientY);
+            (PICKS.editor || []).filter(p => p.kind === 'obj' && p.id && polyHit(t[0], t[1], p.poly)).sort((a, b) => a.dep - b.dep)
+                .forEach(p => { if (seen[p.id]) return; const f = find(p.id); if (f) { seen[p.id] = 1; f.pick = p; out.push(f); } });
+            return out;
+        }
+        const r = cv.getBoundingClientRect(), z = RD.zoom || 1, wx = (e.clientX - r.left) / z - (RD.offsetX || 0), wy = (e.clientY - r.top) / z - (RD.offsetY || 0);
+        const sc = typeof RD._hitScale === 'function' ? RD._hitScale() : 1;
+        let ord = 0;
+        OBJ_LISTS.forEach(l => (RD.getRoomObjectList(l[0]) || []).forEach((o, i) => {
+            ord++;
+            if (!o || !Number.isFinite(o.x) || !Number.isFinite(o.y)) return;
+            const a = -((o.rotation || 0) * DEG), dx = wx - o.x, dy = wy - o.y, lx = dx * Math.cos(a) - dy * Math.sin(a), ly = dx * Math.sin(a) + dy * Math.cos(a);
+            if (Math.abs(lx) <= Math.max(o.width || 24, 14 * sc) / 2 && Math.abs(ly) <= Math.max(o.height || 24, 14 * sc) / 2) out.push({ type: l[0], index: i, el: o, z: objZ0(o), ord: ord });
+        }));
+        return out.sort((a, b) => (b.z - a.z) || (b.ord - a.ord));
+    }
+    function cycleToast(e, i, list) {
+        try {
+            let t = CYC.toast;
+            if (!t) { floatCss(); t = CYC.toast = document.createElement('div'); t.id = 't3d-cycle'; t.setAttribute('role', 'status'); t.setAttribute('aria-live', 'polite'); document.body.appendChild(t); }
+            const o = list[i].el, def = (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(o.type) : null;
+            t.textContent = (i + 1) + ' von ' + list.length + ': ' + (o.customName || (def && def.label) || String(o.type).replace(/_/g, ' ')) + (list.length > 1 ? '  ·  Shift + Klick: nächstes' : '');
+            t.style.opacity = '1'; t.style.display = 'block';
+            const w = t.offsetWidth, h = t.offsetHeight;
+            t.style.left = clamp(e.clientX + 14, 8, window.innerWidth - w - 8) + 'px'; t.style.top = clamp(e.clientY - h - 14, 8, window.innerHeight - h - 8) + 'px';
+            clearTimeout(CYC.tT); CYC.tT = setTimeout(() => { t.style.opacity = '0'; setTimeout(() => { if (t.style.opacity === '0') t.style.display = 'none'; }, 300); }, 1800);
+        } catch (x) { /* ignore */ }
+    }
+
+    // 3.7: Wallbox (und weitere sideTypes): Wandseite innen/außen wechseln
+    function addWallSideButton(RD, type, index) {
+        if (typeof RD.addContextButton !== 'function' || !RD.contextMenuEl || !RD.isClosed) return;
+        const el = elementOf(RD, type, index).el;
+        if (!el || !isSideType(el.type)) return;
+        const title = () => 'Wandseite: ' + (wallOutside(el) ? 'außen' : 'innen') + ' – klicken wechselt nach ' + (wallOutside(el) ? 'innen' : 'außen');
+        let btn = null;
+        RD.addContextButton('⇄', () => {
+            if (wallOutside(el)) delete el.wallSide; else el.wallSide = 'aussen';
+            let wi = el.wallIndex, t = el.t;
+            if (!(Number.isInteger(wi) && RD.walls && RD.walls[wi] && Number.isFinite(t))) { const nb = nearestWall(RD, el.x, el.y); if (nb) { wi = nb.i; t = nb.t; } }
+            if (Number.isInteger(wi)) mountOnWall(RD, el, wi, t);
+            if (btn) { btn.title = title(); btn.setAttribute('aria-label', title()); }
+            RD.render();
+            try { if (typeof updateEditorTitle === 'function') updateEditorTitle(); } catch (e) { /* ignore */ }
+        }, false);
+        btn = RD.contextMenuEl.lastElementChild;
+        if (btn) { btn.title = title(); btn.setAttribute('aria-label', title()); }
+        widenMenu(RD);
     }
     function addHeightButton(RD, type, index) {
         const e = elementOf(RD, type, index);
@@ -4004,7 +4231,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.6', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.7', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
