@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.live.js  –  Live-Zustand der Smart-Geräte direkt im Browser (Zusatzmodul, Version 1.5)
+ * smarthome.live.js  –  Live-Zustand der Smart-Geräte direkt im Browser (Zusatzmodul, Version 1.6)
  *
  * Einbindung: genau EINE Zeile in smarthome/index.html, NACH smarthome.view.js (und nach smarthome.shelly.js, falls vorhanden):
  *     <script src="smarthome.live.js"></script>
@@ -16,6 +16,11 @@
  *   Ändert sich nur die Leistung: kein Schreiben, kein Neuzeichnen. Die Leistung bleibt dort sichtbar, wo sie angezeigt wird (Popup, Geräteverwaltung, Export).
  *   Das Ereignis "smarthomelive:hints" trägt jetzt detail.draw: true = Kennzeichen/Markierung am Grundriss haben sich geändert (neu zeichnen),
  *   false = nur ein Text hat sich geändert (z. B. Watt im Popup; Grundriss muss nicht neu gezeichnet werden). Ältere Ansichten ignorieren das Feld.
+ *
+ * NEU in 1.6 – Gerätedaten über dieselbe Verbindung (ohne Helfer, Gen2 und neuer)
+ *   Nach dem Verbinden liest das Modul zusätzlich Shelly.GetDeviceInfo (Firmware-Version), Wifi.GetConfig bzw. Eth.GetConfig (feste IP oder DHCP, ohne WLAN-Name
+ *   und ohne Passwort) und – aus dem Status – ob ein Firmware-Update bereitsteht (sys.available_updates). deviceState(id) liefert dazu info, net und fw.
+ *   Nach einem Neustart (z. B. nach einem Update) wird alles neu gelesen. refreshInfo(id) liest auf Wunsch sofort neu.
  *
  * Abgefragt wird nur, was tatsächlich angezeigt wird (so wenig Verbindungen und Netzlast wie möglich)
  *   Ein Gerät wird nur dann live abgefragt, wenn ALLE drei Bedingungen gelten:
@@ -50,7 +55,7 @@
  * Einstellungen (localStorage "smarthome.live.cfg", per SmartHomeLive.configure({...}) setzbar):
  *   scope: 'view' (Standard) | 'floor' | 'all'  ·  pauseHidden: true  ·  graceMs: 30000  ·  maxConnecting: 6  ·  overviewMax: 150  ·  syncMs, thresholdW …
  *
- * API: SmartHomeLive.version · config · configure(patch) · status() · deviceState(id) · hint(elementId) · hints() · watch(id) · unwatch(id)
+ * API: SmartHomeLive.version · config · configure(patch) · status() · deviceState(id) · refreshInfo(id) · hint(elementId) · hints() · watch(id) · unwatch(id)
  *      setOverview(an) · overview() · isAlways(id) · setAlways(id, an) · on(fn) · off(fn) · refresh() · call(deviceId, methode, params) · stop() · start()
  *      Ereignisse: document "smarthomelive:change" (Verbindungen/Zustände), "smarthomelive:hints" (detail.draw)
  * ========================================================================== */
@@ -58,7 +63,7 @@
     'use strict';
     if (global.SmartHomeLive) return;
 
-    const VERSION = '1.5';
+    const VERSION = '1.6';
     const doc = global.document;
     const CFG_KEY = 'smarthome.live.cfg', INV_KEY = 'smarthome.shelly';
     const DEFAULTS = { enabled: true, scope: 'view', pauseHidden: true, graceMs: 30000, unknownAfterMs: 20000, thresholdW: 5, offDelayMs: 20000, pingMs: 30000, pongMs: 10000, connectMs: 8000,
@@ -206,7 +211,7 @@
     function Conn(id) {
         this.id = id; this.host = ''; this.name = ''; this.state = 'idle'; this.detail = ''; this.reason = ''; this.ws = null; this.comps = {}; this.bindings = []; this.pow = Object.create(null);
         this.fails = 0; this.everOpened = false; this.lastMsg = 0; this.connectedAt = 0; this.timers = {}; this.pending = Object.create(null); this.reqId = 1; this.wanted = true; this.closing = false;
-        this.downSince = 0; this.ota = null; this.otaErrorAt = 0; this.upRef = null; this.slot = false; restoreConn(this);
+        this.downSince = 0; this.ota = null; this.otaErrorAt = 0; this.upRef = null; this.slot = false; this.info = null; this.net = null; this.infoTok = 0; restoreConn(this);
     }
     Conn.prototype.set = function (state, detail) { if (state === 'open') this.downSince = 0; else if (!this.downSince) this.downSince = Date.now(); if (this.state === state && this.detail === (detail || '')) return; this.state = state; this.detail = detail || ''; emit(); };
     Conn.prototype.clearTimers = function () { Object.keys(this.timers).forEach(k => { clearTimeout(this.timers[k]); clearInterval(this.timers[k]); }); this.timers = {}; };
@@ -226,7 +231,7 @@
                 if (r && r.error && r.error.code === 401) { this.set('auth', 'Das Gerät ist durch ein Passwort geschützt (nicht unterstützt in Version 1.x).'); this.stopForAuth(); return; }
                 if (!r || r.error || !isObj(r.result)) { this.fails++; this.set('failed', 'Unerwartete Antwort: ' + JSON.stringify(r && r.error || r).slice(0, 80)); try { ws.close(); } catch (e) { /* ignore */ } return; }
                 const up = num(isObj(r.result.sys) ? r.result.sys.uptime : null); this.checkReboot(up); this.upRef = up !== null ? { u: up, t: Date.now() } : null;
-                this.fails = 0; this.connectedAt = Date.now(); this.comps = {}; this.merge(r.result); this.set('open', ''); this.applyAll(); this.startPing();
+                this.fails = 0; this.connectedAt = Date.now(); this.comps = {}; this.merge(r.result); this.set('open', ''); this.applyAll(); this.startPing(); this.fetchInfo();
             }).catch(() => { releaseSlot(this); });
         };
         ws.onmessage = ev => {
@@ -280,6 +285,25 @@
         }, Math.max(200, config.pingMs / 2));
     };
     Conn.prototype.stopPing = function () { clearInterval(this.timers.ping); };
+    const ip4 = v => (typeof v === 'string' && /^(\d{1,3}\.){3}\d{1,3}$/.test(v)) ? v : '';
+    function netOf(iface, c, current) {
+        const m = sid(c && c.ipv4mode).toLowerCase(); if (m !== 'static' && m !== 'dhcp') return null;
+        return { iface: iface, mode: m, ip: m === 'static' ? ip4(c.ip) : '', mask: m === 'static' ? ip4(c.netmask) : '', gw: m === 'static' ? ip4(c.gw) : '', dns: m === 'static' ? ip4(c.nameserver) : '', current: ip4(current) };
+    }
+    /** Liest Geräteinfo und Netzwerk-Einstellung (nur lesend). Die Antwort wird verworfen, wenn inzwischen neu verbunden wurde. */
+    Conn.prototype.fetchInfo = function () {
+        const tok = ++this.infoTok, host = this.host.replace(/:\d+$/, ''), W0 = this.comps.wifi || {}, E0 = this.comps.eth || {}, hasEth = isObj(this.comps.eth);
+        return Promise.all([this.request('Shelly.GetDeviceInfo', null, 6000), this.request('Wifi.GetConfig', null, 6000), hasEth ? this.request('Eth.GetConfig', null, 6000) : Promise.resolve(null)]).then(res => {
+            if (tok !== this.infoTok || this.state !== 'open') return;
+            const di = res[0] && isObj(res[0].result) ? res[0].result : null, wf = res[1] && isObj(res[1].result) ? res[1].result : null, et = res[2] && isObj(res[2].result) ? res[2].result : null;
+            if (di) this.info = { ver: sid(di.ver), app: sid(di.app), gen: Number(di.gen) || 0, model: sid(di.model), fwId: sid(di.fw_id), at: Date.now() };
+            let net = null; const SW = this.comps.wifi || W0, SE = this.comps.eth || E0;
+            if (et && et.enable !== false && ip4(SE.ip) && (ip4(SE.ip) === host || !ip4(SW.sta_ip))) net = netOf('eth', et, SE.ip);
+            if (!net && wf) { let sta = wf.sta; if (wf.sta1 && wf.sta1.enable && SW.ssid && wf.sta1.ssid === SW.ssid && !(wf.sta && wf.sta.ssid === SW.ssid)) sta = wf.sta1; net = netOf('wifi', sta, SW.sta_ip || host); }
+            if (net) { net.at = Date.now(); this.net = net; }
+            emit();
+        });
+    };
     Conn.prototype.merge = function (params) { Object.keys(params).forEach(k => { if (k === 'ts' || !isObj(params[k])) return; this.comps[k] = Object.assign({}, this.comps[k] || {}, params[k]); }); };
     Conn.prototype.close = function (silent) {
         rememberConn(this); this.wanted = false; this.closing = true; this.clearTimers(); const ws = this.ws;
@@ -364,12 +388,15 @@
         return out;
     }
     /** Aktueller Zustand eines Geräts: { state, detail, at, reason, ota, channels:[…] } – state 'open' = live verbunden, 'inactive' = gerade nicht angezeigt */
+    function fwOf(conn) { const au = isObj(conn.comps.sys) && isObj(conn.comps.sys.available_updates) ? conn.comps.sys.available_updates : null; if (!au) return null; return { stable: sid(au.stable && au.stable.version), beta: sid(au.beta && au.beta.version) }; }
     function deviceState(id) {
-        const c = CONNS.get(id); if (c) return { state: c.state, detail: c.detail, at: c.lastMsg || null, reason: c.reason, ota: (c.otaView() || {}).state || null, channels: c.state === 'open' ? channelsOf(c) : [] };
+        const c = CONNS.get(id); if (c) { const ov = c.otaView(), open = c.state === 'open'; return { state: c.state, detail: c.detail, at: c.lastMsg || null, reason: c.reason, ota: (ov || {}).state || null, otaPct: ov && typeof ov.pct === 'number' ? ov.pct : null, otaErr: c.otaErrorAt || 0, channels: open ? channelsOf(c) : [], info: open ? c.info : null, net: open ? c.net : null, fw: open ? fwOf(c) : null }; }
         const sk = SKIP.get(id); if (sk) return { state: sk.state, detail: sk.detail, at: null, reason: '', ota: null, channels: [] };
         const ia = INACT.get(id); if (ia) return { state: 'inactive', detail: ia.detail, at: null, reason: '', ota: null, channels: [] };
         return null;
     }
+    /** Geräteinfo und Netzwerk-Einstellung sofort neu lesen (z. B. nach einem Update). Liefert ein Promise (true = gelesen). */
+    function refreshInfo(id) { const c = CONNS.get(sid(id)); return c && c.state === 'open' ? c.fetchInfo().then(() => true, () => false) : Promise.resolve(false); }
     const WATCH = new Set();
     function watch(id) { if (!id) return; WATCH.add(String(id)); lastSig = ''; sync(); }
     function unwatch(id) { if (WATCH.delete(String(id))) { lastSig = ''; sync(); } }
@@ -620,7 +647,7 @@
     safe(() => { const S = global.SmartHomeShelly; if (S && typeof S.on === 'function') S.on(() => setTimeout(mountAlwaysToggle, 0)); });
     if (mountTimer && mountTimer.unref) mountTimer.unref();
 
-    global.SmartHomeLive = { version: VERSION, config: config, configure: configure, status: status, deviceState: deviceState, hint: hint, hints: hints, watch: watch, unwatch: unwatch, setOverview: setOverview, overview: () => OVER,
+    global.SmartHomeLive = { version: VERSION, config: config, configure: configure, status: status, deviceState: deviceState, refreshInfo: refreshInfo, hint: hint, hints: hints, watch: watch, unwatch: unwatch, setOverview: setOverview, overview: () => OVER,
         isAlways: isAlways, setAlways: setAlways, on: on, off: off, refresh: refresh, call: call, start: start, stop: stop, _conns: CONNS, _collect: collect, _scope: scope };
     const boot = () => { if (!started && config.enabled) start(); };
     if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', boot); else setTimeout(boot, 0);
