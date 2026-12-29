@@ -3002,7 +3002,8 @@ if (d.type === "dachluke") {
         // ⭐ HOVER-ERKENNUNG + CURSOR-WECHSEL (ohne Leuchten)
         // ------------------------------------------------------------
         if (this.floorMode && !this.isDesignerMode) {
-            const hoverAnchor = this.getAnchorAt(worldX, worldY);
+            // 3D: liegt ein Körper (Möbel, Gerät, Tür, Fenster) unter dem Zeiger, zeigt er nicht den Anker darunter an
+            const hoverAnchor = this._t3dElementAt(e) ? null : this.getAnchorAt(worldX, worldY);
             if (hoverAnchor !== null) {
                 if (this._hoverAnchorId !== hoverAnchor) {
                     this._hoverAnchorId = hoverAnchor;
@@ -3227,6 +3228,7 @@ onDown(e) {
     const rect = this.canvas.getBoundingClientRect();
     const mouseX = e.clientX - rect.left;
     const mouseY = e.clientY - rect.top;
+    this._downEv = e;              // für die Anker-Entscheidung in der Etagenansicht (3D: Zeiger auf einem Körper? Shift?)
 
     // ⭐ Designer-Modus: Pan ODER Auswahl
     if (this.isDesignerMode) {
@@ -10091,6 +10093,84 @@ Object.assign(RoomDesigner, {
         }
     },
 
+    // 3D-Ansicht: Körper (Objekt, Tür, Fenster) unter dem Zeiger – nutzt die Trefferflächen von smarthome.3d.js (ab 3.7).
+    // In 2D (oder ohne 3D-Modul) null. Benötigt die echte Zeigerposition (pageX/pageY bleiben in 3D unverändert).
+    _t3dElementAt(e) {
+        try {
+            const T = window.Smarthome3D, P = T && T._debug && T._debug.picks && T._debug.picks.editor;
+            if (!P || !P.length || !e || typeof e.pageX !== "number" || !this.canvas) return null;
+            const cv = this.canvas, r = cv.getBoundingClientRect();
+            const x = (e.pageX - (window.scrollX || 0) - r.left) * cv.width / (r.width || 1);
+            const y = (e.pageY - (window.scrollY || 0) - r.top) * cv.height / (r.height || 1);
+            let best = null;
+            for (const p of P) {
+                const q = p.poly; if (!q || q.length < 3) continue;
+                let ins = false;
+                for (let i = 0, j = q.length - 1; i < q.length; j = i++) {
+                    if (((q[i][1] > y) !== (q[j][1] > y)) && (x < (q[j][0] - q[i][0]) * (y - q[i][1]) / ((q[j][1] - q[i][1]) || 1e-9) + q[i][0])) ins = !ins;
+                }
+                if (ins && (!best || p.dep < best.dep)) best = p;
+            }
+            return best;
+        } catch (err) { return null; }
+    },
+
+    // Anker beim Klicken in der Etagenansicht:
+    //  - 3D: Liegt ein Körper unter dem Zeiger, gewinnt der Körper. (Vorher wurde jeder Klick auf den Körper auf seinen
+    //    Greifpunkt umgerechnet – lag dort der Anker, wirkte der ganze Körper wie der Anker.) Maßgeblich ist der Boden
+    //    direkt unter dem Zeiger (letzte Zeigerposition), nicht der Greifpunkt des Körpers.
+    //  - 2D: Der Anker liegt sichtbar obenauf und gewinnt an seiner Stelle wie bisher.
+    //  - Shift + Klick: Liegen Anker und Objekt(e) übereinander, gehört der Anker zur Reihe des Durchklickens
+    //    (Objekt(e) … Anker … Objekt(e) …).
+    _anchorForDown(worldX, worldY, mouseX, mouseY) {
+        const e = this._downEv || null, z = this.zoom || 1;
+        const el3d = this._t3dElementAt(e);
+        let ax = worldX, ay = worldY;
+        if (el3d && this.hover && Number.isFinite(this.hover.x)) { ax = this.hover.x / z - this.offsetX; ay = this.hover.y / z - this.offsetY; }
+        let anchor = this.getAnchorAt(ax, ay);
+        const hit = (anchor !== null || (el3d && e && e.shiftKey)) ? this.hitTest(mouseX, mouseY) : null;
+        const objHit = hit && ["furniture", "device", "smart", "garden", "door", "window"].includes(hit.type) ? hit : null;
+        if (anchor === null && el3d && e && e.shiftKey && objHit) anchor = this._anchorUnderObject(objHit);   // 3D: vom Körper verdeckter Anker
+        if (anchor === null) { this._anchorCyc = null; return null; }
+        if (!e || !e.shiftKey) {
+            this._anchorCyc = null;
+            return el3d ? null : anchor;                                   // 3D: Körper vor Anker · 2D: Anker (liegt obenauf)
+        }
+        if (!objHit && !el3d) { this._anchorCyc = null; return anchor; }    // nur der Anker an dieser Stelle
+        // Shift + Klick über Anker und Objekt(en)
+        const key = objHit ? objHit.type + ":" + objHit.index : "";
+        const sel = window.hit ? window.hit.type + ":" + window.hit.index : "";
+        const S = this._anchorCyc;
+        const px = typeof e.pageX === "number" ? e.pageX : mouseX, py = typeof e.pageY === "number" ? e.pageY : mouseY;   // echte Zeigerposition
+        const same = S && S.anchor === anchor && Math.hypot(S.x - px, S.y - py) <= 12;
+        let take;
+        if (!same) { take = !key || key === sel; this._anchorCyc = { anchor: anchor, x: px, y: py, start: take ? null : key }; }
+        else if (S.start === null) { take = false; S.start = key; }
+        else { take = key === S.start; if (take) S.start = null; }
+        if (take) {
+            const name = project.rooms[anchor]?.name || "Raum";
+            setTimeout(() => { const t = document.getElementById("t3d-cycle"); if (t) t.textContent = "Anker: „" + name + "“ verschieben  ·  Shift + Klick: nächstes"; }, 0);
+            return anchor;
+        }
+        return null;
+    },
+
+    // Anker, der unter der Grundfläche eines Objekts liegt (in 3D vom Körper verdeckt)
+    _anchorUnderObject(h) {
+        if (!h || !ROOM_OBJECT_HIT_TYPES.has(h.type)) return null;
+        const o = this.getRoomObjectList(h.type)[h.index];
+        if (!o || !Number.isFinite(o.x) || !Number.isFinite(o.y)) return null;
+        const a = -((o.rotation || 0) * Math.PI / 180), reach = 18 / (this.zoom || 1);
+        const hw = (o.width || 24) / 2 + reach, hh = (o.height || 24) / 2 + reach;
+        const list = this._floorAnchorList();
+        for (let i = list.length - 1; i >= 0; i--) {
+            const dx = list[i].x - o.x, dy = list[i].y - o.y;
+            const lx = dx * Math.cos(a) - dy * Math.sin(a), ly = dx * Math.sin(a) + dy * Math.cos(a);
+            if (Math.abs(lx) <= hw && Math.abs(ly) <= hh) return list[i].id;
+        }
+        return null;
+    },
+
     getAnchorAt(wx, wy) {
         const reach = 18 / (this.zoom || 1);
         const list = this._floorAnchorList();
@@ -10133,7 +10213,7 @@ Object.assign(RoomDesigner, {
         // 1) Anker: Raum verschieben (samt den Räumen, die an ihm angedockt sind).
         //    Während einer Platzierung verschieben Anker nichts: der Anker des aktiven Raums wird ignoriert (sonst ließe sich
         //    in der Raummitte nichts platzieren), der Anker eines anderen Raums wechselt nur den Raum.
-        const anchorRoom = this.getAnchorAt(worldX, worldY);
+        const anchorRoom = this._anchorForDown(worldX, worldY, mouseX, mouseY);
         const placingNow = ["objects", "windows", "doors", "dachluke"].includes(this.mode);
         if (anchorRoom !== null && placingNow) {
             if (String(anchorRoom) !== String(activeRoomId)) {
