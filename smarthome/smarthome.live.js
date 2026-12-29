@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.live.js  –  Live-Zustand der Smart-Geräte direkt im Browser (Zusatzmodul, Version 1.4)
+ * smarthome.live.js  –  Live-Zustand der Smart-Geräte direkt im Browser (Zusatzmodul, Version 1.5)
  *
  * Einbindung: genau EINE Zeile in smarthome/index.html, NACH smarthome.view.js (und nach smarthome.shelly.js, falls vorhanden):
  *     <script src="smarthome.live.js"></script>
@@ -8,6 +8,14 @@
  *   Jedes Tablet bzw. jeder Laptop verbindet sich selbst per WebSocket (ws://<IP>/rpc) mit den Shelly-Geräten (Gen2 und neuer), die einem
  *   Container zugeordnet sind. Die Geräte melden jede Änderung sofort von selbst (NotifyStatus). Der Zustand wird in window.SmartHomeLiveState
  *   geschrieben, den die SmartHome-Ansicht kennt: Lampe an/aus und Helligkeit, Rolladen-Position, Verbraucher läuft. Es gibt keine Zentrale.
+ *
+ * NEU in 1.5 – ruhiges Zeichnen: Es wird nur geschrieben, was sich wirklich geändert hat
+ *   Ein Shelly meldet Leistung, Strom und Energie oft mehrmals pro Sekunde. Der Grundriss zeigt davon nur An/Aus, Helligkeit und Rollladenstellung.
+ *   Früher wurde bei JEDER Meldung der Zustand erneut in die Ansicht geschrieben und der Grundriss neu gezeichnet. Jetzt wird vor dem Schreiben mit dem
+ *   aktuellen Wert in SmartHomeLiveState verglichen (nicht mit einem eigenen Merker – wird dort von außen etwas zurückgesetzt, wird es sofort wieder gesetzt).
+ *   Ändert sich nur die Leistung: kein Schreiben, kein Neuzeichnen. Die Leistung bleibt dort sichtbar, wo sie angezeigt wird (Popup, Geräteverwaltung, Export).
+ *   Das Ereignis "smarthomelive:hints" trägt jetzt detail.draw: true = Kennzeichen/Markierung am Grundriss haben sich geändert (neu zeichnen),
+ *   false = nur ein Text hat sich geändert (z. B. Watt im Popup; Grundriss muss nicht neu gezeichnet werden). Ältere Ansichten ignorieren das Feld.
  *
  * Abgefragt wird nur, was tatsächlich angezeigt wird (so wenig Verbindungen und Netzlast wie möglich)
  *   Ein Gerät wird nur dann live abgefragt, wenn ALLE drei Bedingungen gelten:
@@ -19,10 +27,9 @@
  *     3. Der Benutzer darf diesen Raum sehen (KioskUsers.access → roomOk).
  *   Ausnahmen (nie gegen die Berechtigung):
  *     • „Immer live halten“ (Kennzeichen alwaysLive am Gerät im Inventar): auch außerhalb des gezeigten Bereichs, solange die Seite sichtbar ist.
- *     • NEU 1.4 – Übersichtsmodus (SmartHomeLive.setOverview(true)): Solange die Geräteverwaltung (Smart-Geräte-Fenster) offen ist, werden ALLE
- *       Shelly-Geräte des Inventars (Gen2 und neuer, nicht ausgeblendet) abgefragt – nicht nur das ausgewählte. So zeigen Liste, Filter
- *       (Eingeschaltet, Offen …) und Export den aktuellen Zustand. Der Aufbau läuft gestaffelt (maxConnecting = 6 gleichzeitig), damit weder
- *       das Tablet noch die Geräte überlastet werden. Schließt das Fenster, werden diese Verbindungen sofort geschlossen.
+ *     • Übersichtsmodus (SmartHomeLive.setOverview(true)): Solange die Geräteverwaltung (Smart-Geräte-Fenster) offen ist, werden ALLE
+ *       Shelly-Geräte des Inventars (Gen2 und neuer, nicht ausgeblendet, beim letzten Suchlauf erreichbar) abgefragt – nicht nur das ausgewählte.
+ *       Der Aufbau läuft gestaffelt (maxConnecting = 6 gleichzeitig), damit weder das Tablet noch die Geräte überlastet werden.
  *   Wechselt der Bereich, bleiben die bisherigen Verbindungen noch graceMs (30 s) offen (kein ständiges Auf- und Zumachen beim Blättern).
  *   Verliert ein Benutzer ein Recht (Abmelden), werden die betroffenen Verbindungen sofort geschlossen und ihre Anzeigewerte entfernt.
  *
@@ -45,13 +52,13 @@
  *
  * API: SmartHomeLive.version · config · configure(patch) · status() · deviceState(id) · hint(elementId) · hints() · watch(id) · unwatch(id)
  *      setOverview(an) · overview() · isAlways(id) · setAlways(id, an) · on(fn) · off(fn) · refresh() · call(deviceId, methode, params) · stop() · start()
- *      Ereignisse: document "smarthomelive:change" (Verbindungen/Zustände), "smarthomelive:hints"
+ *      Ereignisse: document "smarthomelive:change" (Verbindungen/Zustände), "smarthomelive:hints" (detail.draw)
  * ========================================================================== */
 (function (global) {
     'use strict';
     if (global.SmartHomeLive) return;
 
-    const VERSION = '1.4';
+    const VERSION = '1.5';
     const doc = global.document;
     const CFG_KEY = 'smarthome.live.cfg', INV_KEY = 'smarthome.shelly';
     const DEFAULTS = { enabled: true, scope: 'view', pauseHidden: true, graceMs: 30000, unknownAfterMs: 20000, thresholdW: 5, offDelayMs: 20000, pingMs: 30000, pongMs: 10000, connectMs: 8000,
@@ -134,12 +141,23 @@
     const invAlways = (devs, d) => !!d && (d.alwaysLive === true || (!!d.replaces && !!devs[d.replaces] && devs[d.replaces].alwaysLive === true));
 
     // ------------------------------------------------------------------
-    // Zustand → Ansicht (SmartHomeLiveState)
+    // Zustand → Ansicht (SmartHomeLiveState) – nur schreiben, was sich wirklich geändert hat
     // ------------------------------------------------------------------
     const LS = () => global.SmartHomeLiveState || null;
     const WRITE_KEYS = ['on', 'brightness', 'rolladen'];
     const targetIds = bd => bd.target.id === bd.c ? [bd.c] : [bd.target.id, bd.c];
-    function writeTargets(bd, patch) { const L = LS(); if (!L || !patch) return; targetIds(bd).forEach(id => { try { L.set(id, patch); } catch (e) { note('Zustand setzen: ' + e.message); } }); }
+    /** true, wenn der Wert in der Ansicht schon genau so steht (alle Felder des Patches gleich) */
+    const sameState = (cur, patch) => !!cur && Object.keys(patch).every(k => cur[k] === patch[k]);
+    function writeTargets(bd, patch) {
+        const L = LS(); if (!L || !patch) return;
+        targetIds(bd).forEach(id => {
+            try {
+                const cur = typeof L.get === 'function' ? L.get(id) : null;               // Vergleich mit dem Wert, den die Ansicht jetzt wirklich hat
+                if (sameState(cur, patch)) return;                                         // unverändert: kein Schreiben, kein Neuzeichnen
+                L.set(id, patch);
+            } catch (e) { note('Zustand setzen: ' + e.message); }
+        });
+    }
     function clearTargets(bd) { bd.last = null; const L = LS(); if (!L) return; targetIds(bd).forEach(id => { try { L.unset(id, WRITE_KEYS); } catch (e) { /* ignore */ } }); }
     function pickComponent(st, bd) {
         const ch = bd.b.channel !== '' && bd.b.channel !== null && bd.b.channel !== undefined && num(Number(bd.b.channel)) !== null ? Number(bd.b.channel) : null;
@@ -362,7 +380,7 @@
     // ------------------------------------------------------------------
     // Hinweise je Element (Lampe, Steckdose, Rolladen, Container …) – für die Ansicht
     // ------------------------------------------------------------------
-    let HINTS = new Map(), CTX = null, hintTimer = 0, recheckTimer = 0, hintSig = '';
+    let HINTS = new Map(), CTX = null, hintTimer = 0, recheckTimer = 0, hintSig = '', hintDrawSig = '';
     const HINT_ORDER = ['unreachable', 'updating', 'auth', 'connecting'];
     const pad2 = n => String(n).padStart(2, '0');
     const fmtT = ts => { const d = new Date(ts); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
@@ -431,6 +449,11 @@
         if (failed.length && !h.note) h.note = 'Das letzte Firmware-Update ist fehlgeschlagen (' + fmtT(Math.max.apply(null, failed)) + ' Uhr).';
         return Object.freeze(h);
     }
+    /** Was der Grundriss von einem Hinweis zeichnet: Kennzeichen und An/Aus-Markierung. Alles andere (Text, Watt, Prozent) ist nur Text. */
+    function visualOf(h) {
+        if (h.status === 'ok') return h.on === true ? 'on' : (h.on === false ? 'off' : '');
+        return h.status === 'unreachable' ? 'bad' : (h.status === 'updating' ? 'upd' : (h.status === 'noaccess' ? 'lock' : ''));
+    }
     function computeHints() {
         const next = new Map(), ctx = CTX; let again = false;
         if (ctx && config.enabled) {
@@ -442,9 +465,14 @@
                 next.set(id, buildHint(id, parts));
             });
         }
-        const sig = Array.from(next.values()).map(h => [h.id, h.status, h.on, h.brightness, h.stateText, h.text, h.since, h.pct, h.note].join('|')).join('\n');
+        const all = Array.from(next.values());
+        const sig = all.map(h => [h.id, h.status, h.on, h.brightness, h.stateText, h.text, h.since, h.pct, h.note].join('|')).join('\n');
+        const drawSig = all.map(h => h.id + '|' + visualOf(h)).join('\n');
         HINTS = next;
-        if (sig !== hintSig) { hintSig = sig; try { doc.dispatchEvent(new CustomEvent('smarthomelive:hints')); } catch (e) { /* ignore */ } }
+        if (sig !== hintSig) {
+            const draw = drawSig !== hintDrawSig; hintSig = sig; hintDrawSig = drawSig;
+            try { doc.dispatchEvent(new CustomEvent('smarthomelive:hints', { detail: { draw: draw } })); } catch (e) { /* ignore */ }
+        }
         if (again && !recheckTimer) recheckTimer = setTimeout(() => { recheckTimer = 0; hintsDirty(); }, 1000);          // zeitabhängige Übergänge: „verbindet" → „nicht erreichbar", Update-Ende
     }
     /** Hinweis zu einem Element (Raumobjekt oder Container) oder null, wenn es keinem Shelly zugeordnet ist. */
