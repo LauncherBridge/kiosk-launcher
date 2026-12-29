@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.5)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.5.1)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.ui.js:
  *     <script src="smarthome.3d.js"></script>
@@ -43,6 +43,8 @@
  * (centerView/centerViewOnFloor); ohne diese Methoden im Editor bleibt es beim nachträglichen Verkleinern (rfit).
  * Übergabe Ansicht → Editor: Beim Klick auf "Editor öffnen" übernimmt der Editor 2D/3D, Drehung, Kippung (Drehen/Kippen) sowie Zoom und Lage der Ansicht
  * (Zoom als Vielfaches der jeweiligen Einpassung; derselbe Weltpunkt in der Mitte der nutzbaren Fläche).
+ * NEU in 3.5.1 – Treppe mit Ecke (und Ecksofa): Klick und Kontextmenü in 3D greifen jetzt im Eckblock (vorher lag der Greifpunkt in der freien
+ *   Aussparung der L-Form, das Menü erschien nicht). Suchfeld steht als feste Leiste über den Kategorien und scrollt nicht mehr weg.
  * NEU in 3.5 – Alle übrigen Elemente als echte Modelle: Garderobe, Kamin, Klavier, Küchengeräte, Haushalt & Klima, Fernseher/Monitor (Bild
  *   bei eingeschaltetem Gerät), Büro, Installation (Steckdose, Schalter, Kamera …), Lampen, Smart-Container, Gartenmöbel, Zaun; Toilette,
  *   Waschbecken und Pendelleuchte überarbeitet. Treppe mit Ecke (L-Form, Viertelpodest, Wende links/rechts) und Treppen nach oben ODER
@@ -506,7 +508,7 @@
             const rot = (o.rot || 0) * DEG, cr = Math.cos(rot), sr = Math.sin(rot);
             const loc = (lx, ly) => [c[0] + lx * cr - ly * sr, c[1] + lx * sr + ly * cr];
             const circle = o.circle !== undefined ? o.circle : CIRCLE.has(o.type);
-            let pts = [], awn = null;
+            let pts = [], awn = null, grip = null;
             if (o.type === 'markise') {
                 const pos = clamp(num(o.pos) || 0, 0, 100), dl = hpx, wl = wpx, rd = Math.max(dl * 0.12, 2 * u), ext = rd + (dl - rd) * pos / 100;
                 pts = [loc(-wl / 2, -dl / 2), loc(wl / 2, -dl / 2), loc(wl / 2, -dl / 2 + rd), loc(-wl / 2, -dl / 2 + rd)];
@@ -514,6 +516,7 @@
             } else if (L_TYPES[o.type]) {                                                 // L-förmiger Grundriss (Ecksofa, Ecktreppe)
                 const Wc = (o.w || 24) * CM, Dc = (o.h || 24) * CM;
                 pts = lOutlineOf(o.type, Wc, Dc, o.el).map(q => loc(q[0] / CM * u, q[1] / CM * u));
+                const ga = lAnchor(o.type, Wc, Dc, o.el); grip = loc(ga[0] / CM * u, ga[1] / CM * u);
             } else if (circle) {
                 for (let i = 0; i < 22; i++) { const a = i / 22 * Math.PI * 2; pts.push(loc(Math.cos(a) * wpx / 2, Math.sin(a) * hpx / 2)); }
             } else {
@@ -524,7 +527,7 @@
             const near = CFG.glowNearCm / CM;
             if (o.lit && lamp && nw && nw.d <= near) wg = { seg: nw.i, f: 1 - 0.7 * clamp(nw.d / near, 0, 1), foot: S.toF(nw.fx, nw.fy) };
             out.objects.push({
-                pts: pts, cx: c[0], cy: c[1], z: (zc !== null ? zc : def[0]) / CM * u, h: Math.max(0.6, (hc !== null ? hc : def[1]) / CM * u), color: o.color, icon: o.icon,
+                pts: pts, cx: c[0], cy: c[1], gx: grip ? grip[0] : c[0], gy: grip ? grip[1] : c[1], z: (zc !== null ? zc : def[0]) / CM * u, h: Math.max(0.6, (hc !== null ? hc : def[1]) / CM * u), color: o.color, icon: o.icon,
                 lit: !!o.lit, bright: o.bright, lamp: lamp, selected: !!o.selected, label: o.label, wpx: wpx, hpx: hpx, type: o.type,
                 awn: awn, mount: mount, hang: CFG.hangTypes.indexOf(o.type) >= 0, wg: wg,
                 rr: rot, wCm: (o.w || 24) * CM, dCm: (o.h || 24) * CM, hCm: Math.max(0.6, (hc !== null ? hc : def[1])), el: o.el, id: o.id
@@ -930,6 +933,12 @@
         return s < 0 ? p.map(q => [-q[0], q[1]]).reverse() : p;
     }
     const L_TYPES = { ecksofa: 1, treppe_ecke: 1 };
+    // 3.5.1: Greifpunkt (cm, um die Mitte) eines L-förmigen Objekts = Mitte des Eckblocks – liegt sicher IM Körper.
+    //   Die Mitte des Rechtecks liegt bei der L-Form in der freien Aussparung: Klick/Kontextmenü in 3D gingen dort ins Leere.
+    function lAnchor(type, W, D, el) {
+        if (type === 'treppe_ecke') { const b = clamp(pickN(el && el.legA, 95), 60, pmax(61, pmin(W, D) - 30)), s = (el && el.corner === 'left') ? -1 : 1; return [s * (W / 2 - b / 2), -D / 2 + b / 2]; }
+        const L = lDims(W, D, el); return [L.s * (W / 2 - L.tB / 2), -D / 2 + L.tA / 2];
+    }
     function lOutlineOf(type, W, D, el) {                                                  // Umriss (cm) eines L-förmigen Objekts
         if (type === 'treppe_ecke') { const b = clamp(pickN(el && el.legA, 95), 60, pmax(61, pmin(W, D) - 30)); return lOutline(W, D, b, b, (el && el.corner === 'left') ? -1 : 1); }
         const L = lDims(W, D, el); return lOutline(W, D, L.tA, L.tB, L.s);
@@ -2174,7 +2183,7 @@
                     fab.forEach(s2 => s2.q.forEach(p => hp.push(p)));
                 }
             }
-            addPick(hull(hp), o.cx, o.cy, z0, mid[2], 'obj');
+            addPick(hull(hp), o.gx !== undefined ? o.gx : o.cx, o.gy !== undefined ? o.gy : o.cy, z0, mid[2], 'obj');
 
             const lodM = o._lod === undefined ? 2 : o._lod, mparts = (lodM > 0 && !aw && MODELS[o.type]) ? modelParts(o, lodM) : null;
             if (mparts) {                                                                // 3.4: zusammengesetztes Modell statt eines Quaders
@@ -3309,14 +3318,16 @@
             '#h3d-panel .imgst{margin-top:6px;font-size:12px;opacity:.8}#h3d-panel .imgfit{margin-top:8px}',
             '@media(pointer:coarse){#h3d-panel input,#h3d-panel select,#h3d-panel button{min-height:40px}}',
             'body:not(.editor-mode) #h3d-panel{display:none!important}',
-            '#t3d-search{display:flex;align-items:center;gap:6px;margin:0 0 10px;padding:0 6px 0 10px;height:40px;box-sizing:border-box;border-radius:8px;background:#120404;border:1px solid rgba(255,0,0,.38);transition:border-color .15s,box-shadow .15s}',
+            '#t3d-searchbar{flex:0 0 auto;position:relative;z-index:7;padding:12px 16px 10px;background:rgba(18,2,2,.55);border-bottom:1px solid rgba(255,0,0,.2);transition:box-shadow .2s}',
+            '#t3d-searchbar.scrolled{box-shadow:0 8px 14px -8px rgba(0,0,0,.95),0 1px 0 rgba(255,0,0,.28)}',
+            '#t3d-search{display:flex;align-items:center;gap:6px;margin:0;padding:0 6px 0 10px;height:40px;box-sizing:border-box;border-radius:8px;background:#120404;border:1px solid rgba(255,0,0,.38);transition:border-color .15s,box-shadow .15s}',
             '#t3d-search:focus-within{border-color:rgba(255,80,80,.9);box-shadow:0 0 0 2px rgba(255,40,40,.22),0 0 10px rgba(255,0,0,.25)}',
             '#t3d-search .ico{color:rgba(255,255,255,.55);font-size:17px;line-height:1;transform:scaleX(-1)}',
             '#t3d-search input{flex:1;min-width:0;height:100%;background:transparent;border:0;outline:0;color:#fff;font:14px "Segoe UI",Roboto,Arial,sans-serif;padding:0}',
             '#t3d-search input::placeholder{color:rgba(255,255,255,.45)}#t3d-search input::-webkit-search-cancel-button{display:none}',
             '#t3d-search .clr{display:none;flex:0 0 auto;width:30px;height:30px;border:0;border-radius:6px;background:transparent;color:rgba(255,255,255,.7);cursor:pointer;font-size:13px}',
             '#t3d-search.has .clr{display:block}#t3d-search .clr:hover,#t3d-search .clr:focus-visible{background:rgba(255,0,0,.25);color:#fff;outline:0}',
-            '#t3d-search-info{margin:-4px 2px 10px;font:12px "Segoe UI",Roboto,Arial,sans-serif;color:rgba(255,220,220,.75)}#t3d-search-info.none{color:#ffb86c}',
+            '#t3d-search-info{margin:7px 2px 0;font:12px "Segoe UI",Roboto,Arial,sans-serif;color:rgba(255,220,220,.75)}#t3d-search-info.none{color:#ffb86c}',
             '#editor-sidebar-content .t3d-hide{display:none!important}',
             '@media(pointer:coarse){#t3d-search{height:46px}#t3d-search .clr{width:40px;height:40px}}'
         ].join('\n');
@@ -3458,7 +3469,20 @@
         const clr = document.createElement('button'); clr.type = 'button'; clr.className = 'clr'; clr.textContent = '\u2715'; clr.title = 'Suche löschen'; clr.setAttribute('aria-label', 'Suche löschen');
         const info = document.createElement('div'); info.id = 't3d-search-info'; info.setAttribute('aria-live', 'polite');
         box.appendChild(ic); box.appendChild(inp); box.appendChild(clr);
-        panel.insertBefore(info, panel.firstChild); panel.insertBefore(box, panel.firstChild);
+        // 3.5.1: Das Suchfeld steht wie eine Hauptkategorie fest oben – es liegt AUSSERHALB des scrollenden Inhalts
+        //   (zwischen den Reitern und #editor-sidebar-content) und ist nur beim Reiter „Elemente & Werkzeuge“ sichtbar.
+        const bar = document.createElement('div'); bar.id = 't3d-searchbar';
+        bar.appendChild(box); bar.appendChild(info);
+        if (cont && cont.parentNode) cont.parentNode.insertBefore(bar, cont); else { panel.insertBefore(info, panel.firstChild); panel.insertBefore(box, panel.firstChild); }
+        const syncBar = () => {
+            const shown = panel.style.display !== 'none' && getComputedStyle(panel).display !== 'none';
+            bar.style.display = shown ? '' : 'none';
+            bar.classList.toggle('scrolled', !!cont && cont.scrollTop > 2);
+        };
+        document.querySelectorAll('#editor-sidebar-tabs button').forEach(b => b.addEventListener('click', () => setTimeout(syncBar, 0)));
+        if (window.MutationObserver) new MutationObserver(syncBar).observe(panel, { attributes: true, attributeFilter: ['style', 'class'] });
+        if (cont) cont.addEventListener('scroll', () => bar.classList.toggle('scrolled', cont.scrollTop > 2), { passive: true });
+        syncBar();
         let saved = null;
         const cats = () => Array.from(panel.querySelectorAll(':scope > .category')).filter(c => c.getAttribute('data-cat') !== 'visual');
         // Stapelhöhen der festen Kategorie-Köpfe neu setzen (wie die Seitenleiste selbst) – ohne „resize“, das würde die Zeichenfläche leeren
@@ -3479,9 +3503,10 @@
             if (!words.length) {
                 panel.querySelectorAll('.t3d-hide').forEach(n => n.classList.remove('t3d-hide'));
                 if (saved) { cats().forEach(c => c.classList.toggle('open', saved.has(c))); saved = null; }
-                info.textContent = ''; info.style.display = 'none'; relayout(); return;
+                info.textContent = ''; info.style.display = 'none'; relayout(); if (cont) cont.scrollTop = 0; return;
             }
             if (!saved) saved = new Set(cats().filter(c => c.classList.contains('open')));
+            if (cont) cont.scrollTop = 0;                                                                  // Treffer stehen oben
             let total = 0;
             cats().forEach(cat => {
                 const head = cat.querySelector(':scope > .category-header'), catTxt = normTxt(head ? head.textContent : '');
@@ -3603,7 +3628,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.5', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.5.1', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
