@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.openings.js – Türen & Fenster im neuen Look (Zusatzmodul, Version 1.0)
+ * smarthome.openings.js – Türen & Fenster im neuen Look (Zusatzmodul, Version 1.1)
  *
  * Einbindung: genau EINE Zeile in index.html, als LETZTE Modul-Zeile (nach smarthome.import.js):
  *     <script src="smarthome.openings.js"></script>
@@ -16,7 +16,11 @@
  *     Darüber zeichnet der Editor bzw. die Ansicht wie bisher: blau = geschlossen, orange = offen, Anschlag,
  *     Öffnungsbogen, Rolladen. Rundes Fenster und Dachfenster bleiben unverändert.
  *   Schiebe-, Falttür, Garagentor, Dachluke, Durchgang: unverändert (folgt in einem nächsten Schritt).
- *   3D: unverändert (dafür muss smarthome.3d.js erweitert werden – nächster Schritt).
+ *   3D: zeichnet smarthome.3d.js ab Version 3.6 selbst (Türblatt-Modelle, Zarge, Fensterrahmen, Sprossen, Griffe).
+ *
+ * 1.1: Fehler behoben – der Editor (RoomDesigner) ist eine Konstante und steht NICHT auf window. Das Modul hat deshalb
+ *      im Editor nie eingehängt (2D blieb im alten Stil, der Knopf „Ausführung“ fehlte). Jetzt wird wie in smarthome.3d.js
+ *      direkt auf RoomDesigner zugegriffen.
  *
  * Kontextmenü im Editor: neuer Knopf „🎨“ bei Drehtüren und Fenstern → Fenster „Ausführung“:
  *     Tür:     Zustand (Geschlossen / Offen) · Türblatt-Modell (mit Vorschau)
@@ -36,6 +40,8 @@
     'use strict';
     if (global.SmartHomeOpenings) return;
     const doc = global.document;
+    // RoomDesigner ist im Editor als „const“ angelegt (nicht window.RoomDesigner) – direkt ansprechen
+    const getRD = () => { try { if (typeof RoomDesigner !== 'undefined' && RoomDesigner) return RoomDesigner; } catch (e) { /* */ } return global.RoomDesigner || null; };
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
     const num = v => { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
     const LOG = [];
@@ -412,7 +418,7 @@
         drawWindowBody(ctx, A, B, nIn, ED.wallHalf, w, 1);
     }
     function installEditor() {
-        const RD = global.RoomDesigner;
+        const RD = getRD();
         if (!RD || typeof RD.drawDoorByType !== 'function' || typeof RD.drawWindowShape !== 'function' || typeof RD.showContextMenu !== 'function') return false;
         if (RD.__openingsInstalled) return true;
         RD.__openingsInstalled = true;
@@ -626,7 +632,7 @@
                 pre.appendChild(b);
             });
             s.appendChild(pre);
-            s.appendChild(el('div', 'sho-hint', 'Im Grundriss sieht man die senkrechten Sprossen als Teilung im Glas; waagerechte zeigt die Vorschau (3D folgt).'));
+            s.appendChild(el('div', 'sho-hint', 'Im Grundriss sieht man die senkrechten Sprossen als Teilung im Glas; waagerechte zeigen die Vorschau und die 3D-Ansicht.'));
             panel.appendChild(s);
         }
     }
@@ -669,11 +675,11 @@
         else refresh();
     }
     function refresh() {
-        try { const RD = global.RoomDesigner; if (RD && RD.ctx && typeof RD.render === 'function') { RD._floorCacheDirty = true; RD.render(); } } catch (e) { /* */ }
+        try { const RD = getRD(); if (RD && RD.ctx && typeof RD.render === 'function') { RD._floorCacheDirty = true; RD.render(); } } catch (e) { /* */ }
         try { const SV = global.SmartHomeView; if (SV && typeof SV.draw === 'function' && SV.ctx) SV.draw(); } catch (e) { /* */ }
     }
     global.SmartHomeOpenings = {
-        version: '1.0',
+        version: '1.1',
         get enabled() { return STATE.enabled; },
         set enabled(v) { STATE.enabled = !!v; refresh(); },
         refresh: refresh,
