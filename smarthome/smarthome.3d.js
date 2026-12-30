@@ -1,6 +1,8 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.11)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.12)
  *
+ * 3.12: Kontextmenü ✎ öffnet ein verschiebbares Formular: Name ändern und Objekt in einen anderen Raum / eine andere Etage
+ *       umziehen lassen (verschieben mit Geräte-Zuordnung und verknüpften Smart-Containern, oder als Kopie).
  * 3.11: Kontextmenü ⧉ „Duplizieren“: Objekt, Tür oder Fenster in gleicher Ausführung daneben kopieren.
  * 3.10: Treppe nach unten: Deckenöffnung nur so lang wie nötig – lichte Durchgangshöhe 2,00 m über jeder Stufe (DIN 18065),
  *      d. h. offen bis zur Stufe in Tiefe (Deckenstärke + 200 cm); danach läuft die Treppe unter der Decke weiter (Deckenkante
@@ -3216,7 +3218,7 @@
             const p = (cam && cam.on) ? fwdClient(this.canvas, x, y, cam, elemZ(this, type, index)) : [x, y];
             try { FLOAT.target = elemScreenRect(this, type, index); } catch (e) { FLOAT.target = null; }
             const r = orig.call(this, p[0], p[1], type, index);
-            try { addHeightButton(this, type, index); addAwningButton(this, type, index); addWallSideButton(this, type, index); addDuplicateButton(this, type, index); } catch (e) { console.warn('[3D] Menü-Knöpfe', e); }
+            try { addHeightButton(this, type, index); addAwningButton(this, type, index); addWallSideButton(this, type, index); addDuplicateButton(this, type, index); patchRenameButton(this, type, index); } catch (e) { console.warn('[3D] Menü-Knöpfe', e); }
             return r;
         });
         wrap(RD, 'openDoorLinkPanel', orig => function (index, sx, sy) {
@@ -3796,6 +3798,276 @@
         if (b) { b.title = 'Duplizieren: Kopie in gleicher Ausführung (Farbe, Größe, Höhe, Modell …) daneben anlegen'; b.setAttribute('aria-label', 'Duplizieren'); }
         widenMenu(RD);
     }
+    // ==================================================================
+    // 3.12: OBJEKT-FORMULAR (Kontextmenü ✎) – Name ändern und Objekt in einen anderen Raum, auch auf eine andere Etage,
+    //   umziehen lassen (verschieben oder als Kopie). Verschiebbares Unterfenster (an der Titelzeile ziehen).
+    //   Verschieben: gleiche ID, Geräte-Zuordnung bleibt; verknüpfte Smart-Container ziehen mit um.
+    //   Kopie: neue ID, ohne Geräte-Zuordnung (wie ⧉). Ein Umzug ist EIN Schritt für „Rückgängig“.
+    // ==================================================================
+    const mvDef = t => (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(t) : null;
+    const hasProject = () => typeof project !== 'undefined' && project && project.rooms && project.floors;
+    const objLabel = o => { const d = mvDef(o && o.type); return (o && o.customName) || (d && d.label) || String((o && o.type) || 'Objekt').replace(/_/g, ' '); };
+    const floorName = f => (f && (f.name || f.id)) || 'Etage';
+    const roomName = r => (r && (r.name || r.id)) || 'Raum';
+    function polyInside(pts, x, y) {
+        let ins = false;
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+            const a = pts[i], b = pts[j];
+            if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / ((b.y - a.y) || 1e-9) + a.x) ins = !ins;
+        }
+        return ins;
+    }
+    function rectCorners(x, y, w, h, rotDeg) {
+        const r = (rotDeg || 0) * DEG, c = Math.cos(r), s = Math.sin(r), hw = w / 2, hh = h / 2;
+        return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(p => [x + p[0] * c - p[1] * s, y + p[0] * s + p[1] * c]);
+    }
+    function aabb(o) {
+        const cs = rectCorners(+o.x, +o.y, +o.width || 24, +o.height || 24, o.rotation);
+        return { l: Math.min.apply(null, cs.map(p => p[0])), r: Math.max.apply(null, cs.map(p => p[0])), t: Math.min.apply(null, cs.map(p => p[1])), b: Math.max.apply(null, cs.map(p => p[1])) };
+    }
+    // Platz im Zielraum (nur Projektdaten): möglichst nahe der Raummitte, ganz im Raum, ohne andere Objekte zu überdecken
+    function findSpot(room, o) {
+        const pts = (room.points || []).filter(p => p && Number.isFinite(+p.x) && Number.isFinite(+p.y)).map(p => ({ x: +p.x, y: +p.y }));
+        if (pts.length < 3) return null;
+        let A = 0, cx = 0, cy = 0;
+        for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length], k = p.x * q.y - q.x * p.y; A += k; cx += (p.x + q.x) * k; cy += (p.y + q.y) * k; }
+        const mx = Math.abs(A) > 1e-6 ? cx / (3 * A) : pts.reduce((s, p) => s + p.x, 0) / pts.length;
+        const my = Math.abs(A) > 1e-6 ? cy / (3 * A) : pts.reduce((s, p) => s + p.y, 0) / pts.length;
+        const minX = Math.min.apply(null, pts.map(p => p.x)), maxX = Math.max.apply(null, pts.map(p => p.x));
+        const minY = Math.min.apply(null, pts.map(p => p.y)), maxY = Math.max.apply(null, pts.map(p => p.y));
+        const w = +o.width || 24, h = +o.height || 24, rot = o.rotation || 0;
+        const others = [];
+        LIST_NAMES.forEach(l => (Array.isArray(room[l]) ? room[l] : []).forEach(x => {
+            if (!x || x === o || !validXY(x) || isWallType(x.type) || isCeilType(x.type) || FLAT_TYPES.indexOf(x.type) >= 0 || /teppich/.test(String(x.type))) return;
+            others.push(aabb(x));
+        }));
+        const ceil = isCeilType(o.type);
+        const step = Math.max(5, Math.min(20, Math.min(maxX - minX, maxY - minY) / 20));
+        const cand = [[mx, my]];
+        for (let x = minX + step / 2; x <= maxX; x += step) for (let y = minY + step / 2; y <= maxY; y += step) cand.push([x, y]);
+        cand.sort((a, b) => Math.hypot(a[0] - mx, a[1] - my) - Math.hypot(b[0] - mx, b[1] - my));
+        const m = 2;                                                                        // kleiner Abstand zur Wand
+        const fits = (x, y) => polyInside(pts, x, y) && rectCorners(x, y, w + m * 2, h + m * 2, rot).every(p => polyInside(pts, p[0], p[1]));
+        let first = null;
+        for (const c of cand) {
+            if (!fits(c[0], c[1])) continue;
+            if (!first) first = c;
+            if (ceil) return { x: c[0], y: c[1] };
+            const me = aabb({ x: c[0], y: c[1], width: w, height: h, rotation: rot });
+            if (others.every(b => me.r <= b.l || me.l >= b.r || me.b <= b.t || me.t >= b.b)) return { x: c[0], y: c[1] };
+        }
+        return first ? { x: first[0], y: first[1], crowded: true } : null;
+    }
+    // Wandobjekt im (bereits geladenen) Zielraum an eine Wand hängen: längste Wand mit freier Stelle
+    function mountInRoom(RD, o) {
+        const walls = (RD.walls || []).map((w, i) => ({ w: w, i: i, len: Math.hypot(w.x2 - w.x1, w.y2 - w.y1) })).filter(x => x.len > (+o.width || 20) + 10);
+        walls.sort((a, b) => b.len - a.len);
+        for (const W of walls) {
+            const busy = [];
+            (RD.doors || []).concat(RD.windows || []).forEach(d => { if (d && d.wallIndex === W.i && Number.isFinite(d.t) && d.type !== 'dachluke') busy.push([d.t - (d.width || 80) / 2 / W.len, d.t + (d.width || 80) / 2 / W.len]); });
+            LIST_NAMES.forEach(l => (Array.isArray(RD[l]) ? RD[l] : []).forEach(x => { if (x && x !== o && isWallType(x.type) && x.wallIndex === W.i && Number.isFinite(x.t)) busy.push([x.t - (x.width || 20) / 2 / W.len, x.t + (x.width || 20) / 2 / W.len]); }));
+            const half = ((+o.width || 20) / 2 + 4) / W.len;
+            const ok = t => t >= half && t <= 1 - half && busy.every(b => t + half <= b[0] || t - half >= b[1]);
+            for (let k = 0; k <= 20; k++) for (const sg of (k ? [1, -1] : [1])) { const t = 0.5 + sg * k * 0.025; if (ok(t)) { mountOnWall(RD, o, W.i, t); return true; } }
+        }
+        return false;
+    }
+    // In einen anderen Raum wechseln (Editor-Ansicht wie beim Klick in der Seitenleiste; Etagenansicht bleibt erhalten)
+    function openRoom(RD, roomId) {
+        const room = project.rooms[roomId];
+        if (RD.floorMode && typeof RD.enterFloorView === 'function') {
+            if (typeof RD.exitFloorView === 'function') RD.exitFloorView({ silent: true });
+            activeRoomId = roomId; importToEditor();
+            RD.enterFloorView(room.floorId);
+        } else {
+            activeRoomId = roomId; importToEditor();
+            try { if (typeof renderEditorProjectSidebar === 'function') renderEditorProjectSidebar(); } catch (e) { /* ignore */ }
+        }
+        try { if (typeof updateEditorTitle === 'function') updateEditorTitle(); } catch (e) { /* ignore */ }
+    }
+    // Umzug ausführen. mode: 'move' | 'copy'. Rückgabe: Fehlertext oder null
+    function relocateObject(RD, type, obj, targetId, mode) {
+        if (!hasProject() || typeof importToEditor !== 'function') return 'Der Umzug ist hier nicht möglich (Editor-Daten fehlen).';
+        const srcId = activeRoomId, target = project.rooms[targetId];
+        if (!target) return 'Der Zielraum wurde nicht gefunden.';
+        if (String(targetId) === String(srcId)) return 'Das Objekt ist bereits in diesem Raum.';
+        const cat = (typeof ROOM_OBJECT_CATEGORIES !== 'undefined' && ROOM_OBJECT_CATEGORIES[type]) || null;
+        const listName = cat ? cat.list : (OBJ_LISTS.find(x => x[0] === type) || [])[1];
+        if (!listName) return 'Dieses Element kann nicht umziehen.';
+        const wallObj = isWallType(obj.type);
+        const closed = !!target.isClosed && (target.points || []).length >= 3;
+        if (wallObj && !closed) return '„' + roomName(target) + '“ hat noch keine geschlossenen Wände – ein Wandobjekt kann dort nicht hängen.';
+        let spot = null;
+        if (!wallObj) {
+            if ((target.points || []).length >= 3) {
+                spot = findSpot(target, obj);
+                if (!spot && type !== 'garden') return '„' + objLabel(obj) + '“ passt nicht in „' + roomName(target) + '“ (zu groß für den Raum). Bitte vorher verkleinern.';
+            }
+        }
+        // 1) aktuellen Raum sichern (offene Änderungen), Objekt (und verknüpfte Container) herausnehmen
+        try { RD.saveRoom(srcId); } catch (e) { /* ignore */ }
+        const list = RD.getRoomObjectList(type), at = list.indexOf(obj);
+        if (at < 0) return 'Das Objekt wurde im aktuellen Raum nicht mehr gefunden.';
+        const moved = JSON.parse(JSON.stringify(obj));
+        const extra = [];                                                                   // verknüpfte Smart-Container
+        let unlinked = false;
+        if (mode === 'copy') {
+            const pre = (cat && cat.idPrefix) || type;
+            moved.id = dupId(pre);
+            if ('deviceId' in moved) moved.deviceId = null;
+            if (Array.isArray(moved.deviceBindings)) moved.deviceBindings = [];
+            if ('linkedObjectId' in moved) moved.linkedObjectId = null;
+        } else {
+            list.splice(at, 1);
+            if (type !== 'smart') {
+                const sc = RD.getRoomObjectList('smart') || [];
+                for (let i = sc.length - 1; i >= 0; i--) if (sc[i] && sc[i].linkedObjectId === obj.id) { extra.unshift({ o: JSON.parse(JSON.stringify(sc[i])), dx: (+sc[i].x) - (+obj.x), dy: (+sc[i].y) - (+obj.y) }); sc.splice(i, 1); }
+            } else if (moved.linkedObjectId) { moved.linkedObjectId = null; unlinked = true; }
+            global.hit = null;
+            RD.exportFromEditor();                                                          // nur in die Projektdaten (gespeichert wird erst am Ende: ein Schritt)
+        }
+        delete moved.wallIndex; delete moved.t;
+        moved.roomId = targetId;
+        // 2) Zielraum öffnen, Objekt einsetzen und platzieren
+        try { RD.hideContextMenu(); } catch (e) { /* ignore */ }
+        openRoom(RD, targetId);
+        const tl = RD.getRoomObjectList(type);
+        if (wallObj) {
+            tl.push(moved);
+            if (!mountInRoom(RD, moved)) { const nb = nearestWall(RD, moved.x, moved.y); if (nb) mountOnWall(RD, moved, nb.i, 0.5); }
+        } else {
+            if (spot) { moved.x = Math.round(spot.x * 100) / 100; moved.y = Math.round(spot.y * 100) / 100; }
+            tl.push(moved);
+            try { if (CFG.keepInside !== false && typeof RD.__t3dKeepInside === 'function') RD.__t3dKeepInside(RD, moved, type); } catch (e) { /* ignore */ }
+        }
+        const sl = extra.length ? RD.getRoomObjectList('smart') : null;
+        extra.forEach(x => {
+            x.o.roomId = targetId; x.o.x = moved.x + x.dx; x.o.y = moved.y + x.dy;
+            if (RD.isClosed && typeof RD.isPointInsideRoom === 'function' && !RD.isPointInsideRoom(x.o.x, x.o.y)) { x.o.x = moved.x; x.o.y = moved.y; }
+            sl.push(x.o);
+        });
+        global.hit = { type: type, index: tl.length - 1 };
+        try { RD.render(); } catch (e) { /* ignore */ }
+        try { RD.saveRoom(targetId); } catch (e) { console.warn('[3D] Umzug speichern', e); }
+        try { if (typeof updateEditorTitle === 'function') updateEditorTitle(); } catch (e) { /* ignore */ }
+        const fl = project.floors[target.floorId];
+        let msg = '„' + objLabel(moved) + '“ ' + (mode === 'copy' ? 'als Kopie angelegt in' : 'ist umgezogen nach') + ' „' + roomName(target) + '“ (' + floorName(fl) + ').';
+        if (extra.length) msg += ' ' + (extra.length === 1 ? 'Der verknüpfte Smart-Container ist mitgezogen.' : extra.length + ' verknüpfte Smart-Container sind mitgezogen.');
+        if (unlinked) msg += ' Die Verknüpfung mit dem Objekt im alten Raum wurde gelöst.';
+        if (spot && spot.crowded) msg += ' Der Raum ist recht voll – bitte die Lage prüfen.';
+        if (wallObj && wallOutside(moved)) msg += ' Bitte prüfen, ob die gewählte Wand eine Außenwand ist.';
+        msg += ' Rückgängig wie gewohnt (Rückgängig-Knopf oder Strg + Z).';
+        try { if (typeof RD.showNotice === 'function') RD.showNotice(msg); } catch (e) { /* ignore */ }
+        return null;
+    }
+    function openObjectForm(RD, type, obj, anchor) {
+        closePanel();
+        const P = ensurePanel();
+        panelCtx = { RD: RD, el: obj };
+        P.replaceChildren();
+        P.classList.add('h3d-wide');
+        const mk = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+        const head = mk('div', 't', 'Objekt – ' + objLabel(obj)); head.title = 'Fenster verschieben (an dieser Zeile ziehen)';
+        P.appendChild(head);
+        // --- Name ---
+        const def = mvDef(obj.type);
+        P.appendChild(mk('label', '', 'Name')).htmlFor = 'h3d-name';
+        const name = document.createElement('input'); name.type = 'text'; name.id = 'h3d-name'; name.maxLength = 80;
+        name.value = obj.customName || ''; name.placeholder = (def && def.label) || String(obj.type).replace(/_/g, ' ');
+        name.addEventListener('input', () => {
+            obj.customName = name.value.trim() || null;
+            head.textContent = 'Objekt – ' + objLabel(obj);
+            try { RD.render(); if (typeof updateEditorTitle === 'function') updateEditorTitle(); } catch (e) { /* ignore */ }
+            clearTimeout(panelTimer); panelTimer = setTimeout(flushSave, 350);
+        });
+        P.appendChild(name);
+        P.appendChild(mk('div', 'hint', 'Leer lassen = Standardname „' + name.placeholder + '“.'));
+        // --- Umzug ---
+        const box = mk('div', 'imgbox'); P.appendChild(box);
+        box.appendChild(mk('div', 'sub', 'In anderen Raum umziehen'));
+        if (!hasProject() || typeof importToEditor !== 'function') { box.appendChild(mk('div', 'info', 'Hier nicht verfügbar.')); }
+        else {
+            const cur = project.rooms[activeRoomId], curFloor = cur ? cur.floorId : null;
+            const floors = Object.values(project.floors).filter(f => f && Array.isArray(f.rooms));
+            const grid = mk('div', 'g2'); box.appendChild(grid);
+            const c1 = mk('div', ''), c2 = mk('div', ''); grid.appendChild(c1); grid.appendChild(c2);
+            c1.appendChild(mk('label', '', 'Etage')).htmlFor = 'h3d-mvfloor';
+            c2.appendChild(mk('label', '', 'Raum')).htmlFor = 'h3d-mvroom';
+            const fs = document.createElement('select'); fs.id = 'h3d-mvfloor'; c1.appendChild(fs);
+            const rs = document.createElement('select'); rs.id = 'h3d-mvroom'; c2.appendChild(rs);
+            floors.forEach(f => { const op = document.createElement('option'); op.value = f.id; op.textContent = floorName(f) + (String(f.id) === String(curFloor) ? ' (aktuell)' : ''); fs.appendChild(op); });
+            const modes = mk('div', 'modes'); box.appendChild(modes);
+            const radio = (val, text, tip) => {
+                const l = mk('label', 'lock'); const r = document.createElement('input'); r.type = 'radio'; r.name = 'h3d-mvmode'; r.value = val; r.id = 'h3d-mv-' + val;
+                l.appendChild(r); l.appendChild(document.createTextNode(' ' + text)); l.title = tip; modes.appendChild(l); return r;
+            };
+            const rMove = radio('move', 'Verschieben', 'Das Objekt verlässt diesen Raum. Die Zuordnung zum echten Gerät bleibt erhalten.');
+            const rCopy = radio('copy', 'Kopie dorthin', 'Das Objekt bleibt hier; im Zielraum entsteht eine Kopie in gleicher Ausführung (ohne Geräte-Zuordnung).');
+            rMove.checked = true;
+            const info = mk('div', 'info'); box.appendChild(info);
+            const go = mk('button', 'go', 'Umziehen'); go.type = 'button'; go.id = 'h3d-mvgo';
+            const goRow = mk('div', 'row'); goRow.appendChild(go); box.appendChild(goRow);
+            const fillRooms = () => {
+                const f = project.floors[fs.value]; rs.replaceChildren();
+                let any = false;
+                (f && f.rooms || []).forEach(rid => {
+                    const r = project.rooms[rid]; if (!r) return;
+                    const op = document.createElement('option'); op.value = rid;
+                    const here = String(rid) === String(activeRoomId);
+                    op.textContent = roomName(r) + (here ? ' (aktueller Raum)' : ''); op.disabled = here; rs.appendChild(op);
+                    if (!here && !any) { rs.value = rid; any = true; }
+                });
+                if (!rs.options.length) { const op = document.createElement('option'); op.value = ''; op.textContent = '– keine Räume –'; op.disabled = true; rs.appendChild(op); }
+                upd();
+            };
+            const upd = () => {
+                const copy = rCopy.checked, r = project.rooms[rs.value];
+                const ok = !!r && String(rs.value) !== String(activeRoomId);
+                go.disabled = !ok; go.textContent = copy ? 'Kopie anlegen' : 'Umziehen';
+                info.className = 'info';
+                info.textContent = !ok ? 'Bitte einen anderen Raum wählen.' : (copy
+                    ? 'Im Raum „' + roomName(r) + '“ entsteht eine Kopie in gleicher Ausführung. Die Zuordnung zum echten Gerät wird nicht kopiert.'
+                    : '„' + objLabel(obj) + '“ zieht nach „' + roomName(r) + '“ um – mit Farbe, Größe, Höhen und Geräte-Zuordnung. Anschließend wird der Raum geöffnet.');
+            };
+            fs.addEventListener('change', fillRooms); rs.addEventListener('change', upd);
+            rMove.addEventListener('change', upd); rCopy.addEventListener('change', upd);
+            fs.value = curFloor && project.floors[curFloor] ? curFloor : (floors[0] && floors[0].id);
+            fillRooms();
+            go.addEventListener('click', () => {
+                clearTimeout(panelTimer); panelTimer = 0;
+                let err = null;
+                try { err = relocateObject(RD, type, obj, rs.value, rCopy.checked ? 'copy' : 'move'); } catch (e) { console.warn('[3D] Umzug', e); err = 'Der Umzug hat nicht geklappt: ' + (e && e.message ? e.message : e); }
+                if (err) { info.className = 'info warn'; info.textContent = err; return; }
+                panelCtx = null; P.style.display = 'none';
+            });
+        }
+        const row = mk('div', 'row');
+        const bc = mk('button', '', 'Schließen'); bc.type = 'button'; bc.id = 'h3d-close';
+        bc.addEventListener('click', closePanel);
+        row.appendChild(bc); P.appendChild(row);
+        P.style.display = 'block';
+        const w = P.offsetWidth || 360, h = P.offsetHeight || 260, a = anchor || { x: 200, y: 120 };
+        P.style.left = Math.max(8, Math.min(a.x, window.innerWidth - w - 8)) + 'px';
+        P.style.top = Math.max(56, Math.min(a.y, window.innerHeight - h - 8)) + 'px';
+        name.focus(); name.select();
+    }
+    // Stift ✎ im Kontextmenü: statt der einfachen Namensabfrage das Formular öffnen
+    function patchRenameButton(RD, type, index) {
+        if (!RD.contextMenuEl || RD.isDesignerMode || !OBJ_LISTS.some(x => x[0] === type)) return;
+        const old = Array.prototype.find.call(RD.contextMenuEl.children, b => b.tagName === 'BUTTON' && b.textContent === '✎');
+        if (!old) return;
+        const obj = elementOf(RD, type, index).el; if (!obj) return;
+        const b = old.cloneNode(true);                                                     // ohne den alten Klick (prompt)
+        b.title = 'Name und Raum: umbenennen oder in einen anderen Raum / eine andere Etage umziehen';
+        b.setAttribute('aria-label', 'Name und Raum');
+        b.addEventListener('click', ev => {
+            ev.stopPropagation();
+            const r = RD.contextMenuEl.getBoundingClientRect();
+            RD._closingByButton = true; try { RD.hideContextMenu(); } finally { RD._closingByButton = false; }
+            openObjectForm(RD, type, obj, { x: r.left, y: r.bottom + 6 });
+        });
+        old.replaceWith(b);
+    }
     function addWallSideButton(RD, type, index) {
         if (typeof RD.addContextButton !== 'function' || !RD.contextMenuEl || !RD.isClosed) return;
         const el = elementOf(RD, type, index).el;
@@ -4090,6 +4362,7 @@
             '#h3d-panel button{background:#333;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:6px 11px;cursor:pointer;font:inherit}',
             '#h3d-panel.h3d-wide{width:360px}#h3d-panel .g2{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}#h3d-panel .g2 .full{grid-column:1/-1}',
             '#h3d-panel select{width:100%;box-sizing:border-box;padding:6px 8px;background:#222;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;font:inherit}',
+            '#h3d-panel .hint{font-size:12px;opacity:.65;margin-top:4px}#h3d-panel .sub{font-weight:700;margin-top:4px}#h3d-panel .modes{display:flex;gap:16px;flex-wrap:wrap}#h3d-panel .row button.go{background:#7a1010;border-color:rgba(255,90,90,.6)}#h3d-panel button:disabled{opacity:.45;cursor:not-allowed}',
             '#h3d-panel .lock{display:flex;align-items:center;gap:6px;margin:10px 0 0;opacity:.9;cursor:pointer}#h3d-panel .lock input{width:auto}',
             '#h3d-panel .imgbox{margin-top:10px;padding-top:6px;border-top:1px solid rgba(255,255,255,.15)}#h3d-panel .imgrow{display:flex;gap:10px;align-items:center}',
             '#h3d-panel .thumb{width:72px;height:54px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,.3);background:#000}#h3d-panel .imgcol{display:flex;flex-direction:column;gap:6px}',
@@ -4415,7 +4688,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.11', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.12', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
