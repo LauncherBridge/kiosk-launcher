@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.5)
+ * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.6)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.3d.js und smarthome.help.js:
  *     <script src="smarthome.designer.js"></script>
@@ -44,13 +44,18 @@
  *      Vorschau: 2D und 3D, jeweils inaktiv und aktiv (3D mit den Modellen aus smarthome.3d.js ab 3.13, sonst nur 2D).
  *      Rückfrage bei nicht übernommenen Änderungen auf allen Wegen, die den Designer verlassen (Fertig, Designer beenden,
  *      Editor schließen, Wechsel in die Ansicht, Seite verlassen).
+ * 1.6: Liste „Wird hier nicht übernommen“ direkt über Verwerfen/Übernehmen: nennt jede stärkere Regel bzw. eigene Einstellung
+ *      (z. B. „Wohnzimmer › Zimmertür (Wand 4) – eigene Einstellung · Türblatt: Farbe“), aber nur, wenn sie genau einen der hier
+ *      gesetzten Werte anders setzt. Je Eintrag „Zeigen“ und „Durchsetzen“ (nur diese Werte, nur dort). Auch Regeln „Alle Türen“ einer
+ *      tieferen Ebene, die eine Regel „Nur Zimmertür“ übersteuern, werden erkannt; „Durchsetzen“ legt dort dann eine Regel nur für diese
+ *      Art an, statt die allgemeine Regel zu ändern.
  * API: SmartHomeDesigner.open()/close()/toggle()/isOpen()/version · SmartHomeStyle.resolve(…) · SmartHomeDesigner.export()/import()
  * ========================================================================== */
 (function (global) {
     'use strict';
     if (global.SmartHomeDesigner) return;
 
-    const VERSION = '1.5';
+    const VERSION = '1.6';
     const doc = global.document;
     const $ = id => doc.getElementById(id);
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -1025,10 +1030,12 @@
         mirrorDoor(t);
         touch(); redraw(); queueSave(t);
     }
-    function forceKeys(t, keys, quiet) {
+    function forceKeys(t, keys, quiet, onlyEntries) {
         const proj = getProject(); if (!proj || !t) return 0;
-        const loc = locOf(proj); let n = 0;
-        lowerBags(proj, loc, t).forEach(b => { keys.forEach(k => { if (Object.prototype.hasOwnProperty.call(b.bag, k)) { delete b.bag[k]; n++; } }); });
+        const loc = locOf(proj), own = bagOf(proj, loc, t, false) || {}, vals = {};
+        keys.forEach(k => { vals[k] = own[k]; });
+        const ens = (onlyEntries || lowerEntries(proj, loc, t)).map(en => Object.assign(en, { tkey: t.kind + ':' + t.type }));
+        const n = forceEntries(t, ens, keys, vals);
         if (n) { pruneStyles(proj); dirtyFloor(); if (!quiet) { touch(); redraw(); DIRTY.proj = DIRTY.room = true; clearTimeout(SAVE_T); SAVE_T = setTimeout(flushSave, 350); } else { DIRTY.proj = DIRTY.room = true; } }
         return n;
     }
@@ -1046,31 +1053,91 @@
         touch(); applyScene(); redraw(); queueSave({ level: 'project' });
     }
 
-    // Alle Stil-Hüllen unterhalb von t (zum gezielten Ersetzen): spezifischere Art auf gleicher Ebene, Etagen, Räume, Elemente, Einzelwände
-    function lowerBags(proj, loc, t) {
+    // Alle Stellen unterhalb von t, die stärker sind als t (zum Anzeigen und gezielten Ersetzen).
+    // Eintrag: { bags:[…] (dort wird gelöscht), eff (Werte, die dort gelten), mode:'del'|'over', holder, key, lvl, rid, fid, el, kind, wallIdx, title, what }
+    //   del  = genau diese Regel/Einstellung (oder eine feinere): Wert dort entfernen
+    //   over = allgemeinere Regel einer tieferen Ebene (z. B. Raum „Alle Türen“ gegen Projekt „Nur Zimmertür“): dort eine Regel nur für diese Art anlegen
+    function lowerEntries(proj, loc, t) {
         const out = [], kind = t.kind, type = t.type, kindMode = !type, L = t.level;
-        if (L === 'element') return out;
-        const match = key => kindMode ? (key === kind || key.indexOf(kind + ':') === 0) : key === kind + ':' + type;
-        const finer = key => kindMode && key.indexOf(kind + ':') === 0;
-        const fromDefaults = (holder, sameLevel) => {
+        if (!proj || L === 'element') return out;
+        const plural = kind === 'floor' ? 'Böden' : kind === 'wall' ? 'Wände' : kindInfo(kind).plural;
+        const rName = id => safe(() => proj.rooms[id].name, '') || String(id);
+        const fName = id => safe(() => proj.floors[id].name, '') || String(id);
+        const ruleLab = key => { const ty = key.indexOf(':') > 0 ? key.slice(key.indexOf(':') + 1) : null; return ty ? 'Regel „Nur ' + typeLabel(kind, ty) + '“' : 'Regel „Alle ' + plural + '“'; };
+        const fromDefaults = (holder, lvl, id, sameLevel) => {
             const d = holder && holder.style && holder.style.defaults; if (!isObj(d)) return;
-            Object.keys(d).forEach(key => { if ((sameLevel ? finer(key) : match(key)) && isObj(d[key]) && keysOf(d[key]).length) out.push({ bag: d[key], key: key }); });
+            Object.keys(d).forEach(key => {
+                if (!isObj(d[key]) || !keysOf(d[key]).length) return;
+                let mode = null;
+                if (sameLevel) { if (kindMode && key.indexOf(kind + ':') === 0) mode = 'del'; }
+                else if (kindMode) { if (key === kind || key.indexOf(kind + ':') === 0) mode = 'del'; }
+                else if (key === kind + ':' + type) mode = 'del';
+                else if (key === kind) mode = 'over';
+                if (!mode) return;
+                const rid = lvl === 'room' ? String(id) : null, fid = lvl === 'floor' ? String(id) : lvl === 'room' ? safe(() => String(proj.rooms[id].floorId), null) : null;
+                out.push({ bags: mode === 'del' ? [d[key]] : [], bag: d[key], eff: d[key], mode: mode, holder: holder, key: key, lvl: lvl, rid: rid, fid: fid,
+                    title: lvl === 'project' ? 'Projekt' : lvl === 'floor' ? 'Etage „' + fName(id) + '“' : 'Raum „' + rName(id) + '“', what: ruleLab(key) });
+            });
         };
         const floorIds = L === 'project' ? keysOf(proj.floors) : [];
-        const roomIds = L === 'project' ? keysOf(proj.rooms) : L === 'floor' ? ((proj.floors[loc.floorId] || {}).rooms || []).filter(r => proj.rooms[r]) : [loc.roomId].filter(r => proj.rooms[r]);
-        fromDefaults(L === 'project' ? { style: proj.style } : L === 'floor' ? proj.floors[loc.floorId] : proj.rooms[loc.roomId], true);
-        floorIds.forEach(id => fromDefaults(proj.floors[id], false));
-        if (L !== 'room') roomIds.forEach(id => fromDefaults(proj.rooms[id], false));
-        if (kind === 'wall') roomIds.forEach(id => { const r = proj.rooms[id]; ((r && r.style && r.style.walls) || []).forEach(it => { if (isObj(it.s) && keysOf(it.s).length) out.push({ bag: it.s }); }); });
-        else if (kind !== 'floor') roomIds.forEach(id => elementsIn(proj, id, kind).forEach(e => {
-            if (type && e.type !== type) return;
-            if (isObj(e.style) && keysOf(e.style).length && !out.some(o => o.bag === e.style)) out.push({ bag: e.style });
-            if (kind === 'door') {                                                         // die Gegenseite einer verbundenen Tür ist dieselbe Tür
-                const p = pairOf(proj, id, e), ps = p && p.partner && p.partner.style;
-                if (isObj(ps) && keysOf(ps).length && !out.some(o => o.bag === ps)) out.push({ bag: ps });
-            }
-        }));
+        const roomIds = (L === 'project' ? keysOf(proj.rooms) : L === 'floor' ? ((proj.floors[loc.floorId] || {}).rooms || []) : [loc.roomId]).filter(r => r !== null && r !== undefined && proj.rooms[r]);
+        if (L === 'project') fromDefaults({ style: proj.style }, 'project', null, true);
+        else if (L === 'floor') fromDefaults(proj.floors[loc.floorId], 'floor', loc.floorId, true);
+        else fromDefaults(proj.rooms[loc.roomId], 'room', loc.roomId, true);
+        floorIds.forEach(id => fromDefaults(proj.floors[id], 'floor', id, false));
+        if (L !== 'room') roomIds.forEach(id => fromDefaults(proj.rooms[id], 'room', id, false));
+        if (kind === 'wall') roomIds.forEach(id => { const r = proj.rooms[id]; ((r && r.style && r.style.walls) || []).forEach(it => { if (isObj(it.s) && keysOf(it.s).length) out.push({ bags: [it.s], bag: it.s, eff: it.s, mode: 'del', lvl: 'element', rid: String(id), fid: String(r.floorId), kind: 'wall', wallIdx: it.i, title: rName(id) + ' › Wand ' + (it.i + 1), what: 'eigene Einstellung' }); }); });
+        else if (kind !== 'floor') {
+            const seen = new Set();
+            roomIds.forEach(id => elementsIn(proj, id, kind).forEach((e, idx) => {
+                if (!isObj(e) || seen.has(e) || (type && e.type !== type)) return;
+                seen.add(e);
+                const bags = [], room = proj.rooms[id];
+                if (isObj(e.style) && keysOf(e.style).length) bags.push(e.style);
+                let eff = bags[0] || null, title = rName(id), pairTxt = '';
+                if (kind === 'door') {                                                         // die Gegenseite einer verbundenen Tür ist dieselbe Tür
+                    const p = pairOf(proj, id, e);
+                    if (p && p.partner) {
+                        seen.add(p.partner);
+                        const ps = p.partner.style; if (isObj(ps) && keysOf(ps).length && bags.indexOf(ps) < 0) bags.push(ps);
+                        eff = safe(() => doorCtx(proj, id, e).bag, eff);
+                        title = rName(p.S) + ' ↔ ' + rName(p.P); pairTxt = ' (verbundene Tür)';
+                    }
+                }
+                if (!bags.length) return;
+                const nm = (typeof e.name === 'string' && e.name.trim()) ? '„' + e.name.trim() + '“' : typeLabel(kind, e.type);
+                const wi = (kind === 'door' || kind === 'window') && Number.isFinite(+e.wallIndex) && e.wallIndex !== null && e.wallIndex !== '' ? ' (Wand ' + (+e.wallIndex + 1) + ')' : '';
+                out.push({ bags: bags, bag: bags[0], eff: eff || bags[0], mode: 'del', lvl: 'element', rid: String(id), fid: room ? String(room.floorId) : null, kind: kind, el: e, idx: idx, title: title + ' › ' + nm + wi, what: 'eigene Einstellung' + pairTxt });
+            }));
+        }
         return out;
+    }
+    const lowerBags = (proj, loc, t) => lowerEntries(proj, loc, t);
+    // Bezeichnung eines Werts (z. B. „Türblatt: Farbe“)
+    function keyLabel(kind, k) {
+        let lab = k;
+        schemaFor(kind, null).forEach(g => g.items.forEach(it => { if (it.k === k) lab = kind === 'door' ? g.g + ': ' + it.l : it.l; }));
+        return lab;
+    }
+    // Welche der Werte keys setzt der Eintrag anders als vals? (Nur echte Konflikte.)
+    function entryConflicts(en, keys, vals) {
+        return keys.filter(k => {
+            if (!isObj(en.eff) || !Object.prototype.hasOwnProperty.call(en.eff, k) || eq(en.eff[k], vals[k])) return false;
+            if (en.mode === 'over') { const tb = en.holder && en.holder.style && en.holder.style.defaults && en.holder.style.defaults[en.tkey]; if (isObj(tb) && Object.prototype.hasOwnProperty.call(tb, k)) return false; }   // dort gilt schon eine Regel nur für diese Art
+            return true;
+        });
+    }
+    // Ersetzen: zuerst entfernen, danach (allgemeinere Regeln tieferer Ebenen) eine Regel nur für diese Art anlegen
+    function forceEntries(t, entries, keys, vals) {
+        let n = 0;
+        entries.filter(en => en.mode === 'del').forEach(en => { let hit = false; en.bags.forEach(b => keys.forEach(k => { if (Object.prototype.hasOwnProperty.call(b, k)) { delete b[k]; hit = true; } })); if (hit) n++; });
+        entries.filter(en => en.mode === 'over').forEach(en => {
+            en.tkey = t.kind + ':' + t.type;
+            const ks = entryConflicts(en, keys, vals).filter(k => vals[k] !== undefined); if (!ks.length) return;
+            const d = ensure(en.holder, ['style', 'defaults']); if (!isObj(d[en.tkey])) d[en.tkey] = {};
+            ks.forEach(k => { d[en.tkey][k] = vals[k]; }); n++;
+        });
+        return n;
     }
     // Leere Hüllen entfernen (Standards, Etagen, Räume, Einzelwände, Elemente)
     function pruneStyles(proj) {
@@ -1091,7 +1158,7 @@
     // Zustand der Oberfläche
     // ==================================================================
     const PALETTE = ['#ffffff', '#e6e9ee', '#9fb3c8', '#4aa3ff', '#59c3ff', '#46d28a', '#ffcc00', '#ffa94d', '#ff5a5a', '#c792ea', '#8b4513', '#222222'];
-    const UI = { open: false, tab: 'design', root: null, sel: null, subject: null, what: 'kind', where: 'room', force: false, rows: [], res: null, prevSidebar: '', clearOver: false, last: null, offer: null };
+    const UI = { open: false, tab: 'design', root: null, sel: null, subject: null, what: 'kind', where: 'room', force: false, rows: [], res: null, prevSidebar: '', clearOver: false, last: null, offer: null, confOpen: true };
     const TABS = [['design', 'Gestalten', '✎'], ['scene', 'Szene', '◐'], ['styles', 'Stile', '✦'], ['overview', 'Übersicht', '☰']];
 
     function subjectFromSel(sel) {
@@ -1487,19 +1554,84 @@
     }
     function renderFooter() {
         renderScope();
+        renderConflicts();
         const f = $('ds-foot'); if (!f) return;
         f.replaceChildren();
         if (UI.tab !== 'design' || !UI.subject) { f.hidden = true; return; }
         const t = targetNow(), proj = getProject(), loc = locOf(proj);
-        const own = UI.res && keysOf(UI.res.own).length, lower = t.level === 'element' ? 0 : lowerBags(proj, loc, t).length;
+        const own = UI.res && keysOf(UI.res.own).length, lower = t.level === 'element' ? 0 : lowerEntries(proj, loc, t).length;
         if (!own && !lower) { f.hidden = true; return; }
         f.hidden = false;
         if (lower) {
             const cb = h('input', { type: 'checkbox', id: 'ds-force', checked: UI.force ? true : null, onchange: e => { UI.force = e.target.checked; renderFooter(); } });
-            f.appendChild(h('label', { class: 'ds-check ds-force' }, cb, ' Auch ' + lower + (lower === 1 ? ' abweichende Anpassung' : ' abweichende Anpassungen') + ' darunter ersetzen'));
-            if (own) f.appendChild(h('button', { type: 'button', class: 'ds-btn', onclick: () => { const k = keysOf(UI.res.own).filter(x => x.charAt(0) !== '_'), c = forceKeys(t, k); refreshRows(); toast(c ? c + (c === 1 ? ' abweichende Anpassung ersetzt.' : ' abweichende Anpassungen ersetzt.') : 'Nichts zu ersetzen.'); } }, '↧ Gesetzte Werte jetzt überall durchsetzen'));
+            f.appendChild(h('label', { class: 'ds-check ds-force' }, cb, ' Beim Ändern abweichende Werte darunter gleich mit ersetzen'));
         }
         f.appendChild(h('button', { type: 'button', class: 'ds-btn', disabled: own ? null : true, onclick: () => { clearBag(t); UI.last = null; UI.offer = null; refreshRows(); toast('Auf dieser Ebene zurückgesetzt.'); } }, '↺ Diese Ebene zurücksetzen (' + LEVEL_LABEL[t.level] + ')'));
+    }
+    // 1.6: Wo sich die hier gesetzten Werte NICHT durchsetzen (stärkere Regel/eigene Einstellung mit anderem Wert)
+    function conflictsNow() {
+        if (UI.tab !== 'design' || !UI.subject || !UI.res) return null;
+        const t = targetNow(); if (!t || t.level === 'element') return null;
+        const proj = getProject(); if (!proj) return null;
+        const own = UI.res.own || {}, keys = keysOf(own).filter(k => k.charAt(0) !== '_');
+        if (!keys.length) return null;
+        const vals = {}; keys.forEach(k => { vals[k] = own[k]; });
+        const list = [];
+        lowerEntries(proj, locOf(proj), t).forEach(en => {
+            en.tkey = t.kind + ':' + t.type;
+            const ks = entryConflicts(en, keys, vals);
+            if (ks.length) list.push({ en: en, keys: ks });
+        });
+        return { t: t, list: list, keys: keys, vals: vals };
+    }
+    function renderConflicts() {
+        const box = $('ds-conf'); if (!box) return;
+        box.replaceChildren();
+        let C = null; try { C = conflictsNow(); } catch (e) { note('Konflikte', e.message); }
+        if (!C || !C.list.length) { box.hidden = true; return; }
+        box.hidden = false;
+        const n = C.list.length, kind = C.t.kind;
+        const det = h('details', { class: 'ds-conf-d', open: UI.confOpen ? true : null });
+        det.addEventListener('toggle', () => { UI.confOpen = det.open; });
+        det.appendChild(h('summary', { title: 'Dort gilt eine stärkere Einstellung mit einem anderen Wert' }, h('span', { class: 'ds-conf-ic', 'aria-hidden': 'true' }, '⚠'), h('span', { class: 'ds-conf-st' }, 'Nicht übernommen an ' + (n === 1 ? '1 Stelle' : n + ' Stellen'))));
+        const list = h('div', { class: 'ds-conf-list', role: 'list' });
+        C.list.forEach(it => {
+            const en = it.en, labs = it.keys.map(k => keyLabel(kind, k)), uniq = labs.filter((x, i) => labs.indexOf(x) === i);
+            const canShow = !!en.rid && (en.lvl === 'element' || en.lvl === 'room');
+            list.appendChild(h('div', { class: 'ds-ci', role: 'listitem' },
+                h('div', { class: 'ds-ci-t' }, h('b', null, en.title), h('span', null, en.what + ' · ' + uniq.join(', '))),
+                h('div', { class: 'ds-ci-b' },
+                    canShow ? h('button', { type: 'button', class: 'ds-mini', title: 'Im Plan zeigen', onclick: () => showEntry(en) }, 'Zeigen') : null,
+                    h('button', { type: 'button', class: 'ds-mini warn', title: 'Nur hier und nur ' + uniq.join(', ') + ' ersetzen', onclick: () => { forceKeys(C.t, it.keys, false, [en]); refreshRows(); toast('Durchgesetzt: ' + en.title + '.'); } }, 'Durchsetzen'))));
+        });
+        det.appendChild(list);
+        det.appendChild(h('div', { class: 'ds-conf-f' }, h('span', { class: 'ds-dim' }, 'Durchsetzen ersetzt dort nur die genannten Werte.'),
+            n > 1 ? h('button', { type: 'button', class: 'ds-mini warn', onclick: () => { const c = forceKeys(C.t, C.keys, false, C.list.map(x => x.en)); refreshRows(); toast(c + (c === 1 ? ' Stelle' : ' Stellen') + ' durchgesetzt.'); } }, 'Alle durchsetzen') : null));
+        box.appendChild(det);
+    }
+    // Eintrag im Plan zeigen: in den Raum wechseln (Auswahl im Designer bleibt), Element markieren
+    function showEntry(en) {
+        const RD = getRD(), proj = getProject(); if (!RD || !proj || !en.rid || !proj.rooms[en.rid]) return;
+        const keep = { kind: UI.subject.kind, type: UI.subject.type, el: UI.subject.el, what: UI.what, where: UI.where }, sameRoom = String(en.rid) === activeRid();
+        if (!sameRoom) {
+            try {
+                const curF = safe(() => String(activeFloorId), null);
+                if (en.fid && en.fid !== curF && typeof global.switchFloor === 'function') global.switchFloor(proj.rooms[en.rid].floorId);
+                if (typeof RD.switchRoomInFloor === 'function') RD.switchRoomInFloor(en.rid);
+            } catch (e) { note('Zeigen', e.message); }
+            if (activeRid() !== String(en.rid)) { toast('Der Raum „' + nameOfRoom(en.rid) + '“ ließ sich nicht öffnen.'); return; }
+            UI.sel = null; UI.subject = { kind: keep.kind, type: keep.type, el: null }; UI.what = keep.what === 'this' ? (keep.type ? 'type' : 'kind') : keep.what; UI.where = keep.where; fixScope(); renderAll();
+        }
+        let shown = false;
+        if (en.el && en.kind) {
+            const arr = en.kind === 'door' ? RD.doors : en.kind === 'window' ? RD.windows : RD[LIST_OF[en.kind]];
+            let i = Array.isArray(arr) ? arr.indexOf(en.el) : -1;
+            if (i < 0 && Array.isArray(arr) && en.el.id !== undefined && en.el.id !== null) i = arr.findIndex(x => x && x.id === en.el.id);
+            if (i < 0 && Array.isArray(arr) && Number.isInteger(en.idx) && arr[en.idx] && arr[en.idx].type === en.el.type) i = en.idx;
+            if (i >= 0) { global.hit = { type: en.kind, index: i }; shown = true; }
+        }
+        redraw();
+        toast(shown ? 'Markiert: ' + en.title + '.' : 'Raum „' + nameOfRoom(en.rid) + '“: ' + en.title + '.');
     }
     // ==================================================================
     // Reiter: Szene
@@ -1681,6 +1813,7 @@
             h('nav', { class: 'ds-tabs', role: 'tablist', 'aria-label': 'Bereiche' }, TABS.map(t => h('button', { type: 'button', class: 'ds-tab', role: 'tab', 'data-tab': t[0], onclick: () => { UI.tab = t[0]; renderAll(); } }, h('span', { 'aria-hidden': 'true' }, t[2]), t[1]))),
             h('div', { id: 'ds-body', class: 'ds-body', tabindex: '-1' }),
             h('footer', { id: 'ds-foot', class: 'ds-foot' }),
+            h('section', { id: 'ds-conf', class: 'ds-conf', 'aria-label': 'Wird nicht übernommen', hidden: true }),
             h('div', { id: 'ds-commit', class: 'ds-commit' }));
         UI.root = root;
         return root;
@@ -1809,7 +1942,7 @@
             '.ds-tab{flex:1 1 0;display:flex;flex-direction:column;align-items:center;gap:1px;font:600 12px inherit;color:var(--dim);background:none;border:0;border-bottom:3px solid transparent;padding:8px 4px;cursor:pointer;white-space:nowrap}',
             '.ds-tab span{font-size:15px}.ds-tab:hover{color:var(--txt)}.ds-tab.on{color:var(--acc);border-bottom-color:var(--acc)}',
             '.ds-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:12px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;outline:none}',
-            '.ds-foot{flex:none;padding:10px 12px;border-top:1px solid var(--line);background:var(--bg2)}.ds-foot[hidden]{display:none}',
+            '.ds-foot{flex:none;padding:7px 12px;border-top:1px solid var(--line);background:var(--bg2)}.ds-foot[hidden]{display:none}',
             '.ds-step{font:700 12px inherit;color:var(--txt);margin:4px 2px 6px}.ds-step b{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:var(--acc);color:#1a0b0b;font-size:11px;margin-right:4px}.ds-applyto{font-weight:400;color:var(--dim)}',
             '.ds-scope .ds-scope-sum{margin-bottom:0}.ds-offer{margin-top:10px;padding:9px 10px;border:1px solid var(--acc);border-radius:9px;background:rgba(255,90,90,.1);line-height:1.4}.ds-offer-b{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}',
             '.ds-commit{flex:none;display:flex;align-items:center;gap:10px;padding:9px 12px;border-top:1px solid var(--line);background:#120808}.ds-commit.dirty{background:rgba(255,90,90,.14);border-top-color:var(--acc)}',
@@ -1818,6 +1951,14 @@
             '.ds-selinfo.ds-selcol{display:block}.ds-selnote{margin-top:6px;font-size:11px;color:var(--dim)}' +
             '.ds-crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:3px}.ds-sellab{font:700 10px inherit;letter-spacing:.7px;text-transform:uppercase;color:var(--dim)}.ds-sep{color:var(--dim)}',
             '.ds-chipsel{display:inline-block;padding:2px 9px;border-radius:999px;background:rgba(255,90,90,.16);border:1px solid var(--line);color:var(--txt);font-size:12px;text-decoration:none}.ds-chipsel.off{background:transparent;color:var(--dim);text-decoration:line-through;text-decoration-thickness:1.5px;opacity:.75}',
+            '.ds-conf{flex:none;border-top:1px solid rgba(255,179,71,.55);background:rgba(255,179,71,.08)}.ds-conf[hidden]{display:none}',
+            '.ds-conf-d>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;gap:7px;padding:7px 12px;color:#ffcf8a;font:700 12px inherit}.ds-conf-d>summary::-webkit-details-marker{display:none}',
+            '.ds-conf-d>summary::after{content:"▾";margin-left:auto;color:var(--dim)}.ds-conf-d:not([open])>summary::after{content:"▸"}.ds-conf-ic{color:#ffb347}.ds-conf-sub{font-weight:400;font-size:11px;color:var(--dim)}',
+            '.ds-conf-list{max-height:138px;overflow-y:auto;padding:0 12px;overscroll-behavior:contain}.ds-ci{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid rgba(255,179,71,.18)}',
+            '.ds-ci-t{flex:1;min-width:0;line-height:1.3}.ds-ci-t b{display:block;font-size:12px;color:var(--txt);overflow-wrap:anywhere}.ds-ci-t span{display:block;font-size:11px;color:var(--dim)}.ds-ci-b{display:flex;gap:5px;flex:none}',
+            '.ds-mini{font:600 11px inherit;color:var(--txt);background:var(--btn);border:1px solid var(--line);border-radius:999px;padding:4px 9px;cursor:pointer;white-space:nowrap}.ds-mini:hover{border-color:var(--acc)}.ds-mini.warn{color:#ffcf8a;border-color:rgba(255,179,71,.6)}.ds-mini.warn:hover{background:rgba(255,179,71,.18)}',
+            '.ds-mini:focus-visible,.ds-conf-d>summary:focus-visible{outline:2px solid #ffb347;outline-offset:1px}',
+            '.ds-conf-f{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px 8px}',
             '.ds-foot-t{font:700 11px inherit;letter-spacing:.7px;text-transform:uppercase;color:var(--dim);margin-bottom:6px}.ds-foot-s{margin:8px 0;color:var(--txt)}',
             '.ds-kinds{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}',
             '.ds-kind{display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 2px;font:600 11px inherit;color:var(--txt);background:var(--btn);border:1px solid var(--line2);border-radius:9px;cursor:pointer}',
@@ -1861,9 +2002,9 @@
             '.ds-seg.off{opacity:.4}.ds-seg.off .ds-segb{cursor:default}.ds-foot-t.off{opacity:.5}',
             '.ds-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--acc);margin-left:6px;vertical-align:middle}.ds-segb.on .ds-dot{background:#1a0b0b}',
             '.ds-push{flex:none;font:600 11px inherit;color:#ffb347;background:none;border:1px solid rgba(255,179,71,.5);border-radius:999px;padding:2px 8px;cursor:pointer;white-space:nowrap}.ds-push:hover{background:rgba(255,179,71,.18)}.ds-push[hidden]{display:none}',
-            '.ds-force{margin:8px 0 6px;font-size:12px}.ds-force-none{margin:6px 0}.ds-pairnote{margin:4px 0 8px;color:#8fb4ff}',
+            '.ds-force{margin:2px 0 6px;font-size:12px}.ds-force-none{margin:6px 0}.ds-pairnote{margin:4px 0 8px;color:#8fb4ff}',
             '@media (max-width:760px){.ds-root{top:auto;left:0;right:0;width:auto;height:70vh;border-left:0;border-top:1px solid var(--line);border-radius:14px 14px 0 0;transform:translateY(24px)}.ds-presets{grid-template-columns:1fr 1fr}.ds-kinds{grid-template-columns:repeat(4,1fr)}}',
-            '@media (pointer:coarse){.ds-push{min-height:36px}.ds-done,.ds-btn,.ds-segb,.ds-kind,.ds-tab,.ds-hex,.ds-num,.ds-text,.ds-select{min-height:44px}.ds-rst,.ds-x{width:36px;height:36px}.ds-chip{width:36px;height:36px}.ds-pal{gap:6px}.ds-sw{height:44px;width:54px}.ds-range{height:32px}.ds-switch{height:38px;width:68px}.ds-switch i{width:32px;height:32px}.ds-switch.on i{transform:translateX(30px)}}',
+            '@media (pointer:coarse){.ds-mini{min-height:36px;padding:6px 12px}.ds-push{min-height:36px}.ds-done,.ds-btn,.ds-segb,.ds-kind,.ds-tab,.ds-hex,.ds-num,.ds-text,.ds-select{min-height:44px}.ds-rst,.ds-x{width:36px;height:36px}.ds-chip{width:36px;height:36px}.ds-pal{gap:6px}.ds-sw{height:44px;width:54px}.ds-range{height:32px}.ds-switch{height:38px;width:68px}.ds-switch i{width:32px;height:32px}.ds-switch.on i{transform:translateX(30px)}}',
             '@media (prefers-reduced-motion:reduce){.ds-root{transition:none}}'
         ].join('\n');
         const st = h('style', { id: 'ds-style' }); st.textContent = css; doc.head.appendChild(st);
@@ -1936,7 +2077,7 @@
                    '**Gilt für …** und **Wo?** Gleich unter der Auswahl (Schritt 2) wählst du erst, **für was** es gilt: **Dieses** Element, **Nur diese Art** (z. B. nur Zimmertüren) oder **Alle** der Kategorie. Danach, **wo**: im **Raum**, in der **Etage** oder im **Projekt**. Gilt es nur für ein einzelnes Element, ist „Wo?“ ausgegraut. Ein Punkt an einer Schaltfläche zeigt, dass dort schon Werte gesetzt sind. Änderst du „Wo?“ erst nachträglich, bietet der Designer an, die eben gesetzten Werte mitzunehmen.'] },
             { h: 'Vorrang und Herkunft' },
             { p: 'Was näher am Element liegt, gewinnt: **Element › Raum › Etage › Projekt › Standard**. Neben jedem Wert steht, woher er kommt („hier gesetzt“, „↑ Projekt“ …). Mit **↺** entfernst du einen gesetzten Wert, dann gilt wieder der geerbte.' },
-            { p: 'Eine **Einzel-Anpassung** (z. B. nur in einem Raum) bleibt gegenüber einer allgemeinen Einstellung (z. B. Projekt) bestehen. Das siehst du am Hinweis „⚠ in Raum überschrieben“. **↧ durchsetzen** ersetzt die Abweichungen für diesen Wert, oder du setzt den Haken „Auch … abweichende Anpassungen darunter ersetzen“, dann gilt jede neue Einstellung überall.' },
+            { p: 'Eine **Einzel-Anpassung** (z. B. nur in einem Raum) bleibt gegenüber einer allgemeinen Einstellung (z. B. Projekt) bestehen. Das siehst du am Hinweis „⚠ in Raum überschrieben“. **↧ durchsetzen** ersetzt die Abweichungen für diesen Wert. Direkt über **Verwerfen/Übernehmen** listet „**Wird an … Stellen nicht übernommen**“ jede Stelle mit Namen auf, an der eine stärkere Einstellung genau einen der hier gesetzten Werte anders setzt (z. B. „Wohnzimmer › Zimmertür – eigene Einstellung · Türblatt: Farbe“). Unterscheidet sich eine Tür nur in einem anderen Wert (z. B. der Schwelle), erscheint sie nicht. **Zeigen** springt dorthin, **Durchsetzen** ersetzt nur dort und nur diese Werte. Mit dem Haken „Beim Ändern abweichende Werte darunter gleich mit ersetzen“ gilt jede neue Einstellung sofort überall.' },
             { tip: 'Beispiel: Alle Wände im Projekt weiß und dünn, nur die Außenwand im Wohnzimmer dick und golden: Wand wählen, „Diese Wand“, Farbe und Stärke setzen. Alles andere bleibt, wie es ist.' },
             { h: 'Türen zwischen zwei Räumen' },
             { p: 'Eine Tür, die zwei Räume verbindet (z. B. ein **Durchgang** zwischen Wohnzimmer und Kaminzimmer), ist **eine** Tür. Sie sieht in beiden Räumen und bei jeder Raumwahl gleich aus. Für sie gelten die **Raum-Einstellungen beider Räume** (bei Konflikten hat der Primärraum Vorrang) und die Element-Einstellungen beider Seiten; was du an einer Seite änderst, gilt auch für die andere. Ein **Durchgang** hat nur eine **Schwelle**: Türblatt, Öffnungsbogen und Scharnier aus „Alle Türen“ wirken auf ihn nicht.' },
