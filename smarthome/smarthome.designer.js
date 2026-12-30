@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.6)
+ * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.6.1)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.3d.js und smarthome.help.js:
  *     <script src="smarthome.designer.js"></script>
@@ -49,13 +49,15 @@
  *      gesetzten Werte anders setzt. Je Eintrag „Zeigen“ und „Durchsetzen“ (nur diese Werte, nur dort). Auch Regeln „Alle Türen“ einer
  *      tieferen Ebene, die eine Regel „Nur Zimmertür“ übersteuern, werden erkannt; „Durchsetzen“ legt dort dann eine Regel nur für diese
  *      Art an, statt die allgemeine Regel zu ändern.
+ * 1.6.1: SmartHome-Ansicht zeigte bis zum ersten Öffnen des Editors die Original-Designs: Das leere Platzhalter-Projekt des
+ *      Editors (ohne meta.id) galt als geladen. Jetzt zählt es erst, wenn ein Projekt geladen ist; vorher der gespeicherte Stand.
  * API: SmartHomeDesigner.open()/close()/toggle()/isOpen()/version · SmartHomeStyle.resolve(…) · SmartHomeDesigner.export()/import()
  * ========================================================================== */
 (function (global) {
     'use strict';
     if (global.SmartHomeDesigner) return;
 
-    const VERSION = '1.6';
+    const VERSION = '1.6.1';
     const doc = global.document;
     const $ = id => doc.getElementById(id);
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -199,7 +201,9 @@
         } catch (e) { return null; }
     }
     function getProject() {
-        const live = safe(() => (typeof project !== 'undefined' && project && project.meta && project.rooms) ? project : null, null);
+        // 1.6.1: Der Editor legt beim Seitenstart ein LEERES Platzhalter-Projekt an (ohne meta.id). Erst wenn er ein Projekt
+        //        geladen hat (meta.id gesetzt), ist es maßgeblich – vorher gilt der gespeicherte Stand (sonst fehlten die Stile in der Ansicht).
+        const live = safe(() => (typeof project !== 'undefined' && project && project.meta && project.meta.id && project.rooms) ? project : null, null);
         return live || readStored();
     }
     const getRD = () => (typeof RoomDesigner !== 'undefined' ? RoomDesigner : null);
@@ -2153,3 +2157,4 @@
     if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', boot);
     global.addEventListener('load', () => { boot(); setTimeout(boot, 800); setTimeout(boot, 2500); });
 })(window);
+
