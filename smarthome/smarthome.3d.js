@@ -1,6 +1,10 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.8)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.9)
  *
+ * 3.9: „Nach oben UND nach unten“: der Lauf nach unten beginnt am oberen Ende (unter dem hohen Teil des oberen Laufs) und
+ *      führt zurück Richtung Antritt. In 3D (Editor und Ansicht) keine 2D-Treppensymbole mehr auf dem Boden (Stufenlinien,
+ *      Lauflinie, Umriss) – die Treppe steht als Körper da. Öffnung/Schacht einer Treppe nach unten werden an Raumwänden
+ *      (auch schrägen) abgeschnitten.
  * 3.8: Treppen „nach oben und nach unten“ (eine Treppe, darunter der Lauf ins untere Geschoss in derselben Öffnung).
  *      Eine einzelne Treppe „nach unten“ lässt sich unter/neben eine Treppe nach oben setzen (auch versetzt oder quer):
  *      die Öffnung im Boden wird immer zuerst gezeichnet, die Treppe nach oben steht sichtbar darüber. Geländer um die
@@ -956,6 +960,7 @@
         return s < 0 ? p.map(q => [-q[0], q[1]]).reverse() : p;
     }
     const L_TYPES = { ecksofa: 1, treppe_ecke: 1 };
+    const STAIR_TYPES = { treppe: 1, treppe_ecke: 1 };                                  // 3.9: im 3D-Boden-Bild nicht als 2D-Symbol zeichnen
     // 3.5.1: Greifpunkt (cm, um die Mitte) eines L-förmigen Objekts = Mitte des Eckblocks – liegt sicher IM Körper.
     //   Die Mitte des Rechtecks liegt bei der L-Form in der freien Aussparung: Klick/Kontextmenü in 3D gingen dort ins Leere.
     function lAnchor(type, W, D, el) {
@@ -1937,7 +1942,7 @@
     function stairModel(c) {
         const W = c.W, D = c.D, H = c.H, P = collector(), col = c.col, G = stairGeom(c.type, W, D, H, c.el || {}), rc = [96, 84, 72], pc = [70, 62, 56], hh = 90;
         const mode = stairMode(c.el || {});
-        if (mode !== 'up') stairDownParts(P, c, G, stairGuard(c.el || {}));
+        if (mode !== 'up') stairDownParts(P, c, G, stairGuard(c.el || {}), mode === 'both');
         if (mode === 'down') return P;
         {
             // 3.6: Unterbau 'massiv' (bis zum Boden, wie bisher) | 'wangen' (freistehend, darunter offen) | 'stuetzen' (Mittelholm + Stützen)
@@ -2008,7 +2013,7 @@
         }
     }
     // nach unten: Öffnung im Boden; Schacht und Stufen liegen unter dem Boden und werden auf die Öffnung beschnitten
-    function stairDownParts(P, c, G, guard) {
+    function stairDownParts(P, c, G, guard, rev) {                    // rev (3.9): Lauf nach unten beginnt am oberen Ende des Laufs nach oben
         const W = c.W, D = c.D, H = c.H, col = c.col, rc = [96, 84, 72], pc = [70, 62, 56], hh = 90;
         const ol = G.outline, m = ol.length;
         P.add(PU(ol.map(q => [q[0], q[1], -H]), [30, 28, 27], { under: 1 }));
@@ -2017,7 +2022,13 @@
             let nx = ey / l, ny = -ex / l; if (!pointInPoly2(mx + nx * 2, my + ny * 2, ol)) { nx = -nx; ny = -ny; }
             P.add(outQuad([a[0], a[1], -H], [b[0], b[1], -H], [b[0], b[1], 0], [a[0], a[1], 0], [mx - nx * 50, my - ny * 50, -H / 2], [84, 78, 72], { under: 1 }));
         }
-        G.steps.forEach(s => { if (s.i >= G.n) return; const dk = 1.08 - 0.55 * s.i / G.n; if (s.poly) { P.add(PR(s.poly, -H, -s.i * G.rise, shade(col, dk), { under: 2 })); return; } P.add(PB(s.x0, s.x1, s.y0, s.y1, -H, -s.i * G.rise, shade(col, dk * (s.landing ? 1.0 : (s.i % 2 ? 0.9 : 1.0))), { under: 2, ft: s.i % 2 ? 0.94 : 1.08 })); });
+        G.steps.forEach(s => {
+            const j = rev ? G.n + 1 - s.i : s.i;                                                            // j = Stufe ab der Öffnung (1 = oberste)
+            if (j >= G.n) return;                                                                           // unterste Stufe = Boden des unteren Geschosses
+            const dk = 1.08 - 0.55 * j / G.n;
+            if (s.poly) { P.add(PR(s.poly, -H, -j * G.rise, shade(col, dk), { under: 2 })); return; }
+            P.add(PB(s.x0, s.x1, s.y0, s.y1, -H, -j * G.rise, shade(col, dk * (s.landing ? 1.0 : (j % 2 ? 0.9 : 1.0))), { under: 2, ft: j % 2 ? 0.94 : 1.08 }));
+        });
         P.clip = ol;
         P.add(PL(ol.concat([ol[0]]).map(q => [q[0], q[1], 0.2]), 0.9, [230, 226, 218]));                     // Kante der Öffnung
         if (c.lod >= 1 && guard && G.guard) G.guard.forEach(g => {                                           // Geländer um die Öffnung (Antritt bleibt frei)
@@ -2242,7 +2253,7 @@
             idx[j] = res.length; res.push(q);
         });
         const fixed = res.map(q => (q.host !== undefined) ? Object.assign({}, q, { host: idx[map[q.host]] }) : q);
-        if (parts.clip) fixed.clip = parts.clip;
+        if (parts.clip) { const cc = clipPoly2(parts.clip, planes); fixed.clip = cc.length >= 3 ? cc : []; }      // 3.9: auch die Öffnung an der Wand beschneiden
         CLIP.cache.set(parts, { key: key, res: fixed });
         return fixed;
     }
@@ -2958,7 +2969,7 @@
                     LIST_NAMES.forEach(n => {
                         const arr = Array.isArray(this[n]) ? this[n] : [];
                         stash[n] = this[n];
-                        this[n] = arr.filter(x => !isElevated(x));
+                        this[n] = arr.filter(x => !isElevated(x) && !(x && STAIR_TYPES[x.type] && CFG.detail !== 0));
                         arr.forEach(x => { if (isElevated(x)) elev.push([n, x]); });
                     });
                 }
@@ -3791,6 +3802,7 @@
                     const f = awningFrac(awningPos({ id: obj.id, markisePos: info.markisePos }));
                     if (f < 0.999) { const h2 = Math.max(4, obj.h * f), r = (obj.rot || 0) * DEG, d = (h2 - obj.h) / 2; oo = Object.assign({}, obj, { h: h2, x: obj.x - Math.sin(r) * d, y: obj.y + Math.cos(r) * d }); }
                 }
+                if (FL.on && obj && STAIR_TYPES[obj.type] && CFG.detail !== 0) return;          // 3.9: keine 2D-Treppensymbole im 3D-Boden-Bild
                 if (FL.on && obj && obj.type && isElevated({ type: obj.type, zCm: info.zCm })) a = alpha * 0.3;      // erhöhtes Objekt (auch Markise): dezenter Fußabdruck
                 if (obj && L_TYPES[obj.type]) { drawLView(c, S, k, obj, a, hl, info.el); return; }                  // 3.4: L-Form
                 if (obj && obj.type === 'lautsprecher') oo = Object.assign({}, oo, { type: 'lautsprecher_eckig' });      // Gehäuse statt Säule: eckig
@@ -4233,6 +4245,7 @@
         const list = typeof RD.getRoomObjectList === 'function' ? RD.getRoomObjectList('furniture') : RD.furniture, sel = (!noSelection && global.hit && global.hit.type === 'furniture') ? global.hit : null;
         (list || []).forEach((o, i) => {
             if (!o || !L_TYPES[o.type] || !Number.isFinite(o.x) || !Number.isFinite(o.y)) return;
+            if (mute && STAIR_TYPES[o.type] && CFG.detail !== 0) return;                     // 3.9: 3D-Boden-Bild: Treppe steht als Körper da
             const def = (typeof global.roomObjectDef === 'function') ? global.roomObjectDef(o.type) : null, poly = lPolyUnits(o), selected = !!sel && sel.index === i, rot = (o.rotation || 0) * DEG;
             ctx.save(); ctx.translate(o.x, o.y); ctx.rotate(rot); ctx.beginPath(); poly.forEach((q, k) => { if (k) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); }); ctx.closePath();
             ctx.globalAlpha = 0.38; ctx.fillStyle = o.color || (def && def.color) || '#8aafc0'; ctx.fill(); ctx.globalAlpha = 1;
@@ -4273,7 +4286,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.8', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.9', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
