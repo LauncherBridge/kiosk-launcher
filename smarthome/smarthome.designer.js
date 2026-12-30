@@ -1,6 +1,6 @@
 /* ===========================================================================
  * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.6.2)
- *
+ * 
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.3d.js und smarthome.help.js:
  *     <script src="smarthome.designer.js"></script>
  * Es werden keine bestehenden Dateien verändert; das Modul hängt sich zur Laufzeit ein und ersetzt den alten Tür-Designer.
