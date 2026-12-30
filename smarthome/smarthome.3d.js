@@ -1,6 +1,7 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.10)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.11)
  *
+ * 3.11: Kontextmenü ⧉ „Duplizieren“: Objekt, Tür oder Fenster in gleicher Ausführung daneben kopieren.
  * 3.10: Treppe nach unten: Deckenöffnung nur so lang wie nötig – lichte Durchgangshöhe 2,00 m über jeder Stufe (DIN 18065),
  *      d. h. offen bis zur Stufe in Tiefe (Deckenstärke + 200 cm); danach läuft die Treppe unter der Decke weiter (Deckenkante
  *      sichtbar). Feld „Deckenstärke inkl. Bodenaufbau“ (Standard 25 cm). Geländer nur um die tatsächliche Öffnung (Einstieg frei);
@@ -3080,6 +3081,7 @@
                 o.x = Math.round(nx * 100) / 100; o.y = Math.round(ny * 100) / 100;
             }
         }
+        RD.__t3dKeepInside = keepInside;
         wrap(RD, 'moveRoomObjectTo', o => function () {
             const r = o.apply(this, arguments);
             if (CFG.keepInside !== false) try { const d = this.draggingObject; if (d) keepInside(this, this.getRoomObjectList(d.type)[d.index], d.type); } catch (e) { console.warn('[3D] Im Raum halten', e); }
@@ -3214,7 +3216,7 @@
             const p = (cam && cam.on) ? fwdClient(this.canvas, x, y, cam, elemZ(this, type, index)) : [x, y];
             try { FLOAT.target = elemScreenRect(this, type, index); } catch (e) { FLOAT.target = null; }
             const r = orig.call(this, p[0], p[1], type, index);
-            try { addHeightButton(this, type, index); addAwningButton(this, type, index); addWallSideButton(this, type, index); } catch (e) { console.warn('[3D] Menü-Knöpfe', e); }
+            try { addHeightButton(this, type, index); addAwningButton(this, type, index); addWallSideButton(this, type, index); addDuplicateButton(this, type, index); } catch (e) { console.warn('[3D] Menü-Knöpfe', e); }
             return r;
         });
         wrap(RD, 'openDoorLinkPanel', orig => function (index, sx, sy) {
@@ -3717,6 +3719,83 @@
     }
 
     // 3.7: Wallbox (und weitere sideTypes): Wandseite innen/außen wechseln
+    // ==================================================================
+    // 3.11: DUPLIZIEREN (Kontextmenü ⧉) – Objekt, Tür oder Fenster in genau derselben Ausführung (Farbe, Größe, Höhen,
+    //   Modell, Design, Bild …) noch einmal anlegen. Die Kopie liegt daneben (Wandobjekte, Türen, Fenster: entlang derselben
+    //   Wand) und wird gleich ausgewählt. Neue ID; Verknüpfungen mit echten Geräten werden NICHT mitkopiert.
+    // ==================================================================
+    const dupId = p => (typeof createId === 'function') ? createId(p) : (p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7));
+    const dupName = n => (typeof n === 'string' && n.trim()) ? (/\(Kopie( \d+)?\)$/.test(n) ? n : n + ' (Kopie)') : n;
+    // freie Stelle entlang einer Wand: t-Wert neben dem Original (erst in Wandrichtung, dann zurück)
+    function freeT(RD, wi, t0, widthW, skip) {
+        const w = RD.walls && RD.walls[wi]; if (!w) return null;
+        const len = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1, half = widthW / 2 / len, gap = (widthW + 8) / len;
+        const busy = [];
+        (RD.doors || []).concat(RD.windows || []).forEach(o => { if (o && o !== skip && o.wallIndex === wi && Number.isFinite(o.t) && o.type !== 'dachluke') busy.push([o.t - (o.width || 80) / 2 / len, o.t + (o.width || 80) / 2 / len]); });
+        const ok = t => t >= half - 1e-6 && t <= 1 - half + 1e-6 && busy.every(b => t + half <= b[0] + 1e-6 || t - half >= b[1] - 1e-6);
+        for (let k = 1; k <= 6; k++) for (const sg of [1, -1]) { const t = t0 + sg * gap * k; if (ok(t)) return t; }
+        return null;
+    }
+    function duplicateElement(RD, type, index) {
+        let copy = null, list = null, hitType = type;
+        if (type === 'door' || type === 'window') {
+            list = type === 'door' ? RD.doors : RD.windows;
+            const src = list && list[index]; if (!src) return;
+            copy = JSON.parse(JSON.stringify(src));
+            copy.id = dupId(type === 'door' ? 'door' : 'window');
+            if (copy.customName) copy.customName = dupName(copy.customName);
+            if (src.type === 'dachluke') { copy.x = src.x + (src.width || 60) + 10; copy.y = src.y; if (RD.isClosed && typeof RD.isPointInsideRoom === 'function' && !RD.isPointInsideRoom(copy.x, copy.y)) copy.x = src.x - (src.width || 60) - 10; }
+            else {
+                const w = RD.walls && RD.walls[src.wallIndex];
+                let t0 = Number.isFinite(src.t) ? src.t : null;
+                if (w && t0 === null && typeof RD.projectOnWall === 'function') t0 = RD.projectOnWall(src.x, src.y, w).t;
+                const t = (w && t0 !== null) ? freeT(RD, src.wallIndex, t0, src.width || 80, null) : null;
+                if (t === null) { notice(RD, 'Auf dieser Wand ist neben ' + (type === 'door' ? 'der Tür' : 'dem Fenster') + ' kein Platz für eine Kopie.'); return; }
+                copy.t = t; copy.x = w.x1 + (w.x2 - w.x1) * t; copy.y = w.y1 + (w.y2 - w.y1) * t;
+            }
+            list.push(copy);
+            try { RD.updateWalls(); } catch (e) { /* ignore */ }
+        } else {
+            const l = OBJ_LISTS.find(x => x[0] === type); if (!l) return;
+            list = RD.getRoomObjectList(type);
+            const src = list && list[index]; if (!src) return;
+            copy = JSON.parse(JSON.stringify(src));
+            const pre = (typeof ROOM_OBJECT_CATEGORIES !== 'undefined' && ROOM_OBJECT_CATEGORIES[type] && ROOM_OBJECT_CATEGORIES[type].idPrefix) || type;
+            copy.id = dupId(pre);
+            if (copy.customName) copy.customName = dupName(copy.customName);
+            if ('deviceId' in copy) copy.deviceId = null;                                  // echte Geräte-Zuordnung nicht doppeln
+            if (Array.isArray(copy.deviceBindings)) copy.deviceBindings = [];
+            if ('linkedObjectId' in copy) copy.linkedObjectId = null;
+            if (isWallType(src.type) && Number.isInteger(src.wallIndex) && RD.walls && RD.walls[src.wallIndex]) {
+                const w = RD.walls[src.wallIndex], len = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1, gap = ((src.width || 20) + 6) / len;
+                let t = null; for (const sg of [1, -1]) { const tt = (src.t || 0.5) + sg * gap; if (tt > 0 && tt < 1) { t = tt; break; } }
+                if (t === null) { notice(RD, 'An dieser Wand ist kein Platz für eine Kopie.'); return; }
+                mountOnWall(RD, copy, src.wallIndex, t);
+            } else {
+                const r = (src.rotation || 0) * DEG, c = Math.cos(r), s = Math.sin(r), w = src.width || 24, h = src.height || 24;
+                const cand = [[w + 6, 0], [-(w + 6), 0], [0, h + 6], [0, -(h + 6)], [w * 0.5, h * 0.5]];
+                const inside = (x, y) => type === 'garden' || !RD.isClosed || typeof RD.isPointInsideRoom !== 'function' || RD.isPointInsideRoom(x, y);
+                let pos = null;
+                for (const q of cand) { const x = src.x + q[0] * c - q[1] * s, y = src.y + q[0] * s + q[1] * c; if (inside(x, y)) { pos = [x, y]; break; } }
+                if (!pos) pos = [src.x + 10, src.y + 10];
+                copy.x = Math.round(pos[0] * 100) / 100; copy.y = Math.round(pos[1] * 100) / 100;
+                try { if (CFG.keepInside !== false && typeof RD.__t3dKeepInside === 'function') RD.__t3dKeepInside(RD, copy, type); } catch (e) { /* ignore */ }
+            }
+            list.push(copy);
+        }
+        global.hit = { type: hitType, index: list.length - 1 };
+        try { RD.render(); } catch (e) { /* ignore */ }
+        try { RD.saveRoom(activeRoomId); } catch (e) { /* ignore */ }
+        try { if (typeof updateEditorTitle === 'function') updateEditorTitle(); } catch (e) { /* ignore */ }
+    }
+    function addDuplicateButton(RD, type, index) {
+        if (typeof RD.addContextButton !== 'function' || !RD.contextMenuEl || RD.isDesignerMode) return;
+        if (!(type === 'door' || type === 'window' || OBJ_LISTS.some(x => x[0] === type))) return;
+        RD.addContextButton('⧉', () => { try { duplicateElement(RD, type, index); } catch (e) { console.warn('[3D] Duplizieren', e); } }, true);
+        const b = RD.contextMenuEl.lastElementChild;
+        if (b) { b.title = 'Duplizieren: Kopie in gleicher Ausführung (Farbe, Größe, Höhe, Modell …) daneben anlegen'; b.setAttribute('aria-label', 'Duplizieren'); }
+        widenMenu(RD);
+    }
     function addWallSideButton(RD, type, index) {
         if (typeof RD.addContextButton !== 'function' || !RD.contextMenuEl || !RD.isClosed) return;
         const el = elementOf(RD, type, index).el;
@@ -4336,7 +4415,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.10', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.11', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
