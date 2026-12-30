@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.6.1)
+ * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.6.2)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.3d.js und smarthome.help.js:
  *     <script src="smarthome.designer.js"></script>
@@ -51,13 +51,15 @@
  *      Art an, statt die allgemeine Regel zu ändern.
  * 1.6.1: SmartHome-Ansicht zeigte bis zum ersten Öffnen des Editors die Original-Designs: Das leere Platzhalter-Projekt des
  *      Editors (ohne meta.id) galt als geladen. Jetzt zählt es erst, wenn ein Projekt geladen ist; vorher der gespeicherte Stand.
+ * 1.6.2: Ansicht: Türen ohne gespeichertes Design bekamen vor dem ersten Öffnen des Editors nur die geänderten Werte (z. B. nur
+ *      die Farbe, ohne Strichstärke). Fehlende Werte kommen jetzt aus Standard und Regeln – wie nach dem Öffnen des Editors.
  * API: SmartHomeDesigner.open()/close()/toggle()/isOpen()/version · SmartHomeStyle.resolve(…) · SmartHomeDesigner.export()/import()
  * ========================================================================== */
 (function (global) {
     'use strict';
     if (global.SmartHomeDesigner) return;
 
-    const VERSION = '1.6.1';
+    const VERSION = '1.6.2';
     const doc = global.document;
     const $ = id => doc.getElementById(id);
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -590,7 +592,7 @@
         if (!keys.length) return null;
         const base = isObj(d.design) ? clone(d.design) : {};
         keys.forEach(k => { const i = k.indexOf('.'), c = k.slice(0, i), p = k.slice(i + 1); if (!isObj(base[c])) base[c] = {}; base[c][p] = r.props[k]; });
-        DOOR_COMPS.forEach(c => { if (!isObj(base[c])) { const o = {}; Object.keys(r.props).forEach(k => { if (k.indexOf(c + '.') === 0) o[k.slice(c.length + 1)] = r.props[k]; }); base[c] = o; } });
+        DOOR_COMPS.forEach(c => { const o = {}; Object.keys(r.props).forEach(k => { if (k.indexOf(c + '.') === 0) o[k.slice(c.length + 1)] = r.props[k]; }); base[c] = Object.assign(o, isObj(base[c]) ? base[c] : {}); });   // 1.6.2: fehlende Werte (Tür ohne gespeichertes Design) aus Standard/Regeln ergänzen
         return base;
     }
     function overlayDoors(list, proj, rid, undo) {
@@ -2157,4 +2159,3 @@
     if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', boot);
     global.addEventListener('load', () => { boot(); setTimeout(boot, 800); setTimeout(boot, 2500); });
 })(window);
-
