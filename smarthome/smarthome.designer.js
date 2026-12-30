@@ -1,4 +1,4 @@
-/* ============================================================================
+/* ===========================================================================
  * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.6.2)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.3d.js und smarthome.help.js:
