@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.floors.js  –  Etagen und Treppen-Verbindungen (Zusatzmodul, Version 1.0)
+ * smarthome.floors.js  –  Etagen und Treppen-Verbindungen (Zusatzmodul, Version 1.0.1)
  *
  * Einbindung: genau EINE Zeile in index.html, als LETZTE Modul-Zeile (nach smarthome.openings.js):
  *     <script src="smarthome.floors.js"></script>
@@ -29,13 +29,14 @@
  *    Laufrichtung: Eine Treppe „nach unten“ beginnt oben am Antritt; das Gegenstück wird dafür gedreht (gerade Treppe 180°,
  *    Treppe mit Ecke 90° mit gespiegelter Ecke), damit die Stufen exakt übereinander liegen. Bei „nach oben UND unten“
  *    liegt der Lauf nach unten bereits unter dem oberen Lauf – das Gegenstück darunter hat dieselbe Lage.
+ * 1.0.1: Knopf ⇅ erschien doppelt, wenn ein anderes Modul (z. B. 3D) das Kontextmenü später erneut umhüllt hat. Jetzt nur einmal.
  *
  * API: SmartHomeFloors.version · levelOf(floor) · sortedFloors() · openFloorDialog(id) · openLinkPanel(index) · sync()
  * ========================================================================== */
 (function (global) {
     'use strict';
     if (global.SmartHomeFloors) return;
-    const VERSION = '1.0';
+    const VERSION = '1.0.1';
     const CFG = { heightCm: 265, slabCm: 25, topFirst: true };
     const doc = global.document;
     const $ = id => doc.getElementById(id);
@@ -410,7 +411,8 @@
                 const other = floorAtLevel(proj, l);
                 if (l !== cur) {                                                                  // verbundene Treppen müssen zwischen direkt benachbarten Geschossen bleiben
                     const lvAfter = x => (x === f ? l : (other && x === other.f ? cur : levelOf(x)));
-                    const bad = Object.keys(collectLinks(proj)).map(id => { const G = collectLinks(proj)[id]; return G.L[0] && G.U[0] && G.L[0].floor && G.U[0].floor ? [G.L[0].floor, G.U[0].floor] : null; })
+                    const LK = collectLinks(proj);
+                    const bad = Object.keys(LK).map(id => { const G = LK[id]; return G.L[0] && G.U[0] && G.L[0].floor && G.U[0].floor ? [G.L[0].floor, G.U[0].floor] : null; })
                         .filter(x => x && (x[0] === f || x[1] === f || (other && (x[0] === other.f || x[1] === other.f))) && lvAfter(x[1]) !== lvAfter(x[0]) + 1);
                     if (bad.length) { msg.textContent = 'Nicht möglich: „' + fName(bad[0][0]) + '“ und „' + fName(bad[0][1]) + '“ sind über eine Treppe verbunden und müssen direkt übereinander liegen. Erst die Verbindung lösen.'; return; }
                 }
@@ -487,24 +489,24 @@
             } catch (e) { note('Etagen-Menü', e.message); }
             return r;
         });
-        // Kontextmenü der Treppe: ⇅
+        // Kontextmenü der Treppe: ⇅ (nur EINMAL je Editor umhüllen – andere Module umhüllen das Menü später evtl. erneut)
         const RD = RDg();
-        if (RD && typeof RD.showContextMenu === 'function' && !RD.showContextMenu.__fl) {
+        if (RD && typeof RD.showContextMenu === 'function' && !RD.__flMenu) {
+            RD.__flMenu = true;
             const o = RD.showContextMenu;
             RD.showContextMenu = function (x, y, type, index) {
                 const r = o.apply(this, arguments);
                 try {
                     const e = type === 'furniture' && this.furniture ? this.furniture[index] : null;
-                    if (isStair(e) && !this.isDesignerMode && typeof this.addContextButton === 'function' && this.contextMenuEl) {
+                    if (isStair(e) && !this.isDesignerMode && typeof this.addContextButton === 'function' && this.contextMenuEl && !this.contextMenuEl.querySelector('[data-fl-btn]')) {
                         const menu = this.contextMenuEl, rect = menu.getBoundingClientRect();
                         this.addContextButton('⇅', () => { openLinkPanel(index, { x: rect.left, y: rect.bottom + 6 }); }, true);
                         const bt = menu.lastElementChild;
-                        if (bt) { const linked = (runsUp(e) && e.flUp) || (runsDown(e) && e.flDown); bt.title = 'Etagen-Verbindung: Treppe mit der Etage darüber/darunter verbinden' + (linked ? ' (verbunden)' : ''); bt.setAttribute('aria-label', 'Etagen-Verbindung'); if (linked) bt.style.boxShadow = 'inset 0 0 0 2px #4aa3ff'; }
+                        if (bt) { bt.setAttribute('data-fl-btn', '1'); const linked = (runsUp(e) && e.flUp) || (runsDown(e) && e.flDown); bt.title = 'Etagen-Verbindung: Treppe mit der Etage darüber/darunter verbinden' + (linked ? ' (verbunden)' : ''); bt.setAttribute('aria-label', 'Etagen-Verbindung'); if (linked) bt.style.boxShadow = 'inset 0 0 0 2px #4aa3ff'; }
                     }
                 } catch (err) { note('Menü', err.message); }
                 return r;
             };
-            RD.showContextMenu.__fl = true;
         }
         if (!$('fl-style')) {
             const st = el('style', { id: 'fl-style' });
