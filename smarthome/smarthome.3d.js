@@ -1,6 +1,10 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.9)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.10)
  *
+ * 3.10: Treppe nach unten: Deckenöffnung nur so lang wie nötig – lichte Durchgangshöhe 2,00 m über jeder Stufe (DIN 18065),
+ *      d. h. offen bis zur Stufe in Tiefe (Deckenstärke + 200 cm); danach läuft die Treppe unter der Decke weiter (Deckenkante
+ *      sichtbar). Feld „Deckenstärke inkl. Bodenaufbau“ (Standard 25 cm). Geländer nur um die tatsächliche Öffnung (Einstieg frei);
+ *      bei „nach oben UND nach unten“ endet es dort, wo die Unterseite der Treppe nach oben auf Geländerhöhe herunterkommt.
  * 3.9: „Nach oben UND nach unten“: der Lauf nach unten beginnt am oberen Ende (unter dem hohen Teil des oberen Laufs) und
  *      führt zurück Richtung Antritt. In 3D (Editor und Ansicht) keine 2D-Treppensymbole mehr auf dem Boden (Stufenlinien,
  *      Lauflinie, Umriss) – die Treppe steht als Körper da. Öffnung/Schacht einer Treppe nach unten werden an Raumwänden
@@ -829,6 +833,7 @@
                 ctx.save(); tracePoly(ctx, cq); ctx.clip();
                 parts.forEach((p, i) => { if (p.under === 1) draw(p); });
                 order.forEach(i => { if (parts[i].under === 2) { draw(parts[i]); (kids[i] || []).forEach(j => draw(parts[j])); } });
+                parts.forEach(p => { if (p.under === 3) draw(p); });                         // 3.10: Deckenkante am Ende der Öffnung
                 ctx.restore();
             }
             if (mode === 'under') return;
@@ -856,7 +861,7 @@
     }
     function modelKey(o, lod) {
         const e = o.el || {};
-        return [o.type, Math.round(o.wCm * 10), Math.round(o.dCm * 10), Math.round(o.hCm * 10), lod, o.color || '', o.lit ? 1 : 0, o.lamp ? 1 : 0, e.corner || '', e.legA || '', e.legB || '', e.stairDir || '', e.guard || '', e.unterbau || '', e.stufen || '', e.wende || '', imgKeyOf(e), e.imgFit || '', e.id || o.id || ''].join('|');
+        return [o.type, Math.round(o.wCm * 10), Math.round(o.dCm * 10), Math.round(o.hCm * 10), lod, o.color || '', o.lit ? 1 : 0, o.lamp ? 1 : 0, e.corner || '', e.legA || '', e.legB || '', e.stairDir || '', e.guard || '', e.slabCm || '', e.unterbau || '', e.stufen || '', e.wende || '', imgKeyOf(e), e.imgFit || '', e.id || o.id || ''].join('|');
     }
     function modelParts(o, lod) {
         const key = modelKey(o, lod);
@@ -1938,7 +1943,9 @@
     }
     // 3.8: stairDir 'up' (Standard) | 'down' (nur Öffnung + Lauf nach unten) | 'both' (Lauf nach oben über der Öffnung mit Lauf nach unten)
     function stairMode(el) { const d = el && el.stairDir; return d === 'down' || d === 'both' ? d : 'up'; }
-    function stairGuard(el) { const g = el && el.guard; return g === 'ja' || g === 'nein' ? g === 'ja' : stairMode(el) === 'down'; }
+    function stairGuard(el) { const g = el && el.guard; return g === 'ja' || g === 'nein' ? g === 'ja' : stairMode(el) !== 'up'; }
+    const STAIR_HEAD = 200;                                                             // lichte Durchgangshöhe (DIN 18065)
+    function stairSlab(el) { const v = num(el && el.slabCm); return v !== null ? clamp(v, 5, 80) : 25; }
     function stairModel(c) {
         const W = c.W, D = c.D, H = c.H, P = collector(), col = c.col, G = stairGeom(c.type, W, D, H, c.el || {}), rc = [96, 84, 72], pc = [70, 62, 56], hh = 90;
         const mode = stairMode(c.el || {});
@@ -2014,30 +2021,72 @@
     }
     // nach unten: Öffnung im Boden; Schacht und Stufen liegen unter dem Boden und werden auf die Öffnung beschnitten
     function stairDownParts(P, c, G, guard, rev) {                    // rev (3.9): Lauf nach unten beginnt am oberen Ende des Laufs nach oben
-        const W = c.W, D = c.D, H = c.H, col = c.col, rc = [96, 84, 72], pc = [70, 62, 56], hh = 90;
-        const ol = G.outline, m = ol.length;
+        const W = c.W, D = c.D, H = c.H, col = c.col, rc = [96, 84, 72], pc = [70, 62, 56], hh = 90, el = c.el || {};
+        const ol = G.outline, m = ol.length, sg = G.s || 1, ecke = c.type === 'treppe_ecke';
+        const jOf = st => rev ? G.n + 1 - st.i : st.i;                                                    // Stufe ab der Öffnung (1 = oberste)
         P.add(PU(ol.map(q => [q[0], q[1], -H]), [30, 28, 27], { under: 1 }));
         for (let i = 0; i < m; i++) {                                                                       // Schachtwände (Innenseiten)
             const a = ol[i], b = ol[(i + 1) % m], mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, ex = b[0] - a[0], ey = b[1] - a[1], l = Math.hypot(ex, ey) || 1;
             let nx = ey / l, ny = -ex / l; if (!pointInPoly2(mx + nx * 2, my + ny * 2, ol)) { nx = -nx; ny = -ny; }
             P.add(outQuad([a[0], a[1], -H], [b[0], b[1], -H], [b[0], b[1], 0], [a[0], a[1], 0], [mx - nx * 50, my - ny * 50, -H / 2], [84, 78, 72], { under: 1 }));
         }
-        G.steps.forEach(s => {
-            const j = rev ? G.n + 1 - s.i : s.i;                                                            // j = Stufe ab der Öffnung (1 = oberste)
+        G.steps.forEach(st => {
+            const j = jOf(st);
             if (j >= G.n) return;                                                                           // unterste Stufe = Boden des unteren Geschosses
             const dk = 1.08 - 0.55 * j / G.n;
-            if (s.poly) { P.add(PR(s.poly, -H, -j * G.rise, shade(col, dk), { under: 2 })); return; }
-            P.add(PB(s.x0, s.x1, s.y0, s.y1, -H, -j * G.rise, shade(col, dk * (s.landing ? 1.0 : (j % 2 ? 0.9 : 1.0))), { under: 2, ft: j % 2 ? 0.94 : 1.08 }));
+            if (st.poly) { P.add(PR(st.poly, -H, -j * G.rise, shade(col, dk), { under: 2 })); return; }
+            P.add(PB(st.x0, st.x1, st.y0, st.y1, -H, -j * G.rise, shade(col, dk * (st.landing ? 1.0 : (j % 2 ? 0.9 : 1.0))), { under: 2, ft: j % 2 ? 0.94 : 1.08 }));
         });
-        P.clip = ol;
-        P.add(PL(ol.concat([ol[0]]).map(q => [q[0], q[1], 0.2]), 0.9, [230, 226, 218]));                     // Kante der Öffnung
-        if (c.lod >= 1 && guard && G.guard) G.guard.forEach(g => {                                           // Geländer um die Öffnung (Antritt bleibt frei)
-            const pts = []; for (let i = 0; i < g.length - 1; i++) { const a = g[i], b = g[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]), k = pmax(1, Math.round(len / 90)); for (let j = 0; j < k; j++) pts.push([a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k]); }
-            pts.push(g[g.length - 1]);
-            pts.forEach(p => P.add(PB(p[0] - 1.1, p[0] + 1.1, p[1] - 1.1, p[1] + 1.1, 0, hh, pc)));
-            P.add(PL(pts.map(p => [p[0], p[1], hh]), 2.6, rc));
-        });
-        P.clip = ol;
+        // 3.10: Länge der Öffnung – offen bis zur Stufe, über der sonst keine 2,00 m frei wären (Tiefe < Deckenstärke + 200 cm)
+        const slab = stairSlab(el), jmax = Math.ceil((slab + STAIR_HEAD) / G.rise);
+        let op = ol, cut = null;
+        if (jmax < G.n - 1) {
+            const bs = G.steps.find(st => jOf(st) === jmax);
+            if (bs) {
+                const sq = ecke ? G.steps.find(st => st.landing || st.wind) : null;
+                if (!ecke) cut = rev ? { n: [0, -1], off: -bs.y1 } : { n: [0, 1], off: bs.y0 };
+                else if (bs.landing || bs.wind) cut = rev ? { n: [0, -1], off: -(sq ? sq.y1 : bs.y1) } : (sg > 0 ? { n: [1, 0], off: bs.x0 } : { n: [-1, 0], off: -bs.x1 });
+                else if (bs.run === 1) cut = rev ? { n: [0, -1], off: -bs.y1 } : { n: [0, 1], off: bs.y0 };
+                else cut = rev ? (sg > 0 ? { n: [-1, 0], off: -bs.x1 } : { n: [1, 0], off: bs.x0 }) : (sg > 0 ? { n: [1, 0], off: bs.x0 } : { n: [-1, 0], off: -bs.x1 });
+                const cp = clipPoly2(ol.map(q => [q[0], q[1]]), [cut]);
+                if (cp.length >= 3) op = cp; else cut = null;
+            }
+        }
+        if (cut) {                                                                                          // Deckenkante (Stirnfläche) am Ende der Öffnung
+            const on = q => Math.abs(q[0] * cut.n[0] + q[1] * cut.n[1] - cut.off) < 0.05;
+            for (let i = 0; i < op.length; i++) {
+                const a = op[i], b = op[(i + 1) % op.length];
+                if (!on(a) || !on(b)) continue;
+                const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+                P.add(outQuad([a[0], a[1], -slab], [b[0], b[1], -slab], [b[0], b[1], 0], [a[0], a[1], 0], [mx - cut.n[0] * 50, my - cut.n[1] * 50, -slab / 2], [64, 60, 56], { under: 3 }));
+            }
+        }
+        P.add(PL(op.concat([op[0]]).map(q => [q[0], q[1], 0.2]), 0.9, [230, 226, 218]));                     // Kante der Öffnung
+        // Geländer: um die Öffnung, nur der Einstieg bleibt frei
+        if (c.lod >= 1 && guard) {
+            const entr = q => !ecke ? Math.abs(q[1] - (rev ? -D / 2 : D / 2)) < 0.05 : (rev ? Math.abs(q[0] - (sg > 0 ? -W / 2 : W / 2)) < 0.05 : Math.abs(q[1] - D / 2) < 0.05);
+            const k = op.length;
+            let e = -1; for (let i = 0; i < k; i++) if (entr(op[i]) && entr(op[(i + 1) % k])) { e = i; break; }
+            const path = []; for (let i = 1; i <= k; i++) path.push(op[(e + i + k) % k]);
+            if (e < 0) path.push(op[0]);
+            // feine Punkte entlang des Pfads
+            const fine = [];
+            for (let i = 0; i < path.length - 1; i++) { const a = path[i], b = path[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]), n = pmax(1, Math.ceil(len / 5)); for (let j = 0; j < n; j++) fine.push([a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n]); }
+            fine.push(path[path.length - 1]);
+            // bei „oben UND unten“: nur dort, wo die Treppe nach oben darüber höher als das Geländer ist
+            const upUnder = p => { for (const st of G.steps) { const inside = st.poly ? pointInPoly2(p[0], p[1], st.poly) : (p[0] >= st.x0 - 0.5 && p[0] <= st.x1 + 0.5 && p[1] >= st.y0 - 0.5 && p[1] <= st.y1 + 0.5); if (inside) return st.i * G.rise - 24; } return Infinity; };
+            const runs = []; let cur = [];
+            fine.forEach(p => { if (!rev || upUnder(p) > hh) cur.push(p); else { if (cur.length > 1) runs.push(cur); cur = []; } });
+            if (cur.length > 1) runs.push(cur);
+            runs.forEach(rn => {
+                let acc = 0; const posts = [rn[0]];
+                for (let i = 1; i < rn.length; i++) { acc += Math.hypot(rn[i][0] - rn[i - 1][0], rn[i][1] - rn[i - 1][1]); if (acc >= 90) { posts.push(rn[i]); acc = 0; } }
+                if (acc > 10) posts.push(rn[rn.length - 1]);
+                posts.forEach(p => P.add(PB(p[0] - 1.1, p[0] + 1.1, p[1] - 1.1, p[1] + 1.1, 0, hh, pc)));
+                P.add(PL(rn.map(p => [p[0], p[1], hh]), 2.6, rc));
+            });
+        }
+        P.clip = op;
         return P;
     }
     M('treppe', stairModel);
@@ -3308,7 +3357,8 @@
         }
         if (t === 'treppe' || t === 'treppe_ecke') {
             fields.push({ type: 'select', id: 'stairDir', label: 'Treppe führt …', get: e => stairMode(e), set: (e, v) => { if (v === 'down' || v === 'both') e.stairDir = v; else delete e.stairDir; }, reset: e => { delete e.stairDir; }, options: [['up', 'nach oben (ins nächste Geschoss)'], ['down', 'nach unten (Öffnung im Boden)'], ['both', 'nach oben UND nach unten (übereinander)']] });
-            fields.push({ type: 'select', id: 'guard', label: 'Geländer um die Öffnung (nach unten)', get: e => stairGuard(e) ? 'ja' : 'nein', set: (e, v) => { e.guard = v === 'ja' ? 'ja' : 'nein'; }, reset: e => { delete e.guard; }, options: [['ja', 'ja'], ['nein', 'nein (z. B. wenn darüber eine Treppe nach oben steht)']] });
+            fields.push({ type: 'select', id: 'guard', label: 'Geländer um die Öffnung (nach unten)', get: e => stairGuard(e) ? 'ja' : 'nein', set: (e, v) => { e.guard = v === 'ja' ? 'ja' : 'nein'; }, reset: e => { delete e.guard; }, options: [['ja', 'ja'], ['nein', 'nein (z. B. wenn darüber eine eigene Treppe nach oben steht)']] });
+            fields.push(numField('slabCm', 'Deckenstärke inkl. Bodenaufbau (nach unten; bestimmt die Länge der Öffnung, 2,00 m Kopfhöhe)', e => stairSlab(e), (e, v) => { e.slabCm = r1(v); }, e => { delete e.slabCm; }, 25, 5, 80));
         }
         if (t === 'bilderrahmen') fields.push({ type: 'image', id: 'img' });
         return { title: 'Maße – ' + (el.customName || (od && od.label) || String(t || 'Objekt').replace(/_/g, ' ')), fields: fields, top: true, glyph: '📐', object: true, el: el };
@@ -4286,7 +4336,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.9', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.10', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
