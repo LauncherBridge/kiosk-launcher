@@ -1,6 +1,8 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.12)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.13)
  *
+ * 3.13: Smarthome3D._renderPreview(spec) zeichnet eine kleine 3D-Szene (Raumecke mit Boden, Wänden und einem Element) für die
+ *       Vorschau des Designers – mit denselben Modellen wie Editor und Ansicht (inaktiv gedämpft, aktiv mit Auswahl-Markierung).
  * 3.12: Kontextmenü ✎ öffnet ein verschiebbares Formular: Name ändern und Objekt in einen anderen Raum / eine andere Etage
  *       umziehen lassen (verschieben mit Geräte-Zuordnung und verknüpften Smart-Containern, oder als Kopie).
  * 3.11: Kontextmenü ⧉ „Duplizieren“: Objekt, Tür oder Fenster in gleicher Ausführung daneben kopieren.
@@ -2754,6 +2756,41 @@
         });
         return out;
     }
+    // 3.13: Vorschau für den Designer. spec = { w, h (Pixel), kind: 'floor'|'wall'|'door'|'window'|'object', objKind, el, active,
+    //   paintFloor(ctx, toF, pts, zoom) }  →  Canvas. Eine Raumecke (4 × 4 m bzw. passend zum Element), das Element an der hinteren Wand bzw. in der Mitte.
+    function renderPreview(spec) {
+        spec = spec || {};
+        const w = Math.max(40, Math.round(spec.w || 200)), h = Math.max(40, Math.round(spec.h || 140));
+        const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        const ctx = cv.getContext('2d'), el = Object.assign({}, spec.el || {}), kind = spec.kind, act = !!spec.active;
+        const ew = num(el.width) || (kind === 'door' ? 90 : kind === 'window' ? 100 : 40), eh = num(el.height) || 40;
+        let L = 160;
+        if (kind === 'object') L = Math.max(110, Math.max(ew, eh) * 2.4);
+        if (kind === 'door' || kind === 'window') L = Math.max(150, ew * 2.4);
+        const zoom = Math.min(w, h) / L * 0.7, ox = (w / zoom - L) / 2, oy = (h / zoom - L) / 2 + L * 0.06;
+        const S = { toF: (x, y) => [(x + ox) * zoom, (y + oy) * zoom], unit: zoom, wallH: CFG.wallCm / CM * zoom };
+        const pts = [{ x: 0, y: L }, { x: 0, y: 0 }, { x: L, y: 0 }, { x: L, y: L }];
+        const src = { pts: pts, closed: true, segs: segsOf(pts, true), accent: act && (kind === 'floor' || kind === 'wall'), dim: !act, pick: false, doors: [], windows: [], objects: [] };
+        if (kind === 'door') src.doors.push({ type: el.type || 'zimmertuer', seg: 1, x: L / 2, y: 0, width: ew, hinge: el.hinge, side: el.side, open: spec.open !== undefined ? !!spec.open : true, hCm: el.hCm,
+            color: el.design && el.design.blatt && el.design.blatt.color, model: el.blattModell, selected: act });
+        if (kind === 'window') src.windows.push({ type: el.type || 'fenster', seg: 1, x: L / 2, y: 0, width: ew, hinge: el.hinge, side: el.side, open: false, zCm: el.zCm, hCm: el.hCm,
+            rol: !!el.hasRolladen, rolPos: 0, frame: el.color, sprV: el.sprossenV, sprH: el.sprossenH, selected: act });
+        if (kind === 'object') {
+            const o = Object.assign({}, el, { x: L / 2, y: L / 2 });
+            if (isWallType(o.type)) { o.rotation = 0; o.y = 2 + eh / 2 + 0.5; o.wallIndex = 1; o.t = 0.5; }
+            objectSrc(spec.objKind || 'furniture', [o], act ? { type: spec.objKind || 'furniture', index: 0 } : null, true).forEach(x => src.objects.push(x));
+        }
+        const cam = makeCam(1, w, h, { rotA: 0, pitch: spec.pitch !== undefined ? spec.pitch : CFG.pitch, yaw: spec.yaw !== undefined ? spec.yaw : CFG.yaw, refit: true });
+        const off = document.createElement('canvas'); off.width = w; off.height = h;
+        const oc = off.getContext('2d');
+        try {
+            if (typeof spec.paintFloor === 'function') spec.paintFloor(oc, S.toF, pts, zoom);
+            else { oc.beginPath(); pts.forEach((p, i) => { const f = S.toF(p.x, p.y); if (i) oc.lineTo(f[0], f[1]); else oc.moveTo(f[0], f[1]); }); oc.closePath(); oc.fillStyle = 'rgba(120,120,120,.25)'; oc.fill(); }
+        } catch (e) { console.warn('[3D] Vorschau-Boden', e); }
+        try { warp(ctx, off, 0, 0, cam); } catch (e) { /* ignore */ }
+        try { drawScene(ctx, cam, [buildRoom(src, S)], S, null, 'preview'); } catch (e) { console.warn('[3D] Vorschau', e); }
+        return cv;
+    }
     function collectEditor(RD) {
         const zoom = RD.zoom || 1, ox = RD.offsetX || 0, oy = RD.offsetY || 0;
         const S = { toF: (x, y) => [(x + ox) * zoom, (y + oy) * zoom], unit: zoom, wallH: CFG.wallCm / CM * zoom };
@@ -4688,9 +4725,9 @@
     }
 
     global.Smarthome3D = {
-        version: '3.12', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.13', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
-        _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
+        _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _renderPreview: renderPreview, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
 
     boot();
@@ -4704,3 +4741,4 @@
         if (done || tries > 40) clearInterval(retry);
     }, 250);
 })(window);
+
