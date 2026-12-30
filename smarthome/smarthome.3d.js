@@ -1,6 +1,9 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.13)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.14)
  *
+ * 3.14: Treppe nach unten: Stufenhöhen angeglichen – jede Stufe liegt jetzt genau so hoch wie die Stufe der Treppe nach oben
+ *       an derselben Stelle (vorher eine Steigung zu tief). Oberste Stufe bündig mit dem Boden, unterste eine Steigung über
+ *       dem unteren Geschoss. Gilt für „nach unten“ und „nach oben UND nach unten“; die Deckenöffnung (2,00 m Kopfhöhe) rechnet mit.
  * 3.13: Smarthome3D._renderPreview(spec) zeichnet eine kleine 3D-Szene (Raumecke mit Boden, Wänden und einem Element) für die
  *       Vorschau des Designers – mit denselben Modellen wie Editor und Ansicht (inaktiv gedämpft, aktiv mit Auswahl-Markierung).
  * 3.12: Kontextmenü ✎ öffnet ein verschiebbares Formular: Name ändern und Objekt in einen anderen Raum / eine andere Etage
@@ -2037,13 +2040,13 @@
         }
         G.steps.forEach(st => {
             const j = jOf(st);
-            if (j >= G.n) return;                                                                           // unterste Stufe = Boden des unteren Geschosses
+            if (j < 1 || j > G.n) return;                                                                   // 3.14: Stufe j liegt (j−1) Steigungen tief – wie der Lauf nach oben
             const dk = 1.08 - 0.55 * j / G.n;
-            if (st.poly) { P.add(PR(st.poly, -H, -j * G.rise, shade(col, dk), { under: 2 })); return; }
-            P.add(PB(st.x0, st.x1, st.y0, st.y1, -H, -j * G.rise, shade(col, dk * (st.landing ? 1.0 : (j % 2 ? 0.9 : 1.0))), { under: 2, ft: j % 2 ? 0.94 : 1.08 }));
+            if (st.poly) { P.add(PR(st.poly, -H, -(j - 1) * G.rise, shade(col, dk), { under: 2 })); return; }
+            P.add(PB(st.x0, st.x1, st.y0, st.y1, -H, -(j - 1) * G.rise, shade(col, dk * (st.landing ? 1.0 : (j % 2 ? 0.9 : 1.0))), { under: 2, ft: j % 2 ? 0.94 : 1.08 }));
         });
         // 3.10: Länge der Öffnung – offen bis zur Stufe, über der sonst keine 2,00 m frei wären (Tiefe < Deckenstärke + 200 cm)
-        const slab = stairSlab(el), jmax = Math.ceil((slab + STAIR_HEAD) / G.rise);
+        const slab = stairSlab(el), jmax = Math.ceil((slab + STAIR_HEAD) / G.rise) + 1;   // 3.14: Stufe j liegt (j−1)·Steigung tief
         let op = ol, cut = null;
         if (jmax < G.n - 1) {
             const bs = G.steps.find(st => jOf(st) === jmax);
@@ -4725,7 +4728,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.13', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.14', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _renderPreview: renderPreview, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
