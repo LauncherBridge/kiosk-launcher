@@ -1,6 +1,10 @@
 /* ============================================================================
- * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.7)
+ * smarthome.3d.js  –  3D-Sicht für Editor und SmartHome-Ansicht (Zusatzmodul, Version 3.8)
  *
+ * 3.8: Treppen „nach oben und nach unten“ (eine Treppe, darunter der Lauf ins untere Geschoss in derselben Öffnung).
+ *      Eine einzelne Treppe „nach unten“ lässt sich unter/neben eine Treppe nach oben setzen (auch versetzt oder quer):
+ *      die Öffnung im Boden wird immer zuerst gezeichnet, die Treppe nach oben steht sichtbar darüber. Geländer um die
+ *      Öffnung abschaltbar. Treppe nach unten greift man an der Öffnung (Trefferfläche nur bis Geländerhöhe).
  * 3.7: Türklingel nur außen an der Wand; Wallbox innen ODER außen (Knopf ⇄ im Kontextmenü, beim Setzen zählt die geklickte
  *      Wandseite). Shift + Klick wählt bei übereinanderliegenden Objekten das nächste darunter (2D und 3D, Titelzeile folgt).
  *      Kontextmenü, Maße-Fenster und Ausführungs-Fenster bleiben ganz im Bild, lassen sich verschieben (Griff ⋮⋮ bzw.
@@ -723,7 +727,7 @@
 
     // ---- Ein Modell zeichnen ------------------------------------------
     //   g: { cx, cy, cr, sr, k, z0 } (Fußpunkt Mitte in Bildkoordinaten, Drehung, Skalierung cm→Bildpunkt, Unterkante in Bildpunkten)
-    function drawModel(ctx, cam, parts, g, lit, moving) {
+    function drawModel(ctx, cam, parts, g, lit, moving, mode) {           // mode: 'under' = nur Teile unter dem Boden, 'over' = nur darüber
         const P = (x, y, z) => proj(cam, g.cx + (x * g.cr - y * g.sr) * g.k, g.cy + (x * g.sr + y * g.cr) * g.k, g.z0 + z * g.k);
         // Richtung zur Kamera: waagerecht (sp,cp), in lokale Koordinaten zurückgedreht; V = Richtung zur Kamera im Raum (für schräge Flächen)
         const hx = cam.sp, hy = cam.cp, dx = hx * g.cr + hy * g.sr, dy = -hx * g.sr + hy * g.cr;
@@ -816,14 +820,18 @@
         };
         const draw = p => { switch (p.k) { case 'box': return drawBox(p); case 'cyl': return drawCyl(p); case 'prism': return drawPrism(p); case 'poly': return drawPoly(p); case 'line': return drawLine(p); case 'glow': return lit ? drawGlow(p) : null; case 'tex': return drawTex(p); default: return null; } };
         if (parts.clip) {                                                                    // 3.5: Teile unter dem Boden (Treppe nach unten) nur in der Öffnung zeigen
-            const cq = parts.clip.map(q => P(q[0], q[1], 0));
-            ctx.save(); tracePoly(ctx, cq); ctx.clip();
-            parts.forEach((p, i) => { if (p.under === 1) draw(p); });
-            order.forEach(i => { if (parts[i].under === 2) { draw(parts[i]); (kids[i] || []).forEach(j => draw(parts[j])); } });
-            ctx.restore();
+            if (mode !== 'over') {
+                const cq = parts.clip.map(q => P(q[0], q[1], 0));
+                ctx.save(); tracePoly(ctx, cq); ctx.clip();
+                parts.forEach((p, i) => { if (p.under === 1) draw(p); });
+                order.forEach(i => { if (parts[i].under === 2) { draw(parts[i]); (kids[i] || []).forEach(j => draw(parts[j])); } });
+                ctx.restore();
+            }
+            if (mode === 'under') return;
             order.forEach(i => { if (!parts[i].under) { draw(parts[i]); (kids[i] || []).forEach(j => draw(parts[j])); } });
             return;
         }
+        if (mode === 'under') return;
         order.forEach(i => { draw(parts[i]); (kids[i] || []).forEach(j => draw(parts[j])); });
     }
     // Sichtbare Randlinie des Auswahlrahmens (Quader um das Objekt)
@@ -844,7 +852,7 @@
     }
     function modelKey(o, lod) {
         const e = o.el || {};
-        return [o.type, Math.round(o.wCm * 10), Math.round(o.dCm * 10), Math.round(o.hCm * 10), lod, o.color || '', o.lit ? 1 : 0, o.lamp ? 1 : 0, e.corner || '', e.legA || '', e.legB || '', e.stairDir || '', e.unterbau || '', e.stufen || '', e.wende || '', imgKeyOf(e), e.imgFit || '', e.id || o.id || ''].join('|');
+        return [o.type, Math.round(o.wCm * 10), Math.round(o.dCm * 10), Math.round(o.hCm * 10), lod, o.color || '', o.lit ? 1 : 0, o.lamp ? 1 : 0, e.corner || '', e.legA || '', e.legB || '', e.stairDir || '', e.guard || '', e.unterbau || '', e.stufen || '', e.wende || '', imgKeyOf(e), e.imgFit || '', e.id || o.id || ''].join('|');
     }
     function modelParts(o, lod) {
         const key = modelKey(o, lod);
@@ -1877,7 +1885,7 @@
     //   Lauf 2 entlang der Rückseite. corner 'right' = Ecke hinten rechts (Wende nach links), 'left' = Ecke hinten links (Wende nach rechts).
     function stairDims(W, D, el) {
         const b = clamp(pickN(el && el.legA, 95), 60, pmax(61, pmin(W, D) - 30));
-        return { b: b, s: (el && el.corner === 'left') ? -1 : 1, down: !!(el && el.stairDir === 'down') };
+        return { b: b, s: (el && el.corner === 'left') ? -1 : 1, down: !!(el && (el.stairDir === 'down' || el.stairDir === 'both')) };
     }
     function stairGeom(type, W, D, H, el) {
         const n = clamp(Math.round(H / 18), 3, 24), rise = H / n, steps = [], rails = [];
@@ -1917,18 +1925,29 @@
             }
             return { n: n, rise: rise, steps: steps, rails: rails, outline: outline, down: L.down, guard: L.down ? guard : null, b: b, s: L.s, kc: kc };
         }
-        const t = D / n, down = !!(el && el.stairDir === 'down');
+        const t = D / n, down = !!(el && (el.stairDir === 'down' || el.stairDir === 'both'));
         for (let i = 1; i <= n; i++) steps.push({ x0: -W / 2, x1: W / 2, y0: D / 2 - i * t, y1: D / 2 - (i - 1) * t, i: i, run: 1 });
         const rail = []; for (let i = 1; i <= n; i++) rail.push([-W / 2, D / 2 - (i - 0.5) * t, i]); rails.push(rail);
         outline = [[-W / 2, -D / 2], [W / 2, -D / 2], [W / 2, D / 2], [-W / 2, D / 2]];
         return { n: n, rise: rise, steps: steps, rails: rails, outline: outline, down: down, guard: down ? [[[-W / 2, D / 2], [-W / 2, -D / 2], [W / 2, -D / 2], [W / 2, D / 2]]] : null };
     }
+    // 3.8: stairDir 'up' (Standard) | 'down' (nur Öffnung + Lauf nach unten) | 'both' (Lauf nach oben über der Öffnung mit Lauf nach unten)
+    function stairMode(el) { const d = el && el.stairDir; return d === 'down' || d === 'both' ? d : 'up'; }
+    function stairGuard(el) { const g = el && el.guard; return g === 'ja' || g === 'nein' ? g === 'ja' : stairMode(el) === 'down'; }
     function stairModel(c) {
         const W = c.W, D = c.D, H = c.H, P = collector(), col = c.col, G = stairGeom(c.type, W, D, H, c.el || {}), rc = [96, 84, 72], pc = [70, 62, 56], hh = 90;
-        if (!G.down) {
+        const mode = stairMode(c.el || {});
+        if (mode !== 'up') stairDownParts(P, c, G, stairGuard(c.el || {}));
+        if (mode === 'down') return P;
+        {
             // 3.6: Unterbau 'massiv' (bis zum Boden, wie bisher) | 'wangen' (freistehend, darunter offen) | 'stuetzen' (Mittelholm + Stützen)
             //      Stufen 'geschlossen' (mit Setzstufen) | 'offen' (ohne Setzstufen) – gilt bei freistehend und auf Stützen
-            const el = c.el || {}, ub = (el.unterbau === 'wangen' || el.unterbau === 'stuetzen') ? el.unterbau : 'massiv', solid = ub === 'massiv', riser = !solid && el.stufen !== 'offen';
+            // 3.8: Bei „nach oben und unten“ steht der Lauf über der Öffnung: „massiv“ = geschlossene Untersicht (Platte unter dem Lauf)
+            const el = c.el || {}, both = mode === 'both';
+            let ub = (el.unterbau === 'wangen' || el.unterbau === 'stuetzen') ? el.unterbau : 'massiv';
+            const soffit = both && ub === 'massiv';
+            if (soffit) ub = 'wangen';
+            const solid = ub === 'massiv', riser = !solid && (soffit || el.stufen !== 'offen');
             const tt = 5, wc = shade(col, 0.8), sc = [92, 92, 96];
             G.steps.forEach(s => {
                 if (s.i >= G.n && c.type === 'treppe_ecke') return;                                         // letzte Stufe = obere Etage
@@ -1959,6 +1978,10 @@
                 };
                 const off = (p, q, d) => [p[0] + q[0] * d, p[1] + q[1] * d];
                 runs.forEach(r => {
+                    if (soffit) {                                                                             // geschlossene Untersicht
+                        const A0 = mx(off(r.a, r.q, -r.hw)), A1 = mx(off(r.a, r.q, r.hw)), B1 = mx(off(r.b, r.q, r.hw)), B0 = mx(off(r.b, r.q, -r.hw)), za = pmax(0, r.za - 24), zb = r.zb - 24;
+                        P.add(PP([[A0[0], A0[1], za], [A1[0], A1[1], za], [B1[0], B1[1], zb], [B0[0], B0[1], zb]], shade(col, 0.78), { two: true }));
+                    }
                     if (ub === 'wangen') {                                                                    // Wangen links und rechts (mit Stärke)
                         [-1, 1].forEach(sd => [0, 4].forEach(dd => band(off(r.a, r.q, sd * (r.hw - dd)), off(r.b, r.q, sd * (r.hw - dd)), r.za + 3, r.zb + 3, 28, wc)));
                     } else {                                                                                  // Mittelholm + Stützen
@@ -1971,6 +1994,7 @@
                 });
                 if (c.type === 'treppe_ecke') {                                                               // Eckpfosten an der Innenecke
                     const p = mx([W / 2 - G.b, -D / 2 + G.b]), zc = G.kc * G.rise;
+                    if (both) P.add(PB(p[0] - 4, p[0] + 4, p[1] - 4, p[1] + 4, -H, 0, ub === 'wangen' ? wc : sc, { under: 2 }));   // Pfosten läuft in der Öffnung weiter
                     P.add(PB(p[0] - 4, p[0] + 4, p[1] - 4, p[1] + 4, 0, zc + (c.lod >= 2 ? hh : 0), ub === 'wangen' ? wc : sc));
                 }
             }
@@ -1982,7 +2006,10 @@
             });
             return P;
         }
-        // nach unten: Öffnung im Boden; Schacht und Stufen liegen unter dem Boden und werden auf die Öffnung beschnitten
+    }
+    // nach unten: Öffnung im Boden; Schacht und Stufen liegen unter dem Boden und werden auf die Öffnung beschnitten
+    function stairDownParts(P, c, G, guard) {
+        const W = c.W, D = c.D, H = c.H, col = c.col, rc = [96, 84, 72], pc = [70, 62, 56], hh = 90;
         const ol = G.outline, m = ol.length;
         P.add(PU(ol.map(q => [q[0], q[1], -H]), [30, 28, 27], { under: 1 }));
         for (let i = 0; i < m; i++) {                                                                       // Schachtwände (Innenseiten)
@@ -1993,12 +2020,13 @@
         G.steps.forEach(s => { if (s.i >= G.n) return; const dk = 1.08 - 0.55 * s.i / G.n; if (s.poly) { P.add(PR(s.poly, -H, -s.i * G.rise, shade(col, dk), { under: 2 })); return; } P.add(PB(s.x0, s.x1, s.y0, s.y1, -H, -s.i * G.rise, shade(col, dk * (s.landing ? 1.0 : (s.i % 2 ? 0.9 : 1.0))), { under: 2, ft: s.i % 2 ? 0.94 : 1.08 })); });
         P.clip = ol;
         P.add(PL(ol.concat([ol[0]]).map(q => [q[0], q[1], 0.2]), 0.9, [230, 226, 218]));                     // Kante der Öffnung
-        if (c.lod >= 1 && G.guard) G.guard.forEach(g => {                                                    // Geländer um die Öffnung (Antritt bleibt frei)
+        if (c.lod >= 1 && guard && G.guard) G.guard.forEach(g => {                                           // Geländer um die Öffnung (Antritt bleibt frei)
             const pts = []; for (let i = 0; i < g.length - 1; i++) { const a = g[i], b = g[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]), k = pmax(1, Math.round(len / 90)); for (let j = 0; j < k; j++) pts.push([a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k]); }
             pts.push(g[g.length - 1]);
             pts.forEach(p => P.add(PB(p[0] - 1.1, p[0] + 1.1, p[1] - 1.1, p[1] + 1.1, 0, hh, pc)));
             P.add(PL(pts.map(p => [p[0], p[1], hh]), 2.6, rc));
         });
+        P.clip = ol;
         return P;
     }
     M('treppe', stairModel);
@@ -2479,7 +2507,8 @@
             if (o.hang) polyline('cord', [[o.cx, o.cy, z1], [o.cx, o.cy, H]], 'rgba(255,255,255,0.5)', 1);
 
             // Greifpunkt = Unterseite (Mittelpunkt der Grundfläche in Höhe z0)
-            const hp = top.concat(pts.map(p => P(p[0], p[1], z0)));
+            const isDownStair = (o.type === 'treppe' || o.type === 'treppe_ecke') && stairMode(o.el || {}) === 'down';    // 3.8: Treppe nach unten nur bis Geländerhöhe greifbar
+            const hp = (isDownStair ? pts.map(p => P(p[0], p[1], z0 + pmin(o.h, 95 / CM * u))) : top).concat(pts.map(p => P(p[0], p[1], z0)));
             const aw = o.awn;
             let fab = null;
             if (aw) {                                                                   // Markise: Stoff von der Wand nach vorn, leicht abfallend
@@ -2502,7 +2531,9 @@
             if (mparts && CFG.clipAtWalls !== false) { try { const pl = wallPlanes(o, R, u / CM); if (pl) mparts = clipParts(mparts, pl); } catch (e) { console.warn('[3D] Wand-Beschnitt', e); } }
             if (mparts) {                                                                // 3.4: zusammengesetztes Modell statt eines Quaders
                 const gk = { cx: o.cx, cy: o.cy, cr: Math.cos(o.rr || 0), sr: Math.sin(o.rr || 0), k: u / CM, z0: z0 };
-                push('box', mid[2], ctx => { drawModel(ctx, cam, mparts, gk, o.lit, CUR.moving); if (o.selected) drawSelBox(ctx, cam, gk, o.wCm, o.dCm, o.hCm); }, z0, z1);
+                const mp = mparts, sh = stairMode(o.el || {}) === 'down' ? pmin(o.hCm, 95) : o.hCm;
+                if (mp.clip) push('box', 1e9 + mid[2], ctx => drawModel(ctx, cam, mp, gk, o.lit, CUR.moving, 'under'), z0, z0);   // 3.8: Öffnung im Boden immer zuerst (unter allem, was darauf/darüber steht)
+                push('box', mid[2], ctx => { drawModel(ctx, cam, mp, gk, o.lit, CUR.moving, mp.clip ? 'over' : undefined); if (o.selected) drawSelBox(ctx, cam, gk, o.wCm, o.dCm, sh); }, z0, z1);
             } else
             push('box', mid[2], ctx => {
                 faces.forEach(f => {
@@ -3264,7 +3295,10 @@
             fields.push({ type: 'select', id: 'unterbau', label: 'Bauweise (nach oben)', get: e => (e.unterbau === 'wangen' || e.unterbau === 'stuetzen') ? e.unterbau : 'massiv', set: (e, v) => { if (v === 'wangen' || v === 'stuetzen') e.unterbau = v; else delete e.unterbau; }, reset: e => { delete e.unterbau; }, options: [['massiv', 'nach unten geschlossen (massiv)'], ['wangen', 'freistehend mit Wangen (darunter offen)'], ['stuetzen', 'auf Stützen (Mittelholm)']] });
             fields.push({ type: 'select', id: 'stufen', label: 'Stufen (bei freistehend / Stützen)', get: e => e.stufen === 'offen' ? 'offen' : 'geschlossen', set: (e, v) => { if (v === 'offen') e.stufen = 'offen'; else delete e.stufen; }, reset: e => { delete e.stufen; }, options: [['geschlossen', 'geschlossen (mit Setzstufen)'], ['offen', 'offen (ohne Setzstufen)']] });
         }
-        if (t === 'treppe' || t === 'treppe_ecke') fields.push({ type: 'select', id: 'stairDir', label: 'Treppe führt …', get: e => e.stairDir === 'down' ? 'down' : 'up', set: (e, v) => { if (v === 'down') e.stairDir = 'down'; else delete e.stairDir; }, reset: e => { delete e.stairDir; }, options: [['up', 'nach oben (ins nächste Geschoss)'], ['down', 'nach unten (Öffnung im Boden)']] });
+        if (t === 'treppe' || t === 'treppe_ecke') {
+            fields.push({ type: 'select', id: 'stairDir', label: 'Treppe führt …', get: e => stairMode(e), set: (e, v) => { if (v === 'down' || v === 'both') e.stairDir = v; else delete e.stairDir; }, reset: e => { delete e.stairDir; }, options: [['up', 'nach oben (ins nächste Geschoss)'], ['down', 'nach unten (Öffnung im Boden)'], ['both', 'nach oben UND nach unten (übereinander)']] });
+            fields.push({ type: 'select', id: 'guard', label: 'Geländer um die Öffnung (nach unten)', get: e => stairGuard(e) ? 'ja' : 'nein', set: (e, v) => { e.guard = v === 'ja' ? 'ja' : 'nein'; }, reset: e => { delete e.guard; }, options: [['ja', 'ja'], ['nein', 'nein (z. B. wenn darüber eine Treppe nach oben steht)']] });
+        }
         if (t === 'bilderrahmen') fields.push({ type: 'image', id: 'img' });
         return { title: 'Maße – ' + (el.customName || (od && od.label) || String(t || 'Objekt').replace(/_/g, ' ')), fields: fields, top: true, glyph: '📐', object: true, el: el };
     }
@@ -4159,13 +4193,21 @@
     function drawStair2D(ctx, el, Wu, Du, k, alpha) {
         const g = stairGeom('treppe_ecke', Wu * CM, Du * CM, pickN(el && el.hCm, 240), el || {}), f = 1 / CM * k;
         ctx.save(); ctx.globalAlpha = alpha === undefined ? 1 : alpha; ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-        if (g.down) ctx.setLineDash([4, 3]);
+        if (g.down && stairMode(el || {}) !== 'both') ctx.setLineDash([4, 3]);
         g.steps.forEach(s => { if (s.poly) { ctx.beginPath(); s.poly.forEach((p, i) => { if (i) ctx.lineTo(p[0] * f, p[1] * f); else ctx.moveTo(p[0] * f, p[1] * f); }); ctx.closePath(); ctx.stroke(); } else ctx.strokeRect(s.x0 * f, s.y0 * f, (s.x1 - s.x0) * f, (s.y1 - s.y0) * f); });
         ctx.setLineDash([]);
         const r = g.rails[0], L = stairDims(Wu * CM, Du * CM, el || {}), off = L.b / 2;
         const line = r.map(p => { let x = p[0], y = p[1]; if (Math.abs(x - L.s * (Wu * CM / 2 - L.b)) < 0.01) x += L.s * off; if (Math.abs(y - (-Du * CM / 2 + L.b)) < 0.01) y -= off; return [x * f, y * f]; });
         line.unshift([line[0][0], Du * CM / 2 * f]);
-        const pts = g.down ? line.slice().reverse() : line;
+        const both = stairMode(el || {}) === 'both';
+        const pts = (g.down && !both) ? line.slice().reverse() : line;
+        if (both) {                                                                                     // 3.8: zusätzlich Lauf nach unten (gestrichelt, Pfeil zurück zum Antritt)
+            const dn = line.slice().reverse(), sh = 5 * k;
+            const q = dn.map(p => [p[0] - L.s * sh, p[1] + sh]);
+            ctx.save(); ctx.strokeStyle = 'rgba(255,210,122,0.75)'; ctx.lineWidth = 1.3; ctx.setLineDash([4, 3]); ctx.beginPath(); q.forEach((p, i) => { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }); ctx.stroke(); ctx.setLineDash([]);
+            const a2 = q[q.length - 2], b2 = q[q.length - 1], an2 = Math.atan2(b2[1] - a2[1], b2[0] - a2[0]); ctx.fillStyle = 'rgba(255,210,122,0.85)';
+            ctx.beginPath(); ctx.moveTo(b2[0], b2[1]); ctx.lineTo(b2[0] - Math.cos(an2 - 0.45) * 6, b2[1] - Math.sin(an2 - 0.45) * 6); ctx.lineTo(b2[0] - Math.cos(an2 + 0.45) * 6, b2[1] - Math.sin(an2 + 0.45) * 6); ctx.closePath(); ctx.fill(); ctx.restore();
+        }
         ctx.strokeStyle = '#ffd27a'; ctx.lineWidth = 1.6; ctx.beginPath(); pts.forEach((p, i) => { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }); ctx.stroke();
         ctx.fillStyle = '#ffd27a'; ctx.beginPath(); ctx.arc(pts[0][0], pts[0][1], 2.6, 0, Math.PI * 2); ctx.fill();
         const a = pts[pts.length - 2], b = pts[pts.length - 1], ang = Math.atan2(b[1] - a[1], b[0] - a[0]), hl = 7;
@@ -4231,7 +4273,7 @@
     }
 
     global.Smarthome3D = {
-        version: '3.7', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
+        version: '3.8', config: CFG, editor: api(HOST.editor), view: api(HOST.view), _boot: boot, _debug: DEBUG,
         _proj: proj, _unproj: unproj, _unprojAt: unprojAt, _cam: (host, cv) => camFor(host, cv), _picks: host => PICKS[host], _defaults: { OBJ3D: OBJ3D, winDefaults: winDefaults },
         _openHeightPanel: openHeightPanel, _heightSpec: heightSpec, _models: MODELS, _modelParts: modelParts, _md: MD, _lOutline: lOutline, _lDims: lDims, _registerCatalog: registerCatalog, _installSidebar: installSidebar, _shrinkImage: shrinkImage, _awning: AWN, _mountKind: mountKind, _nearestWall: nearestWallWorld
     };
