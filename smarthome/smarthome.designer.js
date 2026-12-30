@@ -1,5 +1,5 @@
 /* ============================================================================
- * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.4)
+ * smarthome.designer.js  –  Designer (Zusatzmodul, Version 1.5)
  *
  * Einbindung: genau EINE Zeile in index.html, NACH smarthome.3d.js und smarthome.help.js:
  *     <script src="smarthome.designer.js"></script>
@@ -38,15 +38,19 @@
  * 1.4: Änderungen wirken sofort im Plan (und in Ansicht/3D), werden aber erst mit „Übernehmen“ gespeichert. „Verwerfen“
  *      stellt den letzten Stand wieder her. Speichert der Editor zwischendurch (z. B. Raumwechsel), landen nicht übernommene
  *      Designer-Änderungen nicht im Speicher. Auswahl im Plan bei geöffnetem Designer: Elemente, Wand (auch die Wandfläche in 3D)
- *      und Boden; die Auswahl erscheint als „Tür › Zimmertür › dieses Element“, Unterkategorie und Element lassen sich per ✕
- *      abwählen. Vorschau zeigt „inaktiv“ (andere Räume der Etagenansicht) und „aktiv“ (gewählt) nebeneinander.
+ *      und Boden.
+ * 1.5: „Auswahl“ (Schritt 1) ist nur noch Information: Was durch „Gilt für“ (Schritt 2) übersteuert wird, erscheint durchgestrichen
+ *      (z. B. „Nur Couchtisch“ → „dieses Element“ durchgestrichen; „Alle Möbel“ → auch „Couchtisch“ durchgestrichen).
+ *      Vorschau: 2D und 3D, jeweils inaktiv und aktiv (3D mit den Modellen aus smarthome.3d.js ab 3.13, sonst nur 2D).
+ *      Rückfrage bei nicht übernommenen Änderungen auf allen Wegen, die den Designer verlassen (Fertig, Designer beenden,
+ *      Editor schließen, Wechsel in die Ansicht, Seite verlassen).
  * API: SmartHomeDesigner.open()/close()/toggle()/isOpen()/version · SmartHomeStyle.resolve(…) · SmartHomeDesigner.export()/import()
  * ========================================================================== */
 (function (global) {
     'use strict';
     if (global.SmartHomeDesigner) return;
 
-    const VERSION = '1.4';
+    const VERSION = '1.5';
     const doc = global.document;
     const $ = id => doc.getElementById(id);
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -896,7 +900,6 @@
     // 1.4: Änderungen werden NICHT sofort gespeichert. Sie wirken live (Plan, Ansicht, 3D) und werden erst mit „Übernehmen“ festgeschrieben.
     function queueSave() { clearTimeout(SAVE_T); SAVE_T = setTimeout(changed, 120); }
     function flushSave() { clearTimeout(SAVE_T); SAVE_T = 0; changed(); }
-    // ---- Entwurf: Stand aller Stile beim Öffnen (bzw. nach dem letzten Übernehmen) ----
     const DRAFT = { snap: null, ser: '', dirty: false };
     const stable = o => JSON.stringify(o, (k, v) => (isObj(v) ? Object.keys(v).sort().reduce((a, x) => { a[x] = v[x]; return a; }, {}) : v));
     function projEls(proj) {
@@ -908,7 +911,7 @@
     }
     function liveEls() { const RD = getRD(); return RD ? [].concat(RD.doors || [], RD.windows || [], RD.furniture || [], RD.devices || [], RD.smartContainers || [], RD.garden || []).filter(isObj) : []; }
     const elKey = e => (e && e.id !== undefined && e.id !== null && e.id !== '') ? String(e.id) : null;
-    function takeSnap(proj) {                                            // Werte (Kopien); der Editor (aktiver Raum) hat Vorrang vor den Projektdaten
+    function takeSnap(proj) {
         const S = { proj: clone(proj.style), floors: {}, rooms: {}, els: {} };
         keysOf(proj.floors).forEach(id => { if (proj.floors[id]) S.floors[id] = clone(proj.floors[id].style); });
         keysOf(proj.rooms).forEach(id => { if (proj.rooms[id]) S.rooms[id] = clone(proj.rooms[id].style); });
@@ -916,14 +919,13 @@
         return S;
     }
     const setSt = (holder, v) => { if (!holder) return; if (v === undefined || v === null) delete holder.style; else holder.style = v; };
-    // Stand S auf die Daten legen (Kopien). live: auch die Elemente im Editor. Elemente, die S nicht kennt, verlieren ihren Stil.
     function putSnap(proj, S, live) {
         setSt(proj, clone(S.proj));
         keysOf(proj.floors).forEach(id => { if (proj.floors[id]) setSt(proj.floors[id], clone(S.floors[id])); });
         keysOf(proj.rooms).forEach(id => { if (proj.rooms[id]) setSt(proj.rooms[id], clone(S.rooms[id])); });
         (live ? liveEls().concat(projEls(proj)) : projEls(proj)).forEach(e => { const k = elKey(e); if (k === null) return; setSt(e, clone(S.els[k])); });
     }
-    function refsOf(proj) {                                              // Verweise (keine Kopien) – zum unveränderten Zurücklegen
+    function refsOf(proj) {
         const R = { proj: proj.style, floors: {}, rooms: {}, els: [] };
         keysOf(proj.floors).forEach(id => { if (proj.floors[id]) R.floors[id] = proj.floors[id].style; });
         keysOf(proj.rooms).forEach(id => { if (proj.rooms[id]) R.rooms[id] = proj.rooms[id].style; });
@@ -944,11 +946,10 @@
         DRAFT.dirty = stable(takeSnap(proj)) !== DRAFT.ser;
         renderCommit();
     }
-    // Übernehmen: jetzt wirklich speichern (ein Schritt für „Rückgängig“)
     function commitDraft() {
         changed();
         if (!DRAFT.dirty) return;
-        DRAFT.snap = null;                                                // Speichern ohne Umlegen
+        DRAFT.snap = null;
         const RD = getRD();
         try {
             if (RD && typeof RD.saveRoom === 'function' && safe(() => activeRoomId, null)) RD.saveRoom(activeRoomId);
@@ -956,7 +957,6 @@
         } catch (e) { note('Speichern', e.message); }
         beginDraft(); toast('Änderungen übernommen und gespeichert.'); renderAll();
     }
-    // Verwerfen: letzten übernommenen Stand wiederherstellen
     function discardDraft(quiet) {
         if (!DRAFT.snap) return;
         const proj = getProject(); if (!proj) return;
@@ -967,7 +967,6 @@
         if (!quiet) toast('Änderungen verworfen.');
         renderAll();
     }
-    // Speichert der Editor zwischendurch (z. B. Raumwechsel, Verschieben), wird der übernommene Stand gespeichert – nicht der Entwurf
     function hookSaving() {
         const o = global.saveProject;
         if (typeof o === 'function' && !o.__ds) {
@@ -979,7 +978,7 @@
             };
             w.__ds = true; global.saveProject = w;
         }
-        const EH = global.EditorHistory;                                  // Rückgängig/Wiederholen bei offenen Änderungen: erst die Änderungen verwerfen
+        const EH = global.EditorHistory;
         if (EH && !EH.__ds) {
             EH.__ds = true;
             ['undo', 'redo'].forEach(n => { const f = EH[n]; if (typeof f !== 'function') return; EH[n] = function () { if (UI.open && DRAFT.snap) { changed(); if (DRAFT.dirty) { discardDraft(true); toast('Nicht übernommene Designer-Änderungen verworfen.'); return; } } return f.apply(this, arguments); }; });
@@ -995,19 +994,17 @@
             h('button', { type: 'button', class: 'ds-btn', id: 'ds-discard', disabled: d ? null : true, onclick: () => discardDraft() }, 'Verwerfen'),
             h('button', { type: 'button', class: 'ds-btn primary', id: 'ds-apply', disabled: d ? null : true, onclick: commitDraft }, '✓ Übernehmen')));
     }
-    // Rückfrage bei offenen Änderungen (Fertig, Editor schließen)
-    function askPending(onDone) {
-        const root = UI.root; if (!root) { onDone(); return; }
+    function askPending(onDone, noBack) {
         const old = $('ds-ask'); if (old) old.remove();
         const done = fn => () => { box.remove(); fn(); };
         const box = h('div', { id: 'ds-ask', class: 'ds-ask', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Nicht übernommene Änderungen' },
             h('div', { class: 'ds-ask-c' }, h('h3', { class: 'ds-h3' }, 'Änderungen übernehmen?'),
-                h('p', { class: 'ds-p' }, 'Es gibt Designer-Änderungen, die noch nicht übernommen sind.'),
+                h('p', { class: 'ds-p' }, noBack ? 'Der Editor wurde verlassen. Es gibt Designer-Änderungen, die noch nicht übernommen sind.' : 'Es gibt Designer-Änderungen, die noch nicht übernommen sind.'),
                 h('div', { class: 'ds-btnrow' },
                     h('button', { type: 'button', class: 'ds-btn primary', id: 'ds-ask-apply', onclick: done(() => { commitDraft(); onDone(); }) }, '✓ Übernehmen'),
                     h('button', { type: 'button', class: 'ds-btn', id: 'ds-ask-discard', onclick: done(() => { discardDraft(true); onDone(); }) }, 'Verwerfen'),
-                    h('button', { type: 'button', class: 'ds-btn', id: 'ds-ask-back', onclick: done(() => {}) }, 'Zurück'))));
-        root.appendChild(box);
+                    noBack ? null : h('button', { type: 'button', class: 'ds-btn', id: 'ds-ask-back', onclick: done(() => {}) }, 'Zurück'))));
+        doc.body.appendChild(box);
         const f = box.querySelector('#ds-ask-apply'); if (f) f.focus();
     }
     const redraw = () => { const RD = getRD(); try { if (RD && RD.render) RD.render(); } catch (e) { /* ignore */ } const V = global.SmartHomeView; try { if (V && V.canvas && V.root && V.model) V.draw(); } catch (e) { /* ignore */ } };
@@ -1169,29 +1166,72 @@
         const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
         return { c: c, W: W, H: Hh };
     }
-    // 1.4: zwei Zustände nebeneinander – „inaktiv“ (wie andere Räume der Etagenansicht, gedämpft) und „aktiv“ (gewählt, mit Markierung)
-    function drawPreview(cv, kind, type, p, bg) {
-        const o = sizeCanvas(cv), c = o.c, W = o.W, H = o.H, half = Math.floor(W / 2), dpr = Math.min(2, global.devicePixelRatio || 1);
-        const off = doc.createElement('canvas'); off.width = Math.max(1, Math.round(half * dpr)); off.height = Math.max(1, Math.round(H * dpr));
-        const oc = off.getContext('2d'); oc.setTransform(dpr, 0, 0, dpr, 0, 0);
-        drawPreviewBody(oc, half, H, kind, type, p, null);
-        const grid = (x0, w) => { c.fillStyle = bg || '#0b0b0b'; c.fillRect(x0, 0, w, H); c.strokeStyle = 'rgba(255,255,255,.06)'; c.lineWidth = 1; c.beginPath(); for (let x = x0 + 10; x < x0 + w; x += 20) { c.moveTo(x, 0); c.lineTo(x, H); } for (let y = 10; y < H; y += 20) { c.moveTo(x0, y); c.lineTo(x0 + w, y); } c.stroke(); };
-        grid(0, W);
-        [[0, false], [W - half, true]].forEach(it => {
-            const x0 = it[0], act = it[1];
-            c.save(); c.beginPath(); c.rect(x0, 0, half, H); c.clip();
-            c.globalAlpha = act ? 1 : 0.55; c.drawImage(off, x0, 0, half, H); c.globalAlpha = 1;
-            if (act && kind !== 'floor' && kind !== 'wall') {                              // Auswahl-Markierung wie im Plan
-                const bw = kind === 'door' ? 104 : kind === 'window' ? half - 28 : 124, bh = kind === 'door' ? 96 : kind === 'window' ? 62 : 84, bx = x0 + (half - bw) / 2, by = kind === 'door' ? H - 118 : kind === 'window' ? H - 76 : (H - bh) / 2;
-                c.strokeStyle = '#66aaff'; c.lineWidth = 2; c.setLineDash([]); c.beginPath(); (c.roundRect ? c.roundRect(bx, by, bw, bh, 10) : c.rect(bx, by, bw, bh)); c.stroke();
+    // 1.5: Raster 2D/3D × inaktiv/aktiv. „inaktiv“ = wie andere Räume der Etagenansicht (gedämpft), „aktiv“ = gewählt (Markierung).
+    const has3D = () => !!(global.Smarthome3D && typeof global.Smarthome3D._renderPreview === 'function');
+    function sample3D(s, p) {                                             // Beispiel-Element für die 3D-Vorschau (mit den aufgelösten Farben)
+        const el = s.el ? clone(s.el) : {};
+        delete el.style;
+        if (s.kind === 'door') { el.type = el.type || s.type || 'zimmertuer'; el.width = el.width || 90; el.design = Object.assign({}, el.design || {}, { blatt: Object.assign({}, (el.design && el.design.blatt) || {}, { color: p['blatt.color'] }) }); return { kind: 'door', el: el }; }
+        if (s.kind === 'window') { el.type = el.type || s.type || 'fenster'; el.width = el.width || 100; return { kind: 'window', el: el }; }
+        if (isObjKind(s.kind)) {
+            if (!s.el) {
+                let def = s.type ? safe(() => roomObjectDef(s.type), null) : null, type = s.type;
+                if (!def) { const cat = safe(() => ROOM_OBJECT_CATALOG, null); const k = cat ? Object.keys(cat).find(x => cat[x].cat === s.kind) : null; if (k) { def = cat[k]; type = def.type; } }
+                el.type = type || 'sofa'; el.width = (def && def.w) || 40; el.height = (def && def.h) || 40; el.color = def && def.color;
             }
-            if (act && kind === 'wall') { c.strokeStyle = 'rgba(102,170,255,.55)'; c.lineWidth = 1; c.setLineDash([4, 3]); c.strokeRect(x0 + 18, 18, half - 36, H - 36); c.setLineDash([]); }
-            const lab = act ? 'aktiv' : 'inaktiv';
-            c.font = '600 10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'top';
-            const tw = c.measureText(lab).width + 10;
-            c.fillStyle = act ? 'rgba(102,170,255,.9)' : 'rgba(0,0,0,.6)'; c.beginPath(); (c.roundRect ? c.roundRect(x0 + 5, 5, tw, 15, 7) : c.rect(x0 + 5, 5, tw, 15)); c.fill();
-            c.fillStyle = act ? '#08121f' : '#ddd'; c.fillText(lab, x0 + 10, 7.5);
-            c.restore();
+            el.rotation = 0;
+            if (p.color) el.color = p.color;
+            return { kind: 'object', objKind: s.kind, el: el };
+        }
+        return { kind: s.kind, el: {} };
+    }
+    function paintFloor3D(p) {
+        return (oc, toF, pts, zoom) => {
+            const o0 = toF(0, 0);
+            oc.save(); oc.setTransform(zoom, 0, 0, zoom, o0[0], o0[1]);
+            oc.beginPath(); pts.forEach((q, i) => { if (i) oc.lineTo(q.x, q.y); else oc.moveTo(q.x, q.y); }); oc.closePath();
+            oc.fillStyle = rgbaOf(p.color, Math.max(0.12, clamp(p.alpha, 0, 100) / 100)); oc.fill();
+            oc.clip(); if (p.pattern && p.pattern !== 'none') paintPattern(oc, bboxOf(pts), p);
+            oc.restore();
+        };
+    }
+    function drawPreview(cv, kind, type, p, bg) {
+        const o = sizeCanvas(cv), c = o.c, W = o.W, H = o.H, half = Math.floor(W / 2), dpr = Math.min(2, global.devicePixelRatio || 1), s = UI.subject;
+        const rows = has3D() ? [['2D', 0, Math.round(H * 0.42)], ['3D', Math.round(H * 0.42), H - Math.round(H * 0.42)]] : [['2D', 0, H]];
+        c.fillStyle = bg || '#0b0b0b'; c.fillRect(0, 0, W, H);
+        const grid = (x0, y0, w, hh) => { c.strokeStyle = 'rgba(255,255,255,.06)'; c.lineWidth = 1; c.beginPath(); for (let x = x0 + 10; x < x0 + w; x += 20) { c.moveTo(x, y0); c.lineTo(x, y0 + hh); } for (let y = y0 + 10; y < y0 + hh; y += 20) { c.moveTo(x0, y); c.lineTo(x0 + w, y); } c.stroke(); };
+        const pill = (txt, x, y, act) => { c.font = '600 10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'top'; const tw = c.measureText(txt).width + 10; c.fillStyle = act ? 'rgba(102,170,255,.9)' : 'rgba(0,0,0,.65)'; c.beginPath(); (c.roundRect ? c.roundRect(x, y, tw, 15, 7) : c.rect(x, y, tw, 15)); c.fill(); c.fillStyle = act ? '#08121f' : '#ddd'; c.fillText(txt, x + 5, y + 2.5); };
+        rows.forEach(R => {
+            const lab = R[0], y0 = R[1], rh = R[2];
+            let img2d = null;
+            if (lab === '2D') { img2d = doc.createElement('canvas'); img2d.width = Math.max(1, Math.round(half * dpr)); img2d.height = Math.max(1, Math.round(rh * dpr)); const oc = img2d.getContext('2d'); oc.setTransform(dpr, 0, 0, dpr, 0, 0); drawPreviewBody(oc, half, rh, kind, type, p, null); }
+            [[0, false], [W - half, true]].forEach(it => {
+                const x0 = it[0], act = it[1];
+                c.save(); c.beginPath(); c.rect(x0, y0, half, rh); c.clip();
+                grid(x0, y0, half, rh);
+                if (lab === '2D') {
+                    c.globalAlpha = act ? 1 : 0.55; c.drawImage(img2d, x0, y0, half, rh); c.globalAlpha = 1;
+                    if (act && kind !== 'floor' && kind !== 'wall') {
+                        const bw = kind === 'door' ? Math.min(half - 20, 104) : kind === 'window' ? half - 28 : 124, bh = kind === 'door' ? Math.min(rh - 14, 96) : kind === 'window' ? 62 : Math.min(rh - 16, 84);
+                        const bx = x0 + (half - bw) / 2, by = kind === 'door' ? y0 + rh - bh - 22 : kind === 'window' ? y0 + rh - 76 : y0 + (rh - bh) / 2;
+                        c.strokeStyle = '#66aaff'; c.lineWidth = 2; c.beginPath(); (c.roundRect ? c.roundRect(bx, by, bw, bh, 10) : c.rect(bx, by, bw, bh)); c.stroke();
+                    }
+                    if (act && kind === 'wall') { c.strokeStyle = 'rgba(102,170,255,.55)'; c.lineWidth = 1; c.setLineDash([4, 3]); c.strokeRect(x0 + 18, y0 + 18, half - 36, rh - 36); c.setLineDash([]); }
+                } else {
+                    try {
+                        const smp = sample3D(s || { kind: kind, type: type }, p);
+                        const spec = { w: half * dpr, h: rh * dpr, kind: smp.kind, objKind: smp.objKind, el: smp.el, active: act };
+                        spec.paintFloor = paintFloor3D(kind === 'floor' ? p : (UI.res && UI.res.proj ? resolve(UI.res.proj, UI.res.loc, 'floor', null, null).props : defaultsFor('floor')));
+                        setWall3D(kind === 'wall' ? p : (UI.res && UI.res.proj ? resolve(UI.res.proj, UI.res.loc, 'wall', null, null).props : null));
+                        let img; try { img = global.Smarthome3D._renderPreview(spec); } finally { setWall3D(null); }
+                        if (img) c.drawImage(img, x0, y0, half, rh);
+                    } catch (e) { note('Vorschau 3D', e.message); }
+                }
+                if (y0 === 0) pill(act ? 'aktiv' : 'inaktiv', x0 + 5, y0 + 5, act);
+                if (x0 === 0) pill(lab, x0 + 5, y0 + rh - 20, false);
+                c.restore();
+            });
+            if (y0 > 0) { c.strokeStyle = 'rgba(255,255,255,.18)'; c.lineWidth = 1; c.beginPath(); c.moveTo(0, y0 + 0.5); c.lineTo(W, y0 + 0.5); c.stroke(); }
         });
         c.strokeStyle = 'rgba(255,255,255,.18)'; c.lineWidth = 1; c.beginPath(); c.moveTo(W - half - 0.5, 0); c.lineTo(W - half - 0.5, H); c.stroke();
     }
@@ -1230,7 +1270,7 @@
             c.save(); c.lineWidth = lw; c.lineCap = 'butt';
             c.strokeStyle = p.closedColor; c.beginPath(); c.moveTo(W * 0.2, y); c.lineTo(W * 0.4, y); c.stroke();
             c.strokeStyle = p.openColor; c.beginPath(); c.moveTo(W * 0.6, y); c.lineTo(W * 0.8, y); c.stroke(); c.beginPath(); c.moveTo(W * 0.6, y); c.lineTo(W * 0.6, y - 34); c.stroke();
-            c.restore(); c.fillStyle = 'rgba(255,255,255,.55)'; c.font = '10px sans-serif'; c.textAlign = 'center'; c.fillText('geschlossen', W * 0.3, y - 10); c.fillText('offen', W * 0.7, y + 18);
+            c.restore(); c.fillStyle = 'rgba(255,255,255,.55)'; c.font = '10px sans-serif'; c.textAlign = 'center'; c.fillText('geschlossen', W * 0.3, y - 10); c.fillText('offen', W * 0.7, y + 14);
         } else {
             const w = 96, hh = 58, x = (W - w) / 2, y = (H - hh) / 2, native = nativeColor(UI.subject) || '#8aafc0';
             c.save(); c.globalAlpha = clamp(p.alpha, 0, 100) / 100;
@@ -1333,20 +1373,22 @@
         body.appendChild(chips);
         const s = UI.subject;
         if (!s) { body.appendChild(h('div', { class: 'ds-empty' }, 'Wähle oben, was du gestalten möchtest – oder klicke ein Element im Plan an.')); return body; }
-        const unpick = (keepType) => { UI.sel = null; const RD = getRD(); if (RD) RD.designerSelection = null; global.hit = null; UI.subject = { kind: s.kind, type: keepType ? s.type : null, el: null }; UI.what = keepType && s.type ? 'type' : 'kind'; fixScope(); renderAll(); redraw(); };
-        const chip = (txt, onX, tip) => h('span', { class: 'ds-chipsel' }, txt, onX ? h('button', { type: 'button', class: 'ds-chx', title: tip, 'aria-label': tip, onclick: onX }, '✕') : null);
-        const crumbs = [chip(kindInfo(s.kind).label)];
-        if (s.kind === 'wall' && s.wallIdx != null) crumbs.push(chip('Wand ' + (s.wallIdx + 1) + ' · ' + roomName(), () => unpick(false), 'Einzelne Wand abwählen – dann gilt es für alle Wände'));
-        if (s.kind !== 'wall' && s.kind !== 'floor' && s.type) crumbs.push(chip(typeLabel(s.kind, s.type), () => unpick(false), 'Unterkategorie abwählen – dann gilt es für alle ' + kindInfo(s.kind).plural));
-        if (s.el && s.kind !== 'wall') crumbs.push(chip('dieses Element · ' + roomName(), () => unpick(true), 'Element abwählen – dann gilt es für ' + (s.type ? 'alle ' + typeLabel(s.kind, s.type) : 'alle ' + kindInfo(s.kind).plural)));
-        const sep = () => h('span', { class: 'ds-sep', 'aria-hidden': 'true' }, '›');
-        const line = h('div', { class: 'ds-crumbs' }); crumbs.forEach((c, i) => { if (i) line.appendChild(sep()); line.appendChild(c); });
-        body.appendChild(h('div', { class: 'ds-selinfo' + (crumbs.length > 1 ? ' has' : '') }, h('div', null, h('div', { class: 'ds-sellab' }, 'Auswahl'), line),
-            h('span', { class: 'ds-hint' }, s.kind === 'floor' ? 'Klick im Plan: Element, Wand oder Boden wählen.' : (crumbs.length > 1 ? 'Mit ✕ abwählen.' : 'Klick im Plan wählt ein einzelnes Element.'))));
+        // Auswahl = nur Information. Durchgestrichen ist, was „Gilt für“ (Schritt 2) übersteuert.
+        fixScope();
+        const struckType = UI.what === 'kind', struckEl = UI.what !== 'this';
+        const chip = (txt, struck) => h(struck ? 's' : 'span', { class: 'ds-chipsel' + (struck ? ' off' : ''), title: struck ? 'Gilt hier nicht – übersteuert durch „Gilt für“ (Schritt 2)' : null }, txt);
+        const crumbs = [chip(kindInfo(s.kind).label, false)];
+        if (s.kind === 'wall' && s.wallIdx != null) crumbs.push(chip('Wand ' + (s.wallIdx + 1) + ' · ' + roomName(), struckEl));
+        if (s.kind !== 'wall' && s.kind !== 'floor' && s.type) crumbs.push(chip(typeLabel(s.kind, s.type), struckType));
+        if (s.el && s.kind !== 'wall') crumbs.push(chip('dieses Element · ' + roomName(), struckEl));
+        const line = h('div', { class: 'ds-crumbs' }); crumbs.forEach((c, i) => { if (i) line.appendChild(h('span', { class: 'ds-sep', 'aria-hidden': 'true' }, '›')); line.appendChild(c); });
+        const anyStruck = crumbs.length > 1 && (struckEl || (struckType && s.type));
+        body.appendChild(h('div', { class: 'ds-selinfo ds-selcol' + (crumbs.length > 1 ? ' has' : '') }, h('div', { class: 'ds-sellab' }, 'Ausgewählt (nur Info)'), line,
+            h('div', { class: 'ds-selnote' }, crumbs.length > 1 ? (anyStruck ? 'Durchgestrichen = wird durch „Gilt für“ in Schritt 2 übersteuert.' : 'Die Änderung gilt genau für diese Auswahl.') : 'Klick im Plan: Element, Wand oder Boden wählen.')));
         body.appendChild(h('div', { class: 'ds-step' }, h('b', null, '2'), ' Für was und wo soll es gelten?'));
         body.appendChild(h('section', { id: 'ds-scope', class: 'ds-card ds-scope' }));
         body.appendChild(h('div', { class: 'ds-step' }, h('b', null, '3'), ' Aussehen einstellen', h('span', { id: 'ds-applyto', class: 'ds-applyto' })));
-        body.appendChild(h('div', { class: 'ds-card prev' }, h('div', { class: 'ds-prevt' }, h('b', null, subjectTitle()), h('span', { class: 'ds-dim' }, 'Vorschau: inaktiv · aktiv')), h('canvas', { id: 'ds-prev', class: 'ds-prev', 'aria-label': 'Vorschau' })));
+        body.appendChild(h('div', { class: 'ds-card prev' }, h('div', { class: 'ds-prevt' }, h('b', null, subjectTitle()), h('span', { class: 'ds-dim' }, has3D() ? 'Vorschau 2D · 3D' : 'Vorschau')), h('canvas', { id: 'ds-prev', class: 'ds-prev', 'aria-label': 'Vorschau' })));
         UI.rows = [];
         infoNow();
         const getInfo = () => UI.res;
@@ -1378,7 +1420,6 @@
         return 'das ganze Projekt';
     };
     const whatText = t => t.level === 'element' ? '' : (t.kind === 'floor' ? 'Böden' : t.kind === 'wall' ? 'Wände' : (t.type ? typeLabel(t.kind, t.type) : kindInfo(t.kind).plural));
-    // Nach einem Wechsel von „Gilt für“/„Wo?“: eben gesetzte Werte des vorigen Ziels zum Mitnehmen anbieten
     function checkOffer() {
         UI.offer = null;
         const L = UI.last, t = targetNow(), proj = getProject();
@@ -1412,7 +1453,6 @@
         const s = UI.subject; if (!s) return;
         const t = targetNow(), el = hasEl(s), proj = getProject(), loc = locOf(proj), kindOnly = s.kind === 'floor' || s.kind === 'wall';
         const plural = s.kind === 'floor' ? 'Böden' : s.kind === 'wall' ? 'Wände' : kindInfo(s.kind).plural;
-        // Markierung: auf dieser Ebene sind für den Gegenstand bereits Werte gesetzt
         const has = lvl => { try { const b = bagOf(proj, loc, Object.assign({}, t, { level: lvl }), false); return !!(b && keysOf(b).length); } catch (e) { return false; } };
         const seg = (opts, cur, onPick, off, marks, label) => h('div', { class: 'ds-seg wide' + (off ? ' off' : ''), role: 'group', 'aria-label': label }, opts.map(o => {
             const on = !off && o[0] === cur, mk = marks && marks(o[0]);
@@ -1431,7 +1471,7 @@
         const one = n === 1 ? (t.kind === 'floor' ? 'Boden' : t.kind === 'wall' ? 'Wand' : null) : null;
         const sum = t.level === 'element' ? 'Gilt ' + where + '.' : 'Betrifft ' + n + ' ' + (one || whatText(t)) + ' ' + where + '.';
         box.appendChild(h('div', { class: 'ds-foot-s ds-scope-sum' }, sum));
-        const at = $('ds-applyto'); if (at) at.textContent = ' – live sichtbar auf ' + (t.level === 'element' ? (s.kind === 'wall' ? 'diese Wand' : 'dieses Element') : whatText(t) + ' ' + where);
+        const at = $('ds-applyto'); if (at) at.textContent = ' – wirkt sofort auf ' + (t.level === 'element' ? (s.kind === 'wall' ? 'diese Wand' : 'dieses Element') : whatText(t) + ' ' + where);
         const pair = s.kind === 'door' && s.el ? pairOf(proj, activeRid(), s.el) : null;
         if (pair) box.appendChild(h('div', { class: 'ds-hint ds-pairnote' }, 'Verbundene Tür zwischen „' + nameOfRoom(pair.S) + '“ und „' + nameOfRoom(pair.P) + '“: Es ist dieselbe Tür, sie sieht in beiden Räumen gleich aus (bei Konflikten gilt der Primärraum „' + nameOfRoom(pair.P) + '“).'));
         const O = UI.offer;
@@ -1702,7 +1742,6 @@
         RD.designerSelection = sel;
         RD.openDesignerPanel(sel); redraw();
     }
-    // 1.4: Klick des Editors im Designer-Modus mitschneiden: zurückgerechnete Koordinaten (auch in 3D) und Treffer
     const SELN = { inDown: false, last: null };
     const sameSel = hit => { const S = UI.subject; if (!S || !hit) return false; if (hit.type === 'wall') return S.kind === 'wall' && hit.data && S.wallIdx === hit.data.index; return !!UI.sel && UI.sel.category === hit.type && UI.sel.index === hit.index && !!S.el; };
     function pickFloor() { global.hit = null; const RD = getRD(); if (RD) RD.designerSelection = null; UI.sel = null; UI.subject = { kind: 'floor', type: null, el: null }; UI.what = 'kind'; UI.tab = 'design'; renderAll(); redraw(); }
@@ -1712,7 +1751,7 @@
         let mx, my, hit;
         if (D) { mx = D.m[0]; my = D.m[1]; hit = D.hit; }
         else {
-            if (!planFlat() || typeof RD.hitTest !== 'function') return;                    // 3D ohne Editor-Klick: keine eigene Rückrechnung
+            if (!planFlat() || typeof RD.hitTest !== 'function') return;
             const r = RD.canvas.getBoundingClientRect(); mx = cx - r.left; my = cy - r.top; hit = RD.hitTest(mx, my);
         }
         const z = RD.zoom || 1, wx = mx / z - RD.offsetX, wy = my / z - RD.offsetY;
@@ -1731,7 +1770,6 @@
                 return;
             }
         }
-        // Wand: in 2D nahe der Linie; in 3D trifft ein Klick auf die Wandfläche den Boden HINTER der Wand → nächste Wand des Raums
         let best = null;
         (RD.walls || []).forEach((w, i) => {
             const dx = w.x2 - w.x1, dy = w.y2 - w.y1, L2 = dx * dx + dy * dy; if (!L2) return;
@@ -1762,7 +1800,7 @@
         const css = [
             '#designerPanel{display:none!important}',
             '.ds-root{--bg:#0c0707;--bg2:#150a0a;--card:rgba(60,0,0,.26);--line:rgba(255,0,0,.28);--line2:rgba(255,255,255,.10);--acc:#ff5a5a;--txt:#f1e6e6;--dim:#b8a4a4;--btn:rgba(70,0,0,.5);position:fixed;top:48px;right:0;bottom:0;width:392px;max-width:100vw;z-index:100000;display:flex;flex-direction:column;box-sizing:border-box;background:var(--bg);color:var(--txt);font:13px/1.45 "Consolas","Courier New",monospace;border-left:1px solid var(--line);box-shadow:-8px 0 26px rgba(0,0,0,.6);opacity:0;transform:translateX(28px);transition:opacity .15s ease,transform .18s ease}',
-            '.ds-root.in{opacity:1;transform:none}.ds-root{isolation:isolate}.ds-root *{box-sizing:border-box}',
+            '.ds-root.in{opacity:1;transform:none}.ds-root *{box-sizing:border-box}',
             '.ds-head{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,var(--bg2),var(--bg));flex:none}',
             '.ds-logo{flex:none;width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:18px;color:var(--acc);border:2px solid var(--acc);box-shadow:0 0 12px rgba(255,90,90,.45)}',
             '.ds-titles{flex:1;min-width:0}.ds-title{font:700 16px "Consolas",monospace;letter-spacing:.3px}.ds-subt{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
@@ -1776,11 +1814,10 @@
             '.ds-scope .ds-scope-sum{margin-bottom:0}.ds-offer{margin-top:10px;padding:9px 10px;border:1px solid var(--acc);border-radius:9px;background:rgba(255,90,90,.1);line-height:1.4}.ds-offer-b{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}',
             '.ds-commit{flex:none;display:flex;align-items:center;gap:10px;padding:9px 12px;border-top:1px solid var(--line);background:#120808}.ds-commit.dirty{background:rgba(255,90,90,.14);border-top-color:var(--acc)}',
             '.ds-cm-t{flex:1;min-width:0;font-size:12px;line-height:1.35;color:var(--dim)}.ds-cm-t b{display:block;color:var(--acc)}.ds-cm-t span{display:block;font-size:11px}.ds-cm-b{display:flex;gap:6px;flex:none}',
-            '.ds-ask{position:absolute;inset:0;z-index:5;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px}.ds-ask-c{background:var(--bg2);border:1px solid var(--acc);border-radius:12px;padding:14px;max-width:340px;box-shadow:0 12px 40px rgba(0,0,0,.7)}',
+            '.ds-ask{--bg2:#150a0a;--line:rgba(255,0,0,.28);--acc:#ff5a5a;--txt:#f1e6e6;--dim:#b8a4a4;--btn:rgba(70,0,0,.5);position:fixed;inset:0;z-index:100020;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px;font:13px/1.45 "Consolas","Courier New",monospace;color:var(--txt)}.ds-ask-c{background:var(--bg2);border:1px solid var(--acc);border-radius:12px;padding:14px;max-width:360px;box-shadow:0 12px 40px rgba(0,0,0,.7)}',
+            '.ds-selinfo.ds-selcol{display:block}.ds-selnote{margin-top:6px;font-size:11px;color:var(--dim)}' +
             '.ds-crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:3px}.ds-sellab{font:700 10px inherit;letter-spacing:.7px;text-transform:uppercase;color:var(--dim)}.ds-sep{color:var(--dim)}',
-            '.ds-chipsel{display:inline-flex;align-items:center;gap:4px;padding:2px 4px 2px 9px;border-radius:999px;background:rgba(255,90,90,.16);border:1px solid var(--line);color:var(--txt);font-size:12px}.ds-chipsel:only-child,.ds-chipsel:first-child{padding-right:9px}',
-            '.ds-chx{width:20px;height:20px;border-radius:50%;border:0;background:rgba(0,0,0,.35);color:#fff;cursor:pointer;font-size:10px;line-height:1;padding:0}.ds-chx:hover,.ds-chx:focus-visible{background:var(--acc);color:#1a0b0b;outline:none}',
-            '@media (pointer:coarse){.ds-chx{width:32px;height:32px}}',
+            '.ds-chipsel{display:inline-block;padding:2px 9px;border-radius:999px;background:rgba(255,90,90,.16);border:1px solid var(--line);color:var(--txt);font-size:12px;text-decoration:none}.ds-chipsel.off{background:transparent;color:var(--dim);text-decoration:line-through;text-decoration-thickness:1.5px;opacity:.75}',
             '.ds-foot-t{font:700 11px inherit;letter-spacing:.7px;text-transform:uppercase;color:var(--dim);margin-bottom:6px}.ds-foot-s{margin:8px 0;color:var(--txt)}',
             '.ds-kinds{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}',
             '.ds-kind{display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 2px;font:600 11px inherit;color:var(--txt);background:var(--btn);border:1px solid var(--line2);border-radius:9px;cursor:pointer}',
@@ -1789,7 +1826,7 @@
             '.ds-link{background:none;border:0;color:var(--acc);cursor:pointer;font:inherit;padding:2px 0;text-decoration:underline;white-space:nowrap}',
             '.ds-card{background:var(--card);border:1px solid var(--line2);border-radius:11px;padding:12px;margin-bottom:12px}',
             '.ds-card.prev{padding:8px 10px 10px}.ds-prevt{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}.ds-dim{color:var(--dim);font-size:11px}',
-            '.ds-prev{display:block;width:100%;height:140px;border-radius:8px;border:1px solid var(--line2);background:#0b0b0b}',
+            '.ds-prev{display:block;width:100%;height:' + (has3D() ? 290 : 140) + 'px;border-radius:8px;border:1px solid var(--line2);background:#0b0b0b}',
             '.ds-group{background:var(--card);border:1px solid var(--line2);border-radius:11px;margin-bottom:10px;padding:0 12px}',
             '.ds-group>summary{cursor:pointer;list-style:none;padding:10px 0;font:700 12px inherit;letter-spacing:.7px;text-transform:uppercase;color:var(--acc);display:flex;justify-content:space-between}',
             '.ds-group>summary::-webkit-details-marker{display:none}.ds-group>summary::after{content:"▾";color:var(--dim)}.ds-group:not([open])>summary::after{content:"▸"}',
@@ -1842,7 +1879,7 @@
         const oDown = RD.onDown, oHit = RD.hitTest;
         if (typeof oDown === 'function') RD.onDown = function (e) {
             if (!this.isDesignerMode || !UI.open || !e) return oDown.apply(this, arguments);
-            const L = SELN.last;                                                    // vom pointerdown (Bildschirm-Koordinaten) angelegt
+            const L = SELN.last;
             if (!L || L.m || Date.now() - L.t > 400) return oDown.apply(this, arguments);
             SELN.inDown = true;
             try { return oDown.apply(this, arguments); } finally { SELN.inDown = false; }
@@ -1877,6 +1914,14 @@
             if (e.key === 'Escape' && UI.open && UI.root && UI.root.contains(doc.activeElement) && !(doc.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(doc.activeElement.tagName))) { e.preventDefault(); closePanel(); }
         }, true);
         global.addEventListener('resize', () => { if (UI.open) paintPreview(); });
+        // Editor wird auf anderem Weg verlassen (z. B. Wechsel in die Ansicht): Rückfrage, Designer danach schließen
+        if (global.MutationObserver && doc.body) new MutationObserver(() => {
+            if (!UI.open || doc.body.classList.contains('editor-mode')) return;
+            if (!$('editor-sidebar')) return;                                       // Seite ohne Editor: nichts zu tun
+            changed();
+            if (DRAFT.dirty) { if (!$('ds-ask')) askPending(() => { if (!DRAFT.dirty) closePanel(); }, true); }
+            else closePanel();
+        }).observe(doc.body, { attributes: true, attributeFilter: ['class'] });
         global.addEventListener('beforeunload', e => { if (UI.open && DRAFT.snap) { changed(); if (DRAFT.dirty) { e.preventDefault(); e.returnValue = ''; } } });
     }
 
@@ -1884,8 +1929,8 @@
         id: 'e-designer', app: 'editor', icon: '🎨', title: 'Designer: Aussehen gestalten', kw: 'designer stil farbe boden wand tuer fenster moebel vorlage szene muster hintergrund raster glow dielen durchgang verbunden',
         blocks: [
             { p: 'Der **Designer** gestaltet das Aussehen von **Boden, Wänden, Türen, Fenstern, Möbeln, Geräten, Smart-Containern und Gartenelementen**. Dieselben Stile gelten im Plan, in der SmartHome-Ansicht und in 3D.' },
-            { p: 'Änderungen sind sofort im Plan zu sehen, gespeichert werden sie erst mit **✓ Übernehmen** (unten im Designer). **Verwerfen** stellt den letzten Stand wieder her. Bei **Fertig** fragt der Designer nach, wenn noch etwas offen ist.' },
-            { p: 'Öffnen: **Designer starten** (unten rechts in der Seitenleiste). **Fertig** schließt ihn wieder. Ein Klick auf ein Element im Plan wählt es aus, ein Klick auf eine **Wand** die Wand (in 3D auch auf die Wandfläche), ein Klick auf freie Fläche im Raum den **Boden**. Oben steht die Auswahl, z. B. „Tür › Zimmertür › dieses Element“; mit ✕ wählst du Element oder Unterkategorie ab. In der Etagenansicht wechselt ein Klick in einen anderen Raum in diesen Raum.' },
+            { p: 'Änderungen sind sofort im Plan zu sehen, gespeichert werden sie erst mit **✓ Übernehmen** (unten im Designer). **Verwerfen** stellt den letzten Stand wieder her. Wer den Designer mit offenen Änderungen verlässt, wird gefragt.' },
+            { p: 'Öffnen: **Designer starten** (unten rechts in der Seitenleiste). **Fertig** schließt ihn wieder. Ein Klick auf ein Element im Plan wählt es aus, ein Klick auf eine **Wand** die Wand (in 3D auch auf die Wandfläche), ein Klick auf freie Fläche im Raum den **Boden**. Unter „Ausgewählt“ steht, was angeklickt ist; was durch „Gilt für“ übersteuert wird, ist durchgestrichen. Die Vorschau zeigt 2D und 3D, jeweils inaktiv und aktiv (gewählt). In der Etagenansicht wechselt ein Klick in einen anderen Raum in diesen Raum.' },
             { h: 'Die zwei Fragen' },
             { ol: ['**Was gestalte ich?** Wähle oben eine Kategorie (Boden, Wand, Tür …) oder klicke ein Element im Plan an.',
                    '**Gilt für …** und **Wo?** Gleich unter der Auswahl (Schritt 2) wählst du erst, **für was** es gilt: **Dieses** Element, **Nur diese Art** (z. B. nur Zimmertüren) oder **Alle** der Kategorie. Danach, **wo**: im **Raum**, in der **Etage** oder im **Projekt**. Gilt es nur für ein einzelnes Element, ist „Wo?“ ausgegraut. Ein Punkt an einer Schaltfläche zeigt, dass dort schon Werte gesetzt sind. Änderst du „Wo?“ erst nachträglich, bietet der Designer an, die eben gesetzten Werte mitzunehmen.'] },
